@@ -1,0 +1,23 @@
+/**
+ * `@anafi/sdk` public surface — the barrel this package's `exports` field and
+ * `tsup.config.ts`'s single entry point (`src/index.ts`) both point at.
+ *
+ * Re-exports everything a consumer (the webapp; the webapp's live e2e test)
+ * needs: DSL generation (`dsl.ts`), HPKE sealing (`seal.ts`),
+ * delegation-grant construction and hashing (`grant.ts`), contract fragments
+ * (`abi.ts`), UserOp building and EIP-712 typed data (`userop.ts`), the
+ * activity feed (`activity.ts`), and the orchestrating client (`client.ts`).
+ *
+ * There is no request-authentication module any more: the redesign made the
+ * DSL push unauthenticated, so every signature this package asks for is
+ * EIP-712 over something the user can read.
+ */
+export * from "./types";
+export * from "./dsl";
+export * from "./seal";
+export * from "./channel";
+export * from "./grant";
+export * from "./abi";
+export * from "./userop";
+export * from "./activity";
+export * from "./client";
