@@ -1,13 +1,16 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import { NATIVE_ROUTING_TOKEN, type Hex, type RoutingForm, type RoutingToken } from "./types";
+import { NATIVE_ROUTING_TOKEN, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
 
 /**
  * The Routing rule as DSL YAML.
  *
  * Deliberately the narrow shape the engine can actually redeem: an
- * `incoming_tx` trigger and a `send_one` with a literal `<N> <TOKEN>` amount.
- * Percentages, `trigger.value` expressions and multi-recipient sends all parse
- * but have no resolver, so they would be dropped as Unsupported.
+ * `incoming_tx` trigger and a `send_one`/`send_batch` whose every payee names
+ * either a literal `<N> <TOKEN>` amount or a `trigger.value * <N>%` share of
+ * the transfer that fired the rule. Both are genuinely resolved —
+ * `core/engine/src/redeem/resolve.rs` evaluates every payee's value through
+ * `eval_amount` against the firing's `trigger.value` — so neither is a shape
+ * the engine would drop as Unsupported.
  *
  * `value` is emitted for every condition except `anyTx`, including the "any
  * amount" one —
@@ -59,13 +62,47 @@ export function buildRoutingDsl(form: RoutingForm): string {
 function sendAction(form: RoutingForm): string[] {
   const [first, ...rest] = form.recipients;
   if (rest.length === 0) {
-    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${first.amount} ${first.token}"`];
+    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${recipientValue(first)}"`];
   }
   return [
     `      - type: send_batch`,
     `        recipients:`,
-    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${r.amount} ${r.token}" }`),
+    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${recipientValue(r)}" }`),
   ];
+}
+
+/**
+ * One payee's `value:` text, in whichever of the two spellings its unit picks.
+ *
+ * A token unit is the literal `"<n> <TOKEN>"` the engine parses against that
+ * token's decimals. `"percent"` is `"trigger.value * <n>%"` — the spelling
+ * `core/dsl/examples/07_send_forms.yaml` uses, which
+ * `core/engine/src/redeem/resolve.rs` resolves by multiplying the firing's own
+ * `trigger.value` by the ratio. The percentage names no token because it
+ * inherits the trigger's: the transfer that fired the rule is the thing being
+ * shared out, so its asset is the only one the share could be denominated in.
+ */
+function recipientValue(recipient: RoutingRecipient): string {
+  return recipient.amountUnit === "percent" ? `trigger.value * ${recipient.amount}%` : `${recipient.amount} ${recipient.amountUnit}`;
+}
+
+/**
+ * Read one payee's `value:` text back into the amount and unit that produced
+ * it — the inverse of {@link recipientValue}, and `null` for any other value
+ * expression.
+ *
+ * `null` rather than a partial reading is what keeps
+ * {@link parseRoutingDsl}'s contract: the DSL's value grammar is a whole
+ * expression language (`min(...)`, `trigger.value * 2`, an amount in a token
+ * this form has no control for), and a document using any of it is one the
+ * form must decline rather than approximate.
+ */
+function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "amountUnit"> | null {
+  const literal = text.match(/^([\d.]+)\s+(USDC|ETH)$/);
+  if (literal) return { amount: literal[1], amountUnit: literal[2] as RoutingToken };
+  const percent = text.match(/^trigger\.value\s*\*\s*([\d.]+)%$/);
+  if (percent) return { amount: percent[1], amountUnit: "percent" };
+  return null;
 }
 
 /**
@@ -135,25 +172,36 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
 
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
   const to = actionLines.map((l) => l.match(/^\s*to:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
-  const value = actionLines.map((l) => l.match(/^\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*$/)).find((m) => m);
-  if (!to || !value) return null;
-  return [{ destination: to[1] as Hex, amount: value[1], token: value[2] as RoutingToken }];
+  const valueText = actionLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).find((m) => m);
+  if (!to || !valueText) return null;
+  const value = parseRecipientValue(valueText[1]);
+  if (!value) return null;
+  return [{ destination: to[1] as Hex, ...value }];
 }
 
-/** `send_batch`'s inline-mapping rows: `- { to: "0x…", value: "<n> TOKEN" }`.
- * Every row must name the same token, and there must be at least two — a
- * one-row batch is a document this form would render as a `send_one` and
- * therefore could not round-trip. */
+/** `send_batch`'s inline-mapping rows: `- { to: "0x…", value: "<value>" }`.
+ * There must be at least two — a one-row batch is a document this form would
+ * render as a `send_one` and therefore could not round-trip. */
 function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null {
   if (!actionLines.some((l) => /^\s*-\s*type:\s*send_batch\s*$/.test(l))) return null;
+  // Selected as "a row" first and required to parse second, rather than
+  // filtering on the full pattern: a row this form cannot read must condemn the
+  // whole document, not quietly vanish from a batch that then reads as a
+  // smaller — and differently-paying — rule than the one on chain.
   const rows = actionLines
-    .map((l) => l.match(/^\s*-\s*\{\s*to:\s*"(0x[0-9a-fA-F]{40})",\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*\}\s*$/))
-    .filter((m): m is RegExpMatchArray => m !== null);
-  // Fewer than two rows is a document this form would render as a `send_one`
-  // and therefore could not round-trip. Rows may name different tokens: the
-  // engine resolves each recipient's value independently.
-  if (rows.length < 2) return null;
-  return rows.map((r) => ({ destination: r[1] as Hex, amount: r[2], token: r[3] as RoutingToken }));
+    .filter((l) => /^\s*-\s*\{/.test(l))
+    .map((l) => l.match(/^\s*-\s*\{\s*to:\s*"(0x[0-9a-fA-F]{40})",\s*value:\s*"([^"]*)"\s*\}\s*$/));
+  if (rows.length < 2 || rows.some((m) => m === null)) return null;
+  const recipients: RoutingForm["recipients"] = [];
+  // Rows may mix units freely: the engine resolves each payee's value on its
+  // own, so a batch can pay one address a literal amount and the next a share
+  // of what arrived.
+  for (const row of rows as RegExpMatchArray[]) {
+    const value = parseRecipientValue(row[2]);
+    if (!value) return null;
+    recipients.push({ destination: row[1] as Hex, ...value });
+  }
+  return recipients;
 }
 
 /**

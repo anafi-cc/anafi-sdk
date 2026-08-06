@@ -23,7 +23,7 @@ describe("buildRoutingDsl", () => {
         ruleName: "route_incoming",
         token: "USDC",
         condition: { kind: "any" },
-        recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", token: "USDC" as const }],
+        recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
       }),
     ).toBe(
       `rules:\n  route_incoming:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "50 USDC"\n`,
@@ -35,7 +35,7 @@ describe("buildRoutingDsl", () => {
       ruleName: "route_incoming",
       token: "USDC",
       condition: { kind: "between", min: "100", max: "500" },
-      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", token: "USDC" as const }],
+      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
     });
     expect(yaml).toContain(`      value: "100..500 USDC"`);
   });
@@ -45,7 +45,7 @@ describe("buildRoutingDsl", () => {
       ruleName: "route_incoming",
       token: "USDC",
       condition: { kind: "below", max: "500" },
-      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", token: "USDC" as const }],
+      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
     });
     expect(yaml).toContain(`      value: "..500 USDC"`);
   });
@@ -96,7 +96,7 @@ describe("buildRoutingDsl — token and value-less triggers", () => {
     ruleName: "route_incoming",
     token,
     condition,
-    recipients: [{ destination: DEST, amount: "10", token }],
+    recipients: [{ destination: DEST, amount: "10", amountUnit: token }],
   });
 
   it("omits `value` entirely for `anyTx`, which is what makes it watch the native coin", () => {
@@ -128,7 +128,7 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
   const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
 
   it("emits send_one for a single payee, not a one-row batch", () => {
-    const yaml = buildRoutingDsl({ ruleName: "r", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", token: "USDC" }] });
+    const yaml = buildRoutingDsl({ ruleName: "r", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] });
     expect(yaml).toContain("- type: send_one");
     expect(yaml).not.toContain("send_batch");
   });
@@ -142,14 +142,69 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
       token: "USDC",
       condition: { kind: "any" },
       recipients: [
-        { destination: DEST, amount: "30", token: "USDC" },
-        { destination: DEST2, amount: "20", token: "USDC" },
+        { destination: DEST, amount: "30", amountUnit: "USDC" },
+        { destination: DEST2, amount: "20", amountUnit: "USDC" },
       ],
     });
     expect(yaml).toContain("- type: send_batch");
     expect(yaml).toContain(`- { to: "${DEST}", value: "30 USDC" }`);
     expect(yaml).toContain(`- { to: "${DEST2}", value: "20 USDC" }`);
     expect(yaml).not.toContain("send_one");
+  });
+});
+
+describe("buildRoutingDsl — a percent payee is a trigger.value expression", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+  const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
+
+  // The spelling `core/dsl/examples/07_send_forms.yaml` uses, and one the
+  // engine genuinely resolves: `core/engine/src/redeem/resolve.rs` evaluates
+  // every payee's value through `eval_amount` against the firing's own
+  // `trigger.value`. The percentage names no token on purpose — `eval_amount`
+  // keeps the trigger value's symbol, so the share is paid in whatever asset
+  // arrived, and a token here would be a second answer to a settled question.
+  it("emits `trigger.value * <n>%` with no token beside it", () => {
+    const yaml = buildRoutingDsl({
+      ruleName: "route_incoming",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "50", amountUnit: "percent" }],
+    });
+    expect(yaml).toContain('value: "trigger.value * 50%"');
+    // The trigger still names its own token — only the action's value does not.
+    expect(yaml).toContain('value: "0.. USDC"');
+  });
+
+  it("mixes literal and percent payees in one batch", () => {
+    const yaml = buildRoutingDsl({
+      ruleName: "split_incoming",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: DEST, amount: "20", amountUnit: "USDC" },
+        { destination: DEST2, amount: "12.5", amountUnit: "percent" },
+      ],
+    });
+    expect(yaml).toContain(`- { to: "${DEST}", value: "20 USDC" }`);
+    expect(yaml).toContain(`- { to: "${DEST2}", value: "trigger.value * 12.5%" }`);
+  });
+
+  // A value-less `incoming_tx` still carries a `trigger.value`, so this pairing
+  // is sound rather than the trap it looks like: `core/engine/src/fold.rs`'s
+  // `transfer_fires` builds every transfer firing with `Some(matched)`, and
+  // `matching_transfer_keys` resolves the value-less case to the chain's native
+  // coin. A percentage under `anyTx` is therefore a share of the native
+  // transfer that fired it — unlike a percentage under a *time* trigger, which
+  // has no trigger value at all and would fail to resolve.
+  it("is a sound combination with the value-less anyTx trigger", () => {
+    const yaml = buildRoutingDsl({
+      ruleName: "route_incoming",
+      token: "ETH",
+      condition: { kind: "anyTx" },
+      recipients: [{ destination: DEST, amount: "100", amountUnit: "percent" }],
+    });
+    expect(yaml).not.toContain('value: "0..');
+    expect(yaml).toContain('value: "trigger.value * 100%"');
   });
 });
 
@@ -163,19 +218,19 @@ describe("parseRoutingDsl", () => {
   // shown a rule that differs from the one their wallet runs — and can then
   // "edit" it into something else in one signature.
   it.each<RoutingForm>([
-    { ruleName: "route_incoming", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", token: "USDC" }] },
-    { ruleName: "route_incoming", token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "5", token: "ETH" }] },
-    { ruleName: "savings", token: "USDC", condition: { kind: "below", max: "100" }, recipients: [{ destination: DEST, amount: "10", token: "USDC" }] },
-    { ruleName: "route_incoming", token: "ETH", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "0.5", token: "ETH" }] },
+    { ruleName: "route_incoming", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] },
+    { ruleName: "route_incoming", token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "5", amountUnit: "ETH" }] },
+    { ruleName: "savings", token: "USDC", condition: { kind: "below", max: "100" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }] },
+    { ruleName: "route_incoming", token: "ETH", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "0.5", amountUnit: "ETH" }] },
     // Several payees — `send_batch`, which the engine redeems atomically.
     {
       ruleName: "split_incoming",
       token: "USDC",
       condition: { kind: "any" },
       recipients: [
-        { destination: DEST, amount: "30", token: "USDC" },
-        { destination: DEST2, amount: "20", token: "USDC" },
-        { destination: DEST3, amount: "1.5", token: "USDC" },
+        { destination: DEST, amount: "30", amountUnit: "USDC" },
+        { destination: DEST2, amount: "20", amountUnit: "USDC" },
+        { destination: DEST3, amount: "1.5", amountUnit: "USDC" },
       ],
     },
     // Watch one asset, pay another — and pay two payees in two different
@@ -186,8 +241,28 @@ describe("parseRoutingDsl", () => {
       token: "USDC",
       condition: { kind: "any" },
       recipients: [
-        { destination: DEST, amount: "5", token: "ETH" },
-        { destination: DEST2, amount: "20", token: "USDC" },
+        { destination: DEST, amount: "5", amountUnit: "ETH" },
+        { destination: DEST2, amount: "20", amountUnit: "USDC" },
+      ],
+    },
+    // A share of the incoming transfer rather than a literal amount — a
+    // `send_one` whose value is a `trigger.value` expression, which has to read
+    // back as `"percent"` and not as some token amount.
+    { ruleName: "route_half", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "percent" }] },
+    // A fractional percentage, since the DSL's lexer admits one
+    // (`[0-9]{1,19}\.[0-9]{1,18}%`) and truncating it would move money.
+    { ruleName: "route_sliver", token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "12.5", amountUnit: "percent" }] },
+    // The mixed batch: one payee paid a literal amount, one a share, one a
+    // share of a different size — three `send_batch` rows whose units must
+    // survive independently rather than being unified by whichever came first.
+    {
+      ruleName: "split_and_share",
+      token: "USDC",
+      condition: { kind: "between", min: "100", max: "500" },
+      recipients: [
+        { destination: DEST, amount: "20", amountUnit: "USDC" },
+        { destination: DEST2, amount: "50", amountUnit: "percent" },
+        { destination: DEST3, amount: "0.25", amountUnit: "ETH" },
       ],
     },
   ])("round-trips $token/$condition.kind", (form) => {
@@ -218,7 +293,30 @@ describe("parseRoutingDsl", () => {
     expect(
       parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`),
     ).toBeNull();
+    // A `trigger.value` expression the unit picker cannot express: this form
+    // offers a percentage of the trigger, not an arbitrary multiple of it, and
+    // a bare `trigger.value` (100%) is spelled differently again. Reading
+    // either as "some percent" would show a rule that is not the one on chain.
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 2"\n`,
+      ),
+    ).toBeNull();
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value"\n`,
+      ),
+    ).toBeNull();
     expect(parseRoutingDsl("")).toBeNull();
+  });
+
+  // One unreadable row condemns the whole batch rather than vanishing from it:
+  // a three-payee rule that read back as two would understate what the wallet
+  // pays out, and the user could then commit that smaller rule in one
+  // signature believing it was what they were already running.
+  it("returns null for a batch with one row it cannot read, rather than dropping it", () => {
+    const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "20 USDC" }\n          - { to: "${DEST3}", value: "min(5 USDC, trigger.value)" }\n`;
+    expect(parseRoutingDsl(yaml)).toBeNull();
   });
 
   // `RoutingForm` carries ONE token for both halves, so a rule watching one
@@ -234,7 +332,7 @@ describe("parseRoutingDsl", () => {
       ruleName: "r",
       token: "ETH",
       condition: { kind: "any" },
-      recipients: [{ destination: DEST, amount: "1", token: "USDC" }],
+      recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }],
     });
   });
 
@@ -248,7 +346,7 @@ describe("parseRoutingDsl", () => {
       ruleName: "r",
       token: "ETH",
       condition: { kind: "anyTx" },
-      recipients: [{ destination: DEST, amount: "7", token: "USDC" }],
+      recipients: [{ destination: DEST, amount: "7", amountUnit: "USDC" }],
     });
   });
 });

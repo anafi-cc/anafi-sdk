@@ -39,18 +39,38 @@ export function isNativeToken(token: RoutingToken): boolean {
   return token === "ETH";
 }
 
+/**
+ * What one payee's {@link RoutingRecipient.amount} counts in — a token, for a
+ * literal `"<n> <TOKEN>"` payout, or `"percent"`, for a share of the incoming
+ * transfer that fired the rule (`"trigger.value * <n>%"`).
+ *
+ * One field rather than a token plus a separate "is a percentage" flag,
+ * because the two are alternatives and never a combination: **a percentage
+ * names no token anywhere in the DSL.** `trigger.value` carries the trigger's
+ * own token, and `core/dsl/src/eval.rs`'s `eval_amount` multiplies that
+ * `TokenValue` by the ratio while keeping its symbol — so a percent payee is
+ * paid in whatever asset actually arrived, and the rule has no second place to
+ * put a token. A shape that carried one alongside the percentage would let this
+ * form hold an asset the emitted document then silently ignores, which is the
+ * one combination worth making unrepresentable.
+ */
+export type RoutingAmountUnit = RoutingToken | "percent";
+
 /** One payee of a routing rule: where a fire sends, how much, and of what. */
 export interface RoutingRecipient {
   destination: Hex;
-  /** In the token's display units, as typed — `buildRoutingDsl` emits it
-   * verbatim inside `"<amount> <TOKEN>"`, which is where the engine parses it. */
+  /** The number as typed, in whatever {@link amountUnit} says it counts —
+   * token display units, or percentage points. `buildRoutingDsl` emits it
+   * verbatim inside the `value:` text, which is where the engine parses it. */
   amount: string;
   /** Per payee, not per rule: `send_batch` gives every recipient its own
-   * `value: "<n> <TOKEN>"`, and the engine resolves each independently
-   * (`core/engine/src/redeem/resolve.rs`), so one fire can pay one address in
-   * ETH and another in USDC. Distinct from {@link RoutingForm.token}, which is
-   * the asset the *trigger* watches. */
-  token: RoutingToken;
+   * `value:`, and the engine resolves each independently
+   * (`core/engine/src/redeem/resolve.rs`), so one fire can pay one address a
+   * literal 5 ETH, another 20 USDC, and a third half of whatever arrived.
+   * Distinct from {@link RoutingForm.token}, which is the asset the *trigger*
+   * watches — though a `"percent"` payee is paid in exactly that asset, since
+   * its amount is derived from the trigger's own value. */
+  amountUnit: RoutingAmountUnit;
 }
 
 /**
@@ -67,8 +87,10 @@ export interface RoutingForm {
   ruleName: string;
   /** The asset the **trigger** watches — what has to arrive for the rule to
    * fire. What each fire pays *out* is per payee (see
-   * {@link RoutingRecipient.token}); watching one asset and paying another is
-   * an ordinary rule, not a contradiction.
+   * {@link RoutingRecipient.amountUnit}); watching one asset and paying another
+   * is an ordinary rule, not a contradiction. The one payee that cannot
+   * disagree is a `"percent"` one, which is paid a share of this very transfer
+   * and therefore always in this asset.
    *
    * Ignored when `condition.kind === "anyTx"`, which emits no `trigger.value`
    * at all and therefore watches the chain's native coin whatever this says —
