@@ -127,8 +127,11 @@ function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "a
  * than the form can round-trip, turning "cannot represent" into a much later
  * and more confusing failure.
  *
- * Round-tripping is the contract: `parseRoutingDsl(buildRoutingDsl(f))` equals
- * `f` for every form the UI can produce, pinned in `test/dsl.test.ts`.
+ * Round-tripping is the contract in **both** directions:
+ * `parseRoutingDsl(buildRoutingDsl(f))` equals `f` for every form the UI can
+ * produce, and a document is only read at all if `buildRoutingDsl` reproduces
+ * it exactly — see the re-emission check at the end of this function for why
+ * matching the recognised lines is not on its own enough.
  */
 export function parseRoutingDsl(yaml: string): RoutingForm | null {
   const lines = yaml.split("\n");
@@ -167,7 +170,26 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
   const trigger = parseTrigger(triggerLines);
   if (trigger === null) return null;
 
-  return { ruleName, token: trigger.token, condition: trigger.condition, recipients };
+  const form: RoutingForm = { ruleName, token: trigger.token, condition: trigger.condition, recipients };
+
+  // Everything above finds the lines it is looking for and ignores every other
+  // one, which is not enough on its own: the DSL admits fields this form has no
+  // control for on exactly the elements it does read — `from:` on the trigger
+  // (`core/dsl/src/build.rs`'s `incoming_tx` arm accepts `type`/`from`/`value`)
+  // and `enabled:`/`expiry:` on the rule (its `build_rule`) — so a document
+  // carrying one of them matched every pattern above and read back as though
+  // the field were absent. That reading is worse than no reading: the caller
+  // seeds its form from it, sees no difference against the chain, and reports
+  // the rule as live over controls that say something else entirely — after
+  // which one "commit" silently drops the sender filter, or re-enables a rule
+  // committed as `enabled: false`.
+  //
+  // Re-emitting the form is the check, rather than tracking which lines were
+  // consumed: this reader's whole contract is to accept what `buildRoutingDsl`
+  // emits, and a document that regenerates itself byte for byte *is* such a
+  // document — nothing can hide in a line the reader never thought to look at,
+  // whatever field the DSL grows next.
+  return buildRoutingDsl(form) === yaml ? form : null;
 }
 
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {

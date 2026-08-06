@@ -310,6 +310,29 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl("")).toBeNull();
   });
 
+  // The DSL admits fields on exactly the elements this reader does read, and
+  // an earlier version matched the lines it wanted and ignored every other
+  // one — so each document below parsed clean, seeded the form as though the
+  // extra line were absent, and left the card claiming the form *was* the
+  // live rule. One "Update rule" then dropped the sender filter, or
+  // re-enabled a rule committed as `enabled: false`. Every existing negative
+  // case above is a *wrong* line; these are the ones with an extra line.
+  it("returns null for a document carrying a field this form has no control for", () => {
+    const body = `    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
+    // `from:` — a legal `incoming_tx` field (`core/dsl/src/build.rs`'s
+    // `incoming_tx` arm admits `["type", "from", "value"]`). The rule fires
+    // only for that payer; a form with no sender control cannot say so.
+    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`)).toBeNull();
+    // `enabled: false` — a legal rule field (`build_rule` admits
+    // `["trigger", "actions", "enabled", "expiry"]`), and the one whose loss
+    // is worst: the form would re-commit the rule as enabled.
+    expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+    // `expiry:` — likewise legal, and likewise silently dropped.
+    expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+    // A document-level field, which this reader never looked at at all.
+    expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+  });
+
   // One unreadable row condemns the whole batch rather than vanishing from it:
   // a three-payee rule that read back as two would understate what the wallet
   // pays out, and the user could then commit that smaller rule in one
