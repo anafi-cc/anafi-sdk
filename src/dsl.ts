@@ -1,5 +1,5 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import type { Hex, RoutingForm, RoutingToken } from "./types";
+import { NATIVE_ROUTING_TOKEN, type Hex, type RoutingForm, type RoutingToken } from "./types";
 
 /**
  * The Routing rule as DSL YAML.
@@ -59,12 +59,12 @@ export function buildRoutingDsl(form: RoutingForm): string {
 function sendAction(form: RoutingForm): string[] {
   const [first, ...rest] = form.recipients;
   if (rest.length === 0) {
-    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${first.amount} ${form.token}"`];
+    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${first.amount} ${first.token}"`];
   }
   return [
     `      - type: send_batch`,
     `        recipients:`,
-    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${r.amount} ${form.token}" }`),
+    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${r.amount} ${r.token}" }`),
   ];
 }
 
@@ -124,69 +124,62 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
   // Exactly one action, and it must be one of the two sends this form builds.
   if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
 
-  const parsed = find(actionLines, /^\s*-\s*type:\s*send_one\s*$/) ? parseSendOne(actionLines) : parseSendBatch(actionLines);
-  if (!parsed) return null;
-  const { recipients, token } = parsed;
+  const recipients = find(actionLines, /^\s*-\s*type:\s*send_one\s*$/) ? parseSendOne(actionLines) : parseSendBatch(actionLines);
+  if (!recipients) return null;
 
-  const condition = parseCondition(triggerLines, token);
-  if (condition === null) return null;
+  const trigger = parseTrigger(triggerLines);
+  if (trigger === null) return null;
 
-  return { ruleName, token, condition, recipients };
+  return { ruleName, token: trigger.token, condition: trigger.condition, recipients };
 }
 
-/** The payees and their shared token, or `null` if the lines are not the
- * exact send shape `buildRoutingDsl` emits. Both parsers below return the
- * token alongside, because `RoutingForm` carries one token for the whole rule
- * and a document naming two is not a form this UI can show. */
-type ParsedSend = { recipients: RoutingForm["recipients"]; token: RoutingToken };
-
-function parseSendOne(actionLines: string[]): ParsedSend | null {
+function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
   const to = actionLines.map((l) => l.match(/^\s*to:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
   const value = actionLines.map((l) => l.match(/^\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*$/)).find((m) => m);
   if (!to || !value) return null;
-  return { recipients: [{ destination: to[1] as Hex, amount: value[1] }], token: value[2] as RoutingToken };
+  return [{ destination: to[1] as Hex, amount: value[1], token: value[2] as RoutingToken }];
 }
 
 /** `send_batch`'s inline-mapping rows: `- { to: "0x…", value: "<n> TOKEN" }`.
  * Every row must name the same token, and there must be at least two — a
  * one-row batch is a document this form would render as a `send_one` and
  * therefore could not round-trip. */
-function parseSendBatch(actionLines: string[]): ParsedSend | null {
+function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null {
   if (!actionLines.some((l) => /^\s*-\s*type:\s*send_batch\s*$/.test(l))) return null;
   const rows = actionLines
     .map((l) => l.match(/^\s*-\s*\{\s*to:\s*"(0x[0-9a-fA-F]{40})",\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*\}\s*$/))
     .filter((m): m is RegExpMatchArray => m !== null);
+  // Fewer than two rows is a document this form would render as a `send_one`
+  // and therefore could not round-trip. Rows may name different tokens: the
+  // engine resolves each recipient's value independently.
   if (rows.length < 2) return null;
-  const token = rows[0][3] as RoutingToken;
-  if (rows.some((r) => r[3] !== token)) return null;
-  return { recipients: rows.map((r) => ({ destination: r[1] as Hex, amount: r[2] })), token };
+  return rows.map((r) => ({ destination: r[1] as Hex, amount: r[2], token: r[3] as RoutingToken }));
 }
 
 /**
- * The trigger's `value:` range, as the condition that produced it.
+ * The trigger's condition and the asset it watches, read off its `value:` range.
  *
- * A trigger with no range at all is `anyTx` — the value-less `incoming_tx`
- * (see {@link buildRoutingDsl}'s note on why that watches the native coin).
- * The range must be denominated in the same token the action sends, because
- * `RoutingForm` carries one token for both; a document that watches one token
- * and sends another is outside what this form can represent, and is rejected
- * here rather than shown with one of the two silently dropped.
+ * A trigger with no range at all is `anyTx`, whose watched asset is the chain's
+ * native coin by construction — a value-less `incoming_tx` names no token, so
+ * the document carries no other answer (see {@link buildRoutingDsl}). Reporting
+ * `NATIVE_ROUTING_TOKEN` there rather than guessing from the action keeps the
+ * round trip exact: a rule that watches native and pays USDC reads back as
+ * exactly that.
  */
-function parseCondition(triggerLines: string[], token: RoutingToken): RoutingForm["condition"] | null {
+function parseTrigger(triggerLines: string[]): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
-  if (ranges.length === 0) return { kind: "anyTx" };
+  if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: NATIVE_ROUTING_TOKEN };
   if (ranges.length !== 1) return null;
 
-  const range = ranges[0][1];
-  const suffix = ` ${token}`;
-  if (!range.endsWith(suffix)) return null;
-  const bounds = range.slice(0, -suffix.length);
+  const named = ranges[0][1].match(/^(.*) (USDC|ETH)$/);
+  if (!named) return null;
+  const [, bounds, token] = named;
 
-  if (bounds === "0..") return { kind: "any" };
+  if (bounds === "0..") return { condition: { kind: "any" }, token: token as RoutingToken };
   const below = bounds.match(/^\.\.([\d.]+)$/);
-  if (below) return { kind: "below", max: below[1] };
+  if (below) return { condition: { kind: "below", max: below[1] }, token: token as RoutingToken };
   const between = bounds.match(/^([\d.]+)\.\.([\d.]+)$/);
-  if (between) return { kind: "between", min: between[1], max: between[2] };
+  if (between) return { condition: { kind: "between", min: between[1], max: between[2] }, token: token as RoutingToken };
   return null;
 }
 
