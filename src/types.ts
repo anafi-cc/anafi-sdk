@@ -34,15 +34,34 @@ export function isNativeToken(token: RoutingToken): boolean {
   return token === "ETH";
 }
 
-/** Everything the Routing form collects. */
+/** One payee of a routing rule: where a fire sends, and how much. */
+export interface RoutingRecipient {
+  destination: Hex;
+  /** In the token's display units, as typed — `buildRoutingDsl` emits it
+   * verbatim inside `"<amount> <TOKEN>"`, which is where the engine parses it. */
+  amount: string;
+}
+
+/**
+ * Everything the Routing form collects.
+ *
+ * `recipients` is a list rather than a single destination because the DSL has
+ * two send actions and the engine relays both: one payee is `send_one`,
+ * several is `send_batch`, which the engine redeems **atomically** — either
+ * every payee is paid or none is (`core/engine/src/redeem/resolve.rs`).
+ * Expressing a split as several one-payee rules instead would lose exactly
+ * that guarantee.
+ */
 export interface RoutingForm {
   ruleName: string;
   /** The token the rule watches *and* sends. One field, because the engine
-   * resolves `send_one`'s amount against the same registry the trigger uses and
+   * resolves each send's amount against the same registry the trigger uses and
    * a rule that routes a token it never watches is not a shape this form is
    * for. */
   token: RoutingToken;
   condition: RoutingCondition;
-  destination: Hex;
-  amount: string;
+  /** Always at least one entry — the UI keeps a blank first row rather than an
+   * empty list, so "no payee yet" and "one unfilled payee" are the same state
+   * and validation has one shape instead of two. */
+  recipients: RoutingRecipient[];
 }

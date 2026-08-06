@@ -1,5 +1,5 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import type { Hex, RoutingForm } from "./types";
+import type { Hex, RoutingForm, RoutingToken } from "./types";
 
 /**
  * The Routing rule as DSL YAML.
@@ -43,17 +43,151 @@ export function buildRoutingDsl(form: RoutingForm): string {
         [`      type: incoming_tx`]
       : [`      type: incoming_tx`, `      value: "${valueRange(form)}"`];
 
+  return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...sendAction(form), ``].join("\n");
+}
+
+/**
+ * The send action, in whichever of the DSL's two forms fits the payee count.
+ *
+ * One payee is `send_one`; several is `send_batch`, which the engine resolves
+ * into a single atomic redemption rather than one per payee
+ * (`core/engine/src/redeem/resolve.rs`) — so a split either pays everyone or
+ * pays no one. Emitting `send_batch` for a single payee would work but says
+ * something the rule does not mean, and `send_one` is the shape every existing
+ * rule and test already reads.
+ */
+function sendAction(form: RoutingForm): string[] {
+  const [first, ...rest] = form.recipients;
+  if (rest.length === 0) {
+    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${first.amount} ${form.token}"`];
+  }
   return [
-    `rules:`,
-    `  ${form.ruleName}:`,
-    `    trigger:`,
-    ...trigger,
-    `    actions:`,
-    `      - type: send_one`,
-    `        to: "${form.destination}"`,
-    `        value: "${form.amount} ${form.token}"`,
-    ``,
-  ].join("\n");
+    `      - type: send_batch`,
+    `        recipients:`,
+    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${r.amount} ${form.token}" }`),
+  ];
+}
+
+/**
+ * Read a Routing rule back out of its YAML — the inverse of
+ * {@link buildRoutingDsl}, and the only way the form can show a user the rule
+ * their wallet is actually running.
+ *
+ * `null` means "this document is not one this form can represent", which is a
+ * real and expected answer rather than a failure: the chain accepts any DSL,
+ * and a rule hand-authored in the console (multiple rules, a trigger this form
+ * has no control for, an action other than a single `send_one`, a token outside
+ * {@link RoutingToken}) is a document the form would have to lie about. A
+ * caller must render the plaintext read-only in that case rather than seed a
+ * form from a partial parse — seeding from a partial parse would let a user
+ * "edit" a rule into something quietly different from what they were shown, and
+ * commit it in one signature.
+ *
+ * Deliberately a hand-rolled line reader rather than a YAML parse: this only
+ * ever has to accept what `buildRoutingDsl` emits, so recognising exactly that
+ * shape is both the whole requirement and the check that the shape is the one
+ * expected. Pulling in a YAML dependency would accept a much wider language
+ * than the form can round-trip, turning "cannot represent" into a much later
+ * and more confusing failure.
+ *
+ * Round-tripping is the contract: `parseRoutingDsl(buildRoutingDsl(f))` equals
+ * `f` for every form the UI can produce, pinned in `test/dsl.test.ts`.
+ */
+export function parseRoutingDsl(yaml: string): RoutingForm | null {
+  const lines = yaml.split("\n");
+
+  // Exactly one rule, or this is not a document the form owns. `buildRoutingDsl`
+  // emits its name at exactly two spaces of indent, directly under `rules:`.
+  const ruleNames = lines.map((l) => l.match(/^ {2}(\w+):\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  if (ruleNames.length !== 1) return null;
+  const ruleName = ruleNames[0][1];
+
+  // Split at `actions:` and read each half against its own half only. Scanning
+  // the whole document instead would let the trigger's range pose as the
+  // action's amount — `value: "0.. ETH"` satisfies an amount pattern as
+  // readily as `value: "5 ETH"` does — so a rule watching one asset and
+  // sending another would parse as though it did neither.
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const triggerLines = lines.slice(0, split);
+  const actionLines = lines.slice(split + 1);
+
+  const find = (where: string[], re: RegExp): RegExpMatchArray | null => {
+    for (const line of where) {
+      const m = line.match(re);
+      if (m) return m;
+    }
+    return null;
+  };
+
+  if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/)) return null;
+  // Exactly one action, and it must be one of the two sends this form builds.
+  if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
+
+  const parsed = find(actionLines, /^\s*-\s*type:\s*send_one\s*$/) ? parseSendOne(actionLines) : parseSendBatch(actionLines);
+  if (!parsed) return null;
+  const { recipients, token } = parsed;
+
+  const condition = parseCondition(triggerLines, token);
+  if (condition === null) return null;
+
+  return { ruleName, token, condition, recipients };
+}
+
+/** The payees and their shared token, or `null` if the lines are not the
+ * exact send shape `buildRoutingDsl` emits. Both parsers below return the
+ * token alongside, because `RoutingForm` carries one token for the whole rule
+ * and a document naming two is not a form this UI can show. */
+type ParsedSend = { recipients: RoutingForm["recipients"]; token: RoutingToken };
+
+function parseSendOne(actionLines: string[]): ParsedSend | null {
+  const to = actionLines.map((l) => l.match(/^\s*to:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
+  const value = actionLines.map((l) => l.match(/^\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*$/)).find((m) => m);
+  if (!to || !value) return null;
+  return { recipients: [{ destination: to[1] as Hex, amount: value[1] }], token: value[2] as RoutingToken };
+}
+
+/** `send_batch`'s inline-mapping rows: `- { to: "0x…", value: "<n> TOKEN" }`.
+ * Every row must name the same token, and there must be at least two — a
+ * one-row batch is a document this form would render as a `send_one` and
+ * therefore could not round-trip. */
+function parseSendBatch(actionLines: string[]): ParsedSend | null {
+  if (!actionLines.some((l) => /^\s*-\s*type:\s*send_batch\s*$/.test(l))) return null;
+  const rows = actionLines
+    .map((l) => l.match(/^\s*-\s*\{\s*to:\s*"(0x[0-9a-fA-F]{40})",\s*value:\s*"([\d.]+)\s+(USDC|ETH)"\s*\}\s*$/))
+    .filter((m): m is RegExpMatchArray => m !== null);
+  if (rows.length < 2) return null;
+  const token = rows[0][3] as RoutingToken;
+  if (rows.some((r) => r[3] !== token)) return null;
+  return { recipients: rows.map((r) => ({ destination: r[1] as Hex, amount: r[2] })), token };
+}
+
+/**
+ * The trigger's `value:` range, as the condition that produced it.
+ *
+ * A trigger with no range at all is `anyTx` — the value-less `incoming_tx`
+ * (see {@link buildRoutingDsl}'s note on why that watches the native coin).
+ * The range must be denominated in the same token the action sends, because
+ * `RoutingForm` carries one token for both; a document that watches one token
+ * and sends another is outside what this form can represent, and is rejected
+ * here rather than shown with one of the two silently dropped.
+ */
+function parseCondition(triggerLines: string[], token: RoutingToken): RoutingForm["condition"] | null {
+  const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  if (ranges.length === 0) return { kind: "anyTx" };
+  if (ranges.length !== 1) return null;
+
+  const range = ranges[0][1];
+  const suffix = ` ${token}`;
+  if (!range.endsWith(suffix)) return null;
+  const bounds = range.slice(0, -suffix.length);
+
+  if (bounds === "0..") return { kind: "any" };
+  const below = bounds.match(/^\.\.([\d.]+)$/);
+  if (below) return { kind: "below", max: below[1] };
+  const between = bounds.match(/^([\d.]+)\.\.([\d.]+)$/);
+  if (between) return { kind: "between", min: between[1], max: between[2] };
+  return null;
 }
 
 /** The `<range> <TOKEN>` text for every condition that names one. */

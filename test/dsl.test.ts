@@ -1,7 +1,8 @@
 import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { buildRoutingDsl, dslCommitment, dslUploadPayload } from "../src/dsl";
+import { buildRoutingDsl, dslCommitment, dslUploadPayload, parseRoutingDsl } from "../src/dsl";
+import type { RoutingForm } from "../src/types";
 
 describe("dslCommitment", () => {
   it("matches the Rust vector", () => {
@@ -22,8 +23,7 @@ describe("buildRoutingDsl", () => {
         ruleName: "route_incoming",
         token: "USDC",
         condition: { kind: "any" },
-        destination: "0x1111111111111111111111111111111111111111",
-        amount: "50",
+        recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50" }],
       }),
     ).toBe(
       `rules:\n  route_incoming:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "50 USDC"\n`,
@@ -35,8 +35,7 @@ describe("buildRoutingDsl", () => {
       ruleName: "route_incoming",
       token: "USDC",
       condition: { kind: "between", min: "100", max: "500" },
-      destination: "0x1111111111111111111111111111111111111111",
-      amount: "50",
+      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50" }],
     });
     expect(yaml).toContain(`      value: "100..500 USDC"`);
   });
@@ -46,8 +45,7 @@ describe("buildRoutingDsl", () => {
       ruleName: "route_incoming",
       token: "USDC",
       condition: { kind: "below", max: "500" },
-      destination: "0x1111111111111111111111111111111111111111",
-      amount: "50",
+      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50" }],
     });
     expect(yaml).toContain(`      value: "..500 USDC"`);
   });
@@ -91,7 +89,7 @@ describe("dslCommitment salt validation", () => {
 });
 
 describe("buildRoutingDsl — token and value-less triggers", () => {
-  const base = { ruleName: "route_incoming", destination: "0x1111111111111111111111111111111111111111" as `0x${string}`, amount: "10" };
+  const base = { ruleName: "route_incoming", recipients: [{ destination: "0x1111111111111111111111111111111111111111" as `0x${string}`, amount: "10" }] };
 
   it("omits `value` entirely for `anyTx`, which is what makes it watch the native coin", () => {
     // Not cosmetic: `watched_tokens_for`'s `None` arm resolves to
@@ -114,5 +112,100 @@ describe("buildRoutingDsl — token and value-less triggers", () => {
   it("still emits a bounded range against the selected token", () => {
     const yaml = buildRoutingDsl({ ...base, token: "ETH", condition: { kind: "between", min: "1", max: "5" } });
     expect(yaml).toContain('value: "1..5 ETH"');
+  });
+});
+
+describe("buildRoutingDsl — payee count picks the send form", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+  const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
+
+  it("emits send_one for a single payee, not a one-row batch", () => {
+    const yaml = buildRoutingDsl({ ruleName: "r", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50" }] });
+    expect(yaml).toContain("- type: send_one");
+    expect(yaml).not.toContain("send_batch");
+  });
+
+  // `send_batch` is one atomic redemption for the whole list
+  // (`core/engine/src/redeem/resolve.rs`), which is the reason a split is one
+  // rule with several payees rather than several rules.
+  it("emits send_batch with one row per payee once there is more than one", () => {
+    const yaml = buildRoutingDsl({
+      ruleName: "r",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: DEST, amount: "30" },
+        { destination: DEST2, amount: "20" },
+      ],
+    });
+    expect(yaml).toContain("- type: send_batch");
+    expect(yaml).toContain(`- { to: "${DEST}", value: "30 USDC" }`);
+    expect(yaml).toContain(`- { to: "${DEST2}", value: "20 USDC" }`);
+    expect(yaml).not.toContain("send_one");
+  });
+});
+
+describe("parseRoutingDsl", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+  const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
+  const DEST3 = "0x3333333333333333333333333333333333333333" as `0x${string}`;
+
+  // The contract that makes seeding the form from the chain safe: whatever the
+  // UI can build, this reads back identically. A drift here means a user is
+  // shown a rule that differs from the one their wallet runs — and can then
+  // "edit" it into something else in one signature.
+  it.each<RoutingForm>([
+    { ruleName: "route_incoming", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50" }] },
+    { ruleName: "route_incoming", token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "5" }] },
+    { ruleName: "savings", token: "USDC", condition: { kind: "below", max: "100" }, recipients: [{ destination: DEST, amount: "10" }] },
+    { ruleName: "route_incoming", token: "ETH", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "0.5" }] },
+    // Several payees — `send_batch`, which the engine redeems atomically.
+    {
+      ruleName: "split_incoming",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: DEST, amount: "30" },
+        { destination: DEST2, amount: "20" },
+        { destination: DEST3, amount: "1.5" },
+      ],
+    },
+  ])("round-trips $token/$condition.kind", (form) => {
+    expect(parseRoutingDsl(buildRoutingDsl(form))).toEqual(form);
+  });
+
+  // Each of these is a document the chain accepts and this form cannot
+  // represent. `null` is the required answer: seeding a form from a partial
+  // parse would show the user a rule that is not the one on chain.
+  it("returns null for a document the form cannot represent", () => {
+    // Two rules — the form edits exactly one.
+    expect(
+      parseRoutingDsl(`rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`),
+    ).toBeNull();
+    // A trigger this form has no control for.
+    expect(
+      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`),
+    ).toBeNull();
+    // An action that is not a single-recipient send.
+    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        to: "a@b.c"\n`)).toBeNull();
+    // Two actions, even though the first is the right shape.
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n      - type: notify\n        to: "a@b.c"\n`,
+      ),
+    ).toBeNull();
+    // A token outside `RoutingToken` — the form has no control that selects it.
+    expect(
+      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`),
+    ).toBeNull();
+    expect(parseRoutingDsl("")).toBeNull();
+  });
+
+  // `RoutingForm` carries ONE token for both halves, so a rule watching one
+  // asset and sending another cannot be shown in this form without lying about
+  // one of them.
+  it("returns null when the trigger watches a different token than the action sends", () => {
+    const mixed = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. ETH"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
+    expect(parseRoutingDsl(mixed)).toBeNull();
   });
 });
