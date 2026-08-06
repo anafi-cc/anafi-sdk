@@ -328,6 +328,41 @@ describe("onboard", () => {
     expect(suffixes.every((s) => !s.includes("/onboard/"))).toBe(true);
   });
 
+  it("names the wallet's live grant as the re-arm's predecessor, so a retry is a handover", async () => {
+    // The re-arm is two transactions, and its documented failure mode is the
+    // commit reverting after the activation landed. Recovery is re-running the
+    // flow — which, activating with no predecessor, would leave the wallet
+    // holding a *second* enabled grant, since `AnafiRegistry.activateGrant`
+    // skips the handover check entirely for a zero predecessor. Revoking then
+    // disables only the newest, and `readActiveGrant` resurfaces the older one
+    // as live.
+    const predecessor = {
+      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 1n }),
+      signature: FAKE_SIG,
+    };
+    const publicClient = makeDispatchingPublicClient({
+      deployed: true,
+      activeGrantLogs: [{ hash: delegationGrantHash(predecessor), delegation: predecessor }],
+    });
+    const fetchMock = makeRoutedFetch({
+      "/grant/activate/sponsor": honestSponsor,
+      "/grant/activate/submit": { txHash: "0xtx1", outcome: "activated", delegationGrantHash: `0x${"ab".repeat(32)}` },
+      "/dsl/commit/stage": { commitment: dslCommitment(SALT, YAML), engineSig: FAKE_ENGINE_SIG, dslVersion: 2, attestationValidUntil: freshValidUntil() },
+      "/dsl/commit/sponsor": honestSponsor,
+      "/dsl/commit/submit": { txHash: "0xtx2", kind: "committed" },
+    });
+    const anafi = makeClient(fetchMock, recordingWallet(), publicClient);
+
+    await anafi.onboard({ eoa: EOA, yaml: YAML, salt: SALT, perTxMax: 1n, grantSalt: 1n });
+
+    const op = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body).unsignedOp as UserOpV07;
+    const [mode, executionCalldata] = decodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, data: op.callData }).args as [`0x${string}`, `0x${string}`];
+    // ERC-7579 batch mode: disable-then-activate in one operation, rather than
+    // the bare single call a first grant takes.
+    expect(mode).toBe(`0x01${"00".repeat(31)}`);
+    expect(executionCalldata.toLowerCase()).toContain(delegationGrantHash(predecessor).slice(2).toLowerCase());
+  });
+
   it("stops the re-arm at a failed activation — the rule commit is never staged", async () => {
     const publicClient = makeDispatchingPublicClient({ deployed: true });
     const walletClient = recordingWallet();

@@ -711,7 +711,17 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const aa = await predictWallet(eoa);
 
     if (await isWalletDeployed(aa)) {
-      const { delegation, result: activation } = await activateGrant({ aa, eoa, perTxMax, salt: grantSalt, onStep });
+      // Read the live grant rather than assume there is none, so re-running
+      // this flow is the atomic handover the paragraph above claims it is.
+      // `activateGrant` with no predecessor is what the registry treats as a
+      // *first* grant — it skips the handover check outright for a zero
+      // predecessor — so an unnamed re-arm over a grant that is already live
+      // leaves two enabled at once. That is reachable from this flow's own
+      // documented failure: the commit reverts, the activation does not, and
+      // the retry activates a second grant beside the first. A later revoke
+      // then disables only the newest and the older one stays enforceable.
+      const predecessor = await readActiveGrant(aa);
+      const { delegation, result: activation } = await activateGrant({ aa, eoa, perTxMax, salt: grantSalt, predecessor: predecessor ?? undefined, onStep });
       if (activation.outcome !== "activated") {
         return { aa, delegation, result: { txHash: activation.txHash, outcome: "inner_reverted", revertReason: activation.revertReason } };
       }
