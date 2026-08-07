@@ -4,9 +4,9 @@ import type { DelegationWire } from "./grant";
 import type { Hex } from "./types";
 
 /**
- * Unpacked ERC-4337 v0.7 UserOperation, exactly the backend's JSON shape
- * (`core/backend/src/userop.rs:38`): camelCase keys, every numeric and byte
- * field a `0x` hex string.
+ * Unpacked ERC-4337 v0.7 UserOperation, exactly the wire shape the routes
+ * serve (`core/client/src/userop.rs`'s `UserOpV07`): camelCase keys, every
+ * numeric and byte field a `0x` hex string.
  */
 export interface UserOpV07 {
   sender: Hex;
@@ -84,12 +84,12 @@ export const GAS_PROFILE = {
  * paymaster (every API flow) or without one (`null` — the self-funded direct
  * calls). Leaves `paymasterData` and `signature` empty for the sponsor and
  * account-sign steps, which is precisely the shape `.../sponsor` expects
- * (`core/backend/src/api.rs::SponsorOpReq`).
+ * (`core/client/src/api.rs`'s `SponsorOpReq`).
  *
  * `paymaster` is a required parameter rather than an optional one so no call
  * site can forget it and silently produce an op the wallet cannot pay for: an
  * Anafi wallet holds no native coin by design, so an unsponsored API flow is a
- * dead end, not a fallback (`core/backend/src/userop.rs`'s builder note).
+ * dead end, not a fallback (`core/client/src/userop.rs`'s builder note).
  */
 export function baseOp(params: { sender: Hex; nonce: bigint; callData: Hex; paymaster: Hex | null; callGasLimit: bigint }): UserOpV07 {
   const sponsored = params.paymaster !== null;
@@ -346,7 +346,8 @@ function packPair(high: Hex, low: Hex): Hex {
 }
 
 /**
- * Pack a v0.7 op, mirroring `core/backend/src/userop.rs:308` field for field.
+ * Pack a v0.7 op, mirroring `core/client/src/userop.rs`'s `pack_user_op` field
+ * for field.
  *
  * The two orderings are the easy things to invert: `accountGasLimits` is
  * verification-then-call, and `gasFees` is priority-then-max.

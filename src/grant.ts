@@ -40,7 +40,7 @@ export const UNCAPPED_PER_TX_MAX = 0n;
 /**
  * `AnafiCaveatEnforcer` terms, ABI-encoded as top-level params to match
  * Solidity's `abi.decode(_terms, (uint64,uint256,address,uint256,address[],address[]))`
- * and `core/backend/src/testkit.rs:744`.
+ * and `core/client/src/grant.rs`'s `enforcer_terms`.
  *
  * Every field is off by default: expiry 0 (none), no balance floor, both
  * allowlists empty — an empty `approveSpenderAllowlist` forbids all approvals,

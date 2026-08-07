@@ -124,7 +124,7 @@ export interface AnafiClientConfig {
   fetchImpl?: typeof fetch;
 }
 
-/** `POST /api/wallets/provision`'s response — `core/backend/src/api.rs::ProvisionWalletResp`. */
+/** `POST /api/wallets/provision`'s response — `core/client/src/api.rs`'s `ProvisionWalletResp`. */
 export interface ProvisionWalletResult {
   aa: Hex;
   kind: "deployed" | "already_deployed";
@@ -216,7 +216,7 @@ export interface SendParams {
 }
 
 /**
- * `POST .../onboard/submit`'s response — `core/backend/src/api.rs::SubmitOnboardResp`.
+ * `POST .../onboard/submit`'s response — `core/client/src/api.rs`'s `SubmitOnboardResp`.
  *
  * The discriminant is `outcome`, not `kind`. Onboarding shares that spelling
  * with grant activation while the commit, revoke, send and provision responses
@@ -233,14 +233,14 @@ export interface OnboardSubmitResult {
   revertReason?: Hex;
 }
 
-/** `POST .../dsl/commit/submit`'s response — `core/backend/src/api.rs::SubmitDslCommitResp`. */
+/** `POST .../dsl/commit/submit`'s response — `core/client/src/api.rs`'s `SubmitDslCommitResp`. */
 export interface DslCommitSubmitResult {
   txHash: Hex;
   kind: "committed" | "inner_reverted";
   revertReason?: Hex;
 }
 
-/** `POST .../grant/activate/submit`'s response — `core/backend/src/api.rs::SubmitGrantActivationResp`. */
+/** `POST .../grant/activate/submit`'s response — `core/client/src/api.rs`'s `SubmitGrantActivationResp`. */
 export interface GrantActivationSubmitResult {
   txHash: Hex;
   outcome: "activated" | "inner_reverted";
@@ -248,7 +248,7 @@ export interface GrantActivationSubmitResult {
   revertReason?: Hex;
 }
 
-/** `POST .../grant/revoke/submit`'s response — `core/backend/src/api.rs::SubmitGrantRevocationResp`. */
+/** `POST .../grant/revoke/submit`'s response — `core/client/src/api.rs`'s `SubmitGrantRevocationResp`. */
 export interface GrantRevocationSubmitResult {
   txHash: Hex;
   kind: "revoked" | "inner_reverted";
@@ -256,7 +256,7 @@ export interface GrantRevocationSubmitResult {
   revertReason?: Hex;
 }
 
-/** `POST .../send/submit`'s response — `core/backend/src/api.rs::SubmitSendResp`. */
+/** `POST .../send/submit`'s response — `core/client/src/api.rs`'s `SubmitSendResp`. */
 export interface SendSubmitResult {
   txHash: Hex;
   kind: "sent" | "inner_reverted";
@@ -304,10 +304,9 @@ type Eip712DomainResult = readonly [Hex, string, string, bigint, Hex, Hex, reado
  * The engine's attestation must be in the future and not implausibly far out.
  *
  * A looser bound than the engine's own TTL on purpose: that constant lives in
- * `anafi-engine` and is not published, so a client should reject a deadline it
- * could never use rather than pin a server-internal number it would then have
- * to chase (`core/backend/src/testkit.rs`'s `check_attestation_window` makes
- * the same call).
+ * `anafi-engine` and is not published, so a client rejects a deadline it could
+ * never use rather than pinning a server-internal number it would then have to
+ * chase.
  */
 const REASONABLE_ATTESTATION_WINDOW_SECS = 3600;
 

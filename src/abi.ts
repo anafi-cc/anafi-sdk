@@ -11,7 +11,7 @@ import { parseAbi } from "viem";
  * contract produces a signature over the wrong call rather than a decode error.
  * Each one is transcribed from `core/contracts/src/` (or the vendored
  * Delegation Framework) and mirrors the `sol!` block in
- * `core/backend/src/contracts.rs` that the Rust reference client encodes
+ * `core/client/src/contracts.rs` that the Rust reference client encodes
  * against.
  */
 

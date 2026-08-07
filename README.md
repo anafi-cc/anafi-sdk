@@ -1,6 +1,6 @@
 # @anafi/sdk
 
-The shared TypeScript client for talking to an Anafi backend + engine from a browser. It is the wire layer `frontend/webapp` builds on (`frontend/AGENTS.md`'s "Shared code"), constructing the same delegation-grant hash and the same HPKE envelope the Rust side does, byte-for-byte.
+The shared TypeScript client for talking to an Anafi backend + engine from a browser. It is the wire layer `frontend/webapp` builds on (`frontend/AGENTS.md`'s "Shared code"), constructing the same delegation-grant hash, enforcer terms and DSL commitment the Rust side does, byte-for-byte against generated vectors — and the same HPKE envelope, which is checked for shape and for its domain tag rather than against a vector (see "Cross-language test vectors").
 
 ## The client surface
 
@@ -14,6 +14,7 @@ The shared TypeScript client for talking to an Anafi backend + engine from a bro
 - `activateGrant({ aa, eoa, perTxMax, salt, predecessor? })` — **two prompts**: signs a delegation grant (reading `ROOT_AUTHORITY` and the `DelegationManager`'s own EIP-712 domain from chain, not hardcoded), then signs the operation that publishes it. Pass `predecessor` — the whole signed struct of the grant being replaced — and the operation becomes the atomic handover `executeBatch([disableDelegation(old), activateGrant(new, oldHash)])`, since the registry refuses a successor whose predecessor is still enabled. No engine round trip either way: the engine adopts the grant by folding the event.
 - `revokeGrant({ aa, eoa, delegation })` — **one prompt**: the bare `disableDelegation` operation.
 - `send({ aa, eoa, recipient, amount, token? })` — **one prompt**: a single-recipient transfer, native or ERC-20.
+- `recover({ aa, eoa })` — **one prompt**, and the only non-EIP-712 one: a SIWE sign-in authorising a read of the wallet's own state back from the engine over the confidential channel. Returns the committed rule's plaintext and the active grant's struct — neither of which the chain carries — and throws unless the reply is signed by the `engineSigKey` the registry publishes, over a digest that also binds this request's nonce.
 - `getActivity(aa)` — `GET /api/wallets/:aa/activity`, the wallet's redemption history.
 
 Each flow reports its prompts through an optional `onStep` callback (`"grant"` for a delegation signature, `"userop"` for an operation, plus onboarding's re-arm-only `"commit"`) so a caller can render progress without guessing the order.
@@ -23,7 +24,8 @@ Each flow reports its prompts through an optional `onStep` callback (`"grant"` f
 Lower-level modules, each independently exported and independently tested, for a caller that needs less than the full orchestration:
 
 - `dsl.ts` — `buildRoutingDsl(form)` generates the Routing rule's YAML; `dslUploadPayload`/`dslCommitment` build the sealed-upload preimage and the on-chain commitment.
-- `seal.ts` — HPKE-seals a payload to the engine's X25519 key.
+- `seal.ts` — HPKE-seals a payload to the engine's X25519 key; `channel.ts` — the request/response variant `/user/recover` rides on, which also exports the key its reply is sealed under.
+- `recover.ts` — the read-back's wire types, plus `recoverResponseDigest` and `assertRecoverResponseSignedByEngine`: the engine's signature over its own reply, rebuilt and checked off-chain.
 - `grant.ts` — `buildDelegation`, `delegationGrantHash`, `delegationTypedData`: constructs and hashes a delegation grant per the vendored Delegation Framework's EIP-712 layout.
 - `abi.ts` — the contract fragments the operation builders encode against, transcribed from `core/contracts/src/`.
 - `userop.ts` — the operation builders (`onboardOp`, `commitOp`, `activateGrantOp`, `revokeOp`, `sendOp`), `userOpTypedData` (the AA wallet signs its own hash, not `entryPoint.getUserOpHash`), and `assertSponsoredUnchanged`.
@@ -39,6 +41,10 @@ UPDATE_VECTORS=1 cargo test -p anafi-common --test vectors
 ```
 
 Never hand-edit `test/vectors.json` — the Rust test (`core/common/tests/vectors.rs`) is the authority for what "correct" means, and running it without `UPDATE_VECTORS` instead asserts the checked-in file is still up to date.
+
+The `/user/recover` reply's digest is frozen the same way but outside that file, since its authority is `core/engine/src/sign.rs` rather than `core/common`: Rust pins the canonical JSON and the digest over a fixed state, and `test/recover.test.ts` pins the same digest.
+
+**HPKE sealing has no vector, and is not claimed to.** `seal.ts` is checked for the envelope's shape, for being randomised per call, and for its `info` string matching the Rust constant byte for byte — that tag is the part the two sides must agree on. A known-answer test over the ciphertext would need a fixed ephemeral key that the sealing API deliberately does not accept.
 
 ## Scripts
 

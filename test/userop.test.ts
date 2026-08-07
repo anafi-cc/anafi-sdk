@@ -53,7 +53,7 @@ describe("baseOp", () => {
   const PAYMASTER = "0x2222222222222222222222222222222222222222" as const;
 
   it("carries the gas profile Rust's builders use", () => {
-    // Pinned against `core/backend/src/userop.rs`'s constants. These are fixed
+    // Pinned against `core/client/src/userop.rs`'s constants. These are fixed
     // rather than estimated on both sides; a client that quietly disagreed
     // would still be sponsorable, so nothing else would catch a drift.
     const built = baseOp({ sender: AA, nonce: 7n, callData: "0x", paymaster: PAYMASTER, callGasLimit: GAS_PROFILE.callGasLimit });
