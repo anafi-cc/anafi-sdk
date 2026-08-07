@@ -1,5 +1,17 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import { NATIVE_ROUTING_TOKEN, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
+import { NATIVE_ROUTING_TOKEN, ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
+
+/**
+ * The alternation a token symbol is recognised by, derived from
+ * {@link ROUTING_TOKENS} rather than spelled out at each reader below.
+ *
+ * Spelled out, adding a token to {@link RoutingToken} compiles cleanly and then
+ * makes every rule naming it read back as "not a document this form can
+ * represent" — a silent narrowing rather than a build error. Derived, the
+ * readers follow the type. Every symbol is plain uppercase letters, so none
+ * needs regex-escaping; a token whose symbol carries punctuation would.
+ */
+const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
 
 /**
  * The Routing rule as DSL YAML.
@@ -98,7 +110,7 @@ function recipientValue(recipient: RoutingRecipient): string {
  * form must decline rather than approximate.
  */
 function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "amountUnit"> | null {
-  const literal = text.match(/^([\d.]+)\s+(USDC|ETH)$/);
+  const literal = text.match(new RegExp(`^([\\d.]+)\\s+(${TOKEN_SYMBOL_ALTERNATION})$`));
   if (literal) return { amount: literal[1], amountUnit: literal[2] as RoutingToken };
   const percent = text.match(/^trigger\.value\s*\*\s*([\d.]+)%$/);
   if (percent) return { amount: percent[1], amountUnit: "percent" };
@@ -250,7 +262,7 @@ function parseTrigger(triggerLines: string[]): { condition: RoutingForm["conditi
   if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: NATIVE_ROUTING_TOKEN };
   if (ranges.length !== 1) return null;
 
-  const named = ranges[0][1].match(/^(.*) (USDC|ETH)$/);
+  const named = ranges[0][1].match(new RegExp(`^(.*) (${TOKEN_SYMBOL_ALTERNATION})$`));
   if (!named) return null;
   const [, bounds, token] = named;
 

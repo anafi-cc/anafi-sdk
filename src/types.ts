@@ -18,15 +18,33 @@ export type Hex = `0x${string}`;
 export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "below"; max: string } | { kind: "between"; min: string; max: string };
 
 /**
- * A token the local stack can actually watch and move. `USDC` is the mock
- * ERC-20 `Deploy.s.sol` registers with the engine; `ETH` is the chain's native
- * coin, which needs no registry entry (`Token::is_native_on`) and no contract.
+ * A token the deployed stack can watch and move. `USDC` is the mock ERC-20
+ * `Deploy.s.sol` registers with the engine; `ETH` is the native coin on the
+ * networks this vocabulary is filled in for today.
+ *
+ * That second half is only true **on Anvil and the Ethereum networks**.
+ * Nativeness is a property of the *(token, network)* pair rather than of the
+ * token — `Token::is_native_on` in `core/engine/src/token_registry.rs` is the
+ * table that decides — and on X Layer the native coin is OKB while ETH is an
+ * ordinary bridged ERC-20 needing a registry entry and a contract address like
+ * any other. So this type, {@link NATIVE_ROUTING_TOKEN} and
+ * {@link isNativeToken} all encode a fact about one network as though it were a
+ * fact about the token, which they will have to stop doing before the X Layer
+ * entry in `frontend/webapp/src/config.ts` is filled in — its stub carries the
+ * same note beside the addresses that would have to change.
  */
 export type RoutingToken = "USDC" | "ETH";
 
-/** The chain's own coin, and so the asset a value-less `incoming_tx` watches
- * whatever else a form says — see {@link RoutingForm.token}. Named rather than
- * spelled `"ETH"` at each site so the reason is attached to the value. */
+/** Every {@link RoutingToken}, as the values rather than the type, so a caller
+ * that has to enumerate them — the DSL reader's `value:` grammar, a `<select>`
+ * — derives its list from the type instead of respelling it and silently
+ * failing on a token added here. */
+export const ROUTING_TOKENS: readonly RoutingToken[] = ["USDC", "ETH"];
+
+/** The asset a value-less `incoming_tx` watches, whatever else a form says —
+ * see {@link RoutingForm.token}. Named rather than spelled `"ETH"` at each site
+ * so the reason is attached to the value; it is the *chain's* coin, so this
+ * constant is network-dependent in the way {@link RoutingToken} describes. */
 export const NATIVE_ROUTING_TOKEN: RoutingToken = "ETH";
 
 /** Decimals per token: USDC is 6 by `Deploy.s.sol`, and every native coin the
@@ -34,9 +52,11 @@ export const NATIVE_ROUTING_TOKEN: RoutingToken = "ETH";
 export const TOKEN_DECIMALS: Record<RoutingToken, number> = { USDC: 6, ETH: 18 };
 
 /** Whether a token is the chain's native coin rather than an ERC-20 — which
- * decides how a balance is read and how funding is sent. */
+ * decides how a balance is read and how funding is sent. Answers for Anvil and
+ * the Ethereum networks only; see {@link RoutingToken} for why it cannot stay a
+ * function of the token alone. */
 export function isNativeToken(token: RoutingToken): boolean {
-  return token === "ETH";
+  return token === NATIVE_ROUTING_TOKEN;
 }
 
 /**
