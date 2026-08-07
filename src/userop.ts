@@ -41,13 +41,14 @@ export interface PackedUserOp {
 
 /**
  * The gas profile every op this SDK builds carries, mirroring the constants in
- * `core/backend/src/userop.rs` one for one.
+ * `core/client/src/userop.rs` one for one.
  *
- * Fixed rather than estimated, exactly as the Rust builders are: the sponsor is
- * free to adjust these on the op it co-signs (see
- * `assertSponsoredUnchanged`, which permits the gas fields and pins everything
- * else), so what matters here is only that the unsigned op the client presents
- * is plausible enough to be sponsored, not that it is tight.
+ * Fixed rather than estimated, exactly as the Rust builders are — and the
+ * numbers here are the ones the operation is executed under, not an opening
+ * bid: `sponsor` fills the paymaster tail and touches nothing else, and
+ * {@link assertSponsoredUnchanged} pins `callGasLimit` and `maxFeePerGas`
+ * against the op that was sent. So a profile that is too tight is a failed
+ * operation rather than something the backend quietly corrects.
  */
 export const GAS_PROFILE = {
   /** Account execution phase, one inner call. */
@@ -56,6 +57,18 @@ export const GAS_PROFILE = {
   batchCallGasLimit: 800_000n,
   /** The account's `validateUserOp`. */
   verificationGasLimit: 500_000n,
+  /**
+   * The validation phase of an **onboard** op, which is the only one whose
+   * validation also deploys its sender: in ERC-4337 v0.7 the `initCode`
+   * factory call is metered out of `verificationGasLimit` alongside
+   * `validateUserOp`, so the wallet's whole construction — proxy,
+   * implementation wiring and signer initialization — comes out of this
+   * number rather than out of `callGasLimit`. Kept apart from
+   * {@link GAS_PROFILE.verificationGasLimit} so the headroom onboarding needs
+   * never silently inflates what every other flow asks the paymaster to
+   * reserve.
+   */
+  onboardVerificationGasLimit: 1_000_000n,
   /** Calldata + EntryPoint overhead it cannot meter on-chain. */
   preVerificationGas: 100_000n,
   maxFeePerGas: 2_000_000_000n,
@@ -318,6 +331,11 @@ export function onboardOp(params: {
   if (params.deploy) {
     op.factory = params.deploy.walletFactory;
     op.factoryData = encodeFunctionData({ abi: ANAFI_WALLET_FACTORY_ABI, functionName: "deploy", args: [params.deploy.userEoa] });
+    // The deploy is metered inside the validation phase, not the execution one
+    // — see `GAS_PROFILE.onboardVerificationGasLimit`. Raised only on the
+    // branch that actually deploys: an already-deployed wallet's onboard batch
+    // constructs nothing.
+    op.verificationGasLimit = toHex(GAS_PROFILE.onboardVerificationGasLimit);
   }
   return op;
 }
@@ -433,22 +451,52 @@ export function userOpTypedData(op: UserOpV07, domain: WalletDomain, entryPoint:
 }
 
 /**
- * Assert the sponsor returned the op the client built, changed only where a
- * sponsor legitimately may change it.
+ * The fields the sponsor may not touch that are byte strings, compared as
+ * bytes: an address, a blob of calldata, the account signature.
+ */
+const PINNED_BYTE_FIELDS: readonly (keyof UserOpV07)[] = ["sender", "factory", "factoryData", "callData", "signature"];
+
+/**
+ * The fields the sponsor may not touch that are quantities, compared as
+ * numbers.
  *
- * The client assembled this operation, so any difference outside
- * `paymasterAndData` and the gas fields is an operation the user never chose —
- * this check is what keeps the backend a co-signer rather than a party that can
- * substitute a call. It mirrors the Rust reference client's
- * `verify_sponsored_unchanged` (`core/backend/src/testkit.rs`), including its
- * documented gap: the sponsor genuinely must be able to set gas, so the design
- * doc's literal "byte-identical outside `paymasterAndData`" cannot hold. What
- * is still pinned is that the payer is the paymaster the client expected, so a
- * backend cannot route sponsorship through a contract of its own choosing.
+ * By value rather than by spelling because the round trip re-renders them:
+ * viem writes a minimal hex quantity, Rust's `U256` writes its own, and a
+ * leading zero nibble surviving one encoder and not the other is the same
+ * number. A byte comparison would reject an honest sponsor over an encoding
+ * difference that carries no meaning.
+ */
+const PINNED_QUANTITY_FIELDS: readonly (keyof UserOpV07)[] = ["nonce", "callGasLimit", "maxFeePerGas"];
+
+/**
+ * Assert the sponsor returned the op the client built, changed only where a
+ * sponsor legitimately may change it: it fills `paymasterData` and nothing
+ * else.
+ *
+ * The client is about to sign whatever comes back, so anything the backend can
+ * alter is an effect the user never chose — this check is what keeps the
+ * backend a co-signer rather than a party that can substitute a call. What it
+ * pins mirrors the Rust reference client's
+ * `assert_sponsor_changed_only_the_paymaster_data`
+ * (`core/client/src/validate.rs`) field for field: the sender, the nonce, the
+ * factory and its data, the calldata, `callGasLimit`, `maxFeePerGas`, and an
+ * account signature that is still empty when it comes back. `paymasterData`
+ * must go from empty to non-empty — a sponsor that filled nothing has
+ * sponsored nothing, and the op the client would sign is one the paymaster
+ * never agreed to fund. The payer is checked against the paymaster the client
+ * *expected*, not merely against the one it sent, so a backend cannot route
+ * sponsorship through a contract of its own choosing.
+ *
+ * **`callGasLimit` is pinned, and must stay pinned.** A lowered one is not a
+ * refusal: validation still passes, so the operation lands, the account's
+ * execution runs out of gas, the EntryPoint records the operation as failed,
+ * the nonce is consumed, and the only thing a client can report is an inner
+ * revert — indistinguishable from a call the contract genuinely rejected.
+ * Applied to every operation it is a silent censor of commits, activations and
+ * revocations alike, wearing the chain's own answer.
  */
 export function assertSponsoredUnchanged(before: UserOpV07, after: UserOpV07, expectedPaymaster: Hex): void {
-  const pinned: (keyof UserOpV07)[] = ["sender", "nonce", "factory", "factoryData", "callData", "signature"];
-  for (const field of pinned) {
+  for (const field of PINNED_BYTE_FIELDS) {
     // Case-insensitively, because every one of these is a hex-encoded byte
     // string where case carries no meaning — and the round trip really does
     // change it. An address embedded in packed calldata keeps whatever case
@@ -459,7 +507,15 @@ export function assertSponsoredUnchanged(before: UserOpV07, after: UserOpV07, ex
       throw new Error(`sponsor changed \`${field}\`: sent ${String(before[field])}, got back ${String(after[field])}`);
     }
   }
+  for (const field of PINNED_QUANTITY_FIELDS) {
+    if (BigInt(before[field] ?? "0x0") !== BigInt(after[field] ?? "0x0")) {
+      throw new Error(`sponsor changed \`${field}\`: sent ${String(before[field])}, got back ${String(after[field])}`);
+    }
+  }
   if ((after.paymaster ?? "").toLowerCase() !== expectedPaymaster.toLowerCase()) {
     throw new Error(`sponsor returned an op payable by ${String(after.paymaster)}, not the expected paymaster ${expectedPaymaster}`);
+  }
+  if ((before.paymasterData ?? "0x") !== "0x" || (after.paymasterData ?? "0x") === "0x") {
+    throw new Error(`sponsor must fill \`paymasterData\` and nothing else: sent ${String(before.paymasterData)}, got back ${String(after.paymasterData)}`);
   }
 }

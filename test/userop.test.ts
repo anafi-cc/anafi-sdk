@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { assertSponsoredUnchanged, baseOp, executeSingle, GAS_PROFILE, packUserOp, userOpTypedData, type UserOpV07 } from "../src/userop";
+import { assertSponsoredUnchanged, baseOp, commitOp, executeSingle, GAS_PROFILE, onboardOp, packUserOp, userOpTypedData, type UserOpV07 } from "../src/userop";
+import type { DelegationWire } from "../src/grant";
 
 const op: UserOpV07 = {
   sender: "0x1111111111111111111111111111111111111111",
@@ -75,6 +76,57 @@ describe("baseOp", () => {
   });
 });
 
+describe("onboardOp", () => {
+  const AA = "0x1111111111111111111111111111111111111111" as const;
+  const OTHER = "0x2222222222222222222222222222222222222222" as const;
+  const delegation: DelegationWire = {
+    delegate: OTHER,
+    delegator: AA,
+    authority: `0x${"ff".repeat(32)}`,
+    caveats: [{ enforcer: OTHER, terms: "0x", args: "0x" }],
+    salt: 1n,
+    signature: "0xdead",
+  };
+  const params = {
+    aa: AA,
+    nonce: 0n,
+    anafiRegistry: OTHER,
+    dslRegistry: OTHER,
+    paymaster: OTHER,
+    delegation,
+    dslCommitment: `0x${"ab".repeat(32)}` as const,
+    dslValidUntil: 1_800_000_000n,
+    dslEngineSig: "0xee" as const,
+  };
+
+  it("raises verificationGasLimit for the deploy the initCode performs", () => {
+    // Pinned against `core/client/src/userop.rs`'s `ONBOARD_VERIFICATION_GAS_LIMIT`.
+    // In ERC-4337 v0.7 the factory call is metered out of `verificationGasLimit`
+    // alongside `validateUserOp`, so the wallet's whole construction comes out
+    // of this number — and `sponsor` does not adjust it. Left at the shared
+    // profile's 500 000, a chain whose deploy costs more than the untested
+    // margin fails as a validation-phase out-of-gas that reverts `handleOps`
+    // outright, taking the transaction with it.
+    const op = onboardOp({ ...params, deploy: { walletFactory: OTHER, userEoa: OTHER } });
+    expect(BigInt(op.verificationGasLimit)).toBe(1_000_000n);
+    expect(BigInt(op.callGasLimit)).toBe(GAS_PROFILE.batchCallGasLimit);
+  });
+
+  it("leaves verificationGasLimit at the shared profile when there is no deploy", () => {
+    // A wallet that already exists is not constructed by this operation, so
+    // the onboard batch asks the paymaster to reserve no more than any other
+    // flow does.
+    const op = onboardOp(params);
+    expect(op.factory).toBeUndefined();
+    expect(BigInt(op.verificationGasLimit)).toBe(GAS_PROFILE.verificationGasLimit);
+  });
+
+  it("leaves every other builder on the shared verification profile", () => {
+    const op = commitOp({ aa: AA, nonce: 0n, dslRegistry: OTHER, paymaster: OTHER, commitment: `0x${"ab".repeat(32)}`, validUntil: 1n, engineSig: "0xee" });
+    expect(BigInt(op.verificationGasLimit)).toBe(GAS_PROFILE.verificationGasLimit);
+  });
+});
+
 describe("executeSingle", () => {
   it("packs the execution calldata rather than ABI-encoding it", () => {
     // `target(20) ‖ value(32 BE) ‖ inner`, abi.encodePacked — an ABI-encoded
@@ -110,6 +162,41 @@ describe("assertSponsoredUnchanged", () => {
     }
   });
 
+  it("rejects a starved callGasLimit — the substitution that burns a nonce and reads as a contract revert", () => {
+    // The sharp one. Validation still passes with a too-small callGasLimit, so
+    // the operation lands: the account's execution runs out of gas, the
+    // EntryPoint records the op as failed, the nonce is consumed, and the only
+    // thing the client can report is an inner revert — indistinguishable from a
+    // rule the contract genuinely refused. Repeated, it censors every commit,
+    // activation and revoke while looking like the chain's own answer.
+    expect(() => assertSponsoredUnchanged(sent, { ...sent, callGasLimit: "0x5208", paymasterData: "0xbeef" }, PAYMASTER)).toThrow(
+      /sponsor changed `callGasLimit`/,
+    );
+  });
+
+  it("rejects a changed maxFeePerGas", () => {
+    expect(() => assertSponsoredUnchanged(sent, { ...sent, maxFeePerGas: "0x1", paymasterData: "0xbeef" }, PAYMASTER)).toThrow(/sponsor changed `maxFeePerGas`/);
+  });
+
+  it("compares the pinned quantities by value, not by their hex spelling", () => {
+    // `callGasLimit` and friends are quantities, and the round trip re-renders
+    // them: a leading zero nibble that survives one encoder and not the other
+    // is the same number, and rejecting it would refuse every honest sponsor.
+    const padded = { ...sent, callGasLimit: "0x0002" as `0x${string}`, nonce: "0x00" as `0x${string}`, paymasterData: "0xbeef" as `0x${string}` };
+    expect(() => assertSponsoredUnchanged(sent, padded, PAYMASTER)).not.toThrow();
+  });
+
+  it("rejects a sponsor that filled nothing — an op the paymaster never agreed to fund", () => {
+    expect(() => assertSponsoredUnchanged(sent, { ...sent }, PAYMASTER)).toThrow(/sponsor must fill `paymasterData`/);
+  });
+
+  it("rejects an op that already carried paymasterData on the way out", () => {
+    // The client leaves the tail empty for the sponsor to fill, so a non-empty
+    // one on the request means this is not the op `sponsor` was asked about.
+    const preFilled = { ...sent, paymasterData: "0xc0ffee" as `0x${string}` };
+    expect(() => assertSponsoredUnchanged(preFilled, { ...preFilled, paymasterData: "0xbeef" }, PAYMASTER)).toThrow(/sponsor must fill `paymasterData`/);
+  });
+
   it("rejects an op routed through some other paymaster", () => {
     expect(() => assertSponsoredUnchanged(sent, { ...sent, paymaster: "0x9999999999999999999999999999999999999999" }, PAYMASTER)).toThrow(
       /not the expected paymaster/,
@@ -126,7 +213,8 @@ describe("assertSponsoredUnchanged", () => {
   });
 
   it("compares the paymaster case-insensitively — a checksummed echo is not a substitution", () => {
-    expect(() => assertSponsoredUnchanged(sent, { ...sent, paymaster: PAYMASTER.toUpperCase().replace("0X", "0x") as `0x${string}` }, PAYMASTER)).not.toThrow();
+    const echoed = { ...sent, paymaster: PAYMASTER.toUpperCase().replace("0X", "0x") as `0x${string}`, paymasterData: "0xbeef" as `0x${string}` };
+    expect(() => assertSponsoredUnchanged(sent, echoed, PAYMASTER)).not.toThrow();
   });
 });
 
