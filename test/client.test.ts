@@ -74,6 +74,7 @@ function makeDispatchingPublicClient(
       throw new Error(`unexpected readContract call: ${address}.${functionName}`);
     }),
     getLogs: vi.fn(async () => activeGrantLogs.map((l) => ({ args: { delegationGrantHash: l.hash, delegation: l.delegation } }))),
+    getBlockNumber: vi.fn(async () => 100n),
   };
 }
 
@@ -105,10 +106,11 @@ function honestSponsor(body: Record<string, unknown>) {
   return { userOp: { ...op, paymasterData: `0x${"cd".repeat(20)}` }, validUntil: freshValidUntil() };
 }
 
-function makeClient(fetchMock: ReturnType<typeof vi.fn>, walletClient: unknown, publicClient: unknown) {
+function makeClient(fetchMock: ReturnType<typeof vi.fn>, walletClient: unknown, publicClient: unknown, logScan?: { fromBlock: bigint; chunkBlocks: bigint }) {
   return createAnafiClient({
     backendUrl: "http://backend",
     chainId: 31337,
+    logScan,
     addresses: {
       anafiRegistry: ANAFI_REGISTRY,
       dslRegistry: DSL_REGISTRY,
@@ -637,6 +639,38 @@ describe("readActiveGrant", () => {
     const anafi = makeClient(vi.fn(), recordingWallet(), publicClient);
 
     expect(await anafi.readActiveGrant(AA)).toBeNull();
+  });
+
+  // The chunked mode a real chain's RPC range caps force (`logScan`): the scan
+  // must walk backward from the head, stop at the newest window that answers,
+  // and never look behind `fromBlock`.
+  describe("with logScan", () => {
+    it("stops at the newest window holding a live grant", async () => {
+      const publicClient = makeDispatchingPublicClient({ deployed: true, activeGrantLogs: [grantA] });
+      const anafi = makeClient(vi.fn(), recordingWallet(), publicClient, { fromBlock: 10n, chunkBlocks: 25n });
+
+      expect(await anafi.readActiveGrant(AA)).toEqual(grantA.delegation);
+      // Head is 100 (the stub's getBlockNumber), so the first window is
+      // [76, 100] — and a hit there must end the walk after one request.
+      expect(publicClient.getLogs).toHaveBeenCalledTimes(1);
+      expect(publicClient.getLogs).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 76n, toBlock: 100n }));
+    });
+
+    it("walks the whole range down to fromBlock before concluding no grant", async () => {
+      const publicClient = makeDispatchingPublicClient({ deployed: true });
+      const anafi = makeClient(vi.fn(), recordingWallet(), publicClient, { fromBlock: 10n, chunkBlocks: 25n });
+
+      expect(await anafi.readActiveGrant(AA)).toBeNull();
+      // [76,100] [51,75] [26,50] [10,25] — the last window is clamped to the
+      // floor, and nothing is requested behind it.
+      const ranges = publicClient.getLogs.mock.calls.map((c: { fromBlock: bigint; toBlock: bigint }[]) => [c[0].fromBlock, c[0].toBlock]);
+      expect(ranges).toEqual([
+        [76n, 100n],
+        [51n, 75n],
+        [26n, 50n],
+        [10n, 25n],
+      ]);
+    });
   });
 });
 

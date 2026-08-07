@@ -60,7 +60,10 @@ export interface AnafiPublicClient {
    * and the single-`event` form must not mention `events`, or the assignment
    * fails against every branch of viem's parameter union.
    */
-  getLogs(args: { address: Hex; event: AbiEvent; args?: Record<string, unknown>; fromBlock?: bigint; toBlock?: "latest" }): Promise<unknown[]>;
+  getLogs(args: { address: Hex; event: AbiEvent; args?: Record<string, unknown>; fromBlock?: bigint; toBlock?: bigint | "latest" }): Promise<unknown[]>;
+  /** The chain head, needed only when {@link AnafiClientConfig.logScan} makes
+   * the grant scan chunked — an unchunked scan never asks. */
+  getBlockNumber(): Promise<bigint>;
 }
 
 /**
@@ -118,6 +121,24 @@ export interface AnafiClientConfig {
    */
   recoverDomain?: string;
   addresses: AnafiClientAddresses;
+  /**
+   * How {@link AnafiClient.readActiveGrant}'s `GrantActivated` scan walks the
+   * chain. Omitted, the scan is one full-range `eth_getLogs` from block 0 —
+   * correct and cheap on a dev chain, and exactly what public RPC endpoints
+   * refuse on a real one (rpc.xlayer.tech caps the range at 100 blocks,
+   * Alchemy at 10,000). A real deployment sets both fields: `fromBlock` is the
+   * registry's own deployment block (no grant can precede the contract), and
+   * `chunkBlocks` the provider's range cap, at which point the scan walks
+   * backward from the head in `chunkBlocks`-sized windows and stops at the
+   * newest hit — the recent-grant case pays one request, and only a grantless
+   * wallet's scan walks all the way down to `fromBlock`.
+   */
+  logScan?: {
+    /** The block the scan never looks behind — the registry's deployment block. */
+    fromBlock: bigint;
+    /** Maximum blocks per `eth_getLogs` request — the RPC provider's range cap. */
+    chunkBlocks: bigint;
+  };
   publicClient: AnafiPublicClient;
   walletClient: AnafiWalletClient;
   /** Defaults to the global `fetch` if omitted. */
@@ -518,29 +539,57 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * the whole signed struct, which is exactly what revoking and rotating need
    * (both take the `Delegation`, not its hash).
    *
-   * A full-range scan is fine against the chains this SDK targets today and is
-   * the only correct answer without a checkpoint to start from; a deployment on
-   * a long chain would want to start at the registry's own deployment block.
+   * Without {@link AnafiClientConfig.logScan} this is one full-range request —
+   * fine on a dev chain, refused by real providers' range caps. With it, the
+   * scan walks backward from the head in capped windows and stops at the
+   * newest window that answers, so the live-grant case (a grant activated
+   * recently) costs one request and only a grantless wallet walks the whole
+   * range down to the registry's deployment block.
    */
   async function readActiveGrant(aa: Hex): Promise<DelegationWire | null> {
     const event = getAbiItem({ abi: ANAFI_REGISTRY_ABI, name: "GrantActivated" }) as AbiEvent;
-    const logs = (await cfg.publicClient.getLogs({
-      address: cfg.addresses.anafiRegistry,
-      event,
-      args: { delegator: aa },
-      fromBlock: 0n,
-      toBlock: "latest",
-    })) as { args: { delegationGrantHash: Hex; delegation: DelegationWire } }[];
-
     const delegationManager = await readDelegationManagerAddress();
-    for (const log of [...logs].reverse()) {
-      const disabled = (await cfg.publicClient.readContract({
-        address: delegationManager,
-        abi: DELEGATION_MANAGER_ABI,
-        functionName: "disabledDelegations",
-        args: [log.args.delegationGrantHash],
-      })) as boolean;
-      if (!disabled) return log.args.delegation;
+
+    /** Newest-first over one window's logs: the first grant the
+     * `DelegationManager` does not report disabled wins. */
+    async function newestEnabled(logs: { args: { delegationGrantHash: Hex; delegation: DelegationWire } }[]): Promise<DelegationWire | null> {
+      for (const log of [...logs].reverse()) {
+        const disabled = (await cfg.publicClient.readContract({
+          address: delegationManager,
+          abi: DELEGATION_MANAGER_ABI,
+          functionName: "disabledDelegations",
+          args: [log.args.delegationGrantHash],
+        })) as boolean;
+        if (!disabled) return log.args.delegation;
+      }
+      return null;
+    }
+
+    const scanWindow = (fromBlock: bigint, toBlock: bigint | "latest") =>
+      cfg.publicClient.getLogs({
+        address: cfg.addresses.anafiRegistry,
+        event,
+        args: { delegator: aa },
+        fromBlock,
+        toBlock,
+      }) as Promise<{ args: { delegationGrantHash: Hex; delegation: DelegationWire } }[]>;
+
+    if (!cfg.logScan) return newestEnabled(await scanWindow(0n, "latest"));
+
+    const { fromBlock: floor, chunkBlocks } = cfg.logScan;
+    let hi = await cfg.publicClient.getBlockNumber();
+    while (hi >= floor) {
+      const lo = hi - chunkBlocks + 1n > floor ? hi - chunkBlocks + 1n : floor;
+      const logs = await scanWindow(lo, hi);
+      if (logs.length > 0) {
+        // Only this window's newest can be the wallet's newest, but "newest
+        // enabled" may sit deeper: if everything here is disabled, keep
+        // walking — an older window may hold the grant that is still live.
+        const grant = await newestEnabled(logs);
+        if (grant) return grant;
+      }
+      if (lo === floor) break;
+      hi = lo - 1n;
     }
     return null;
   }
