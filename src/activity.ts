@@ -22,11 +22,24 @@ export interface ActivityItem {
 }
 
 /**
+ * Liveness backstop for this request, matching `client.ts`'s `postJson`.
+ *
+ * `fetch` has no timeout of its own, and this is the one request in the
+ * package that a caller polls: both activity feeds guard their poll with an
+ * `inFlight` flag whose `finally` waits on this very await, so a request that
+ * never settles leaves the flag raised forever. Every later tick then returns
+ * early, no `catch` fires, no error renders, and the panel freezes on stale
+ * rows while still reporting itself live. A read that cannot answer must
+ * therefore fail rather than hang.
+ */
+const REQUEST_TIMEOUT_MS = 180_000;
+
+/**
  * `GET /api/wallets/:aa/activity` — this wallet's redemption rows, newest
  * first (the backend orders by `seq DESC`; this function does not re-sort).
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
-  const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`);
+  const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }

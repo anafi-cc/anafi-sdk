@@ -640,7 +640,12 @@ describe("readActiveGrant", () => {
 });
 
 describe("getActivity", () => {
-  it("GETs the wallet's activity feed", async () => {
+  it("GETs the wallet's activity feed under an abort signal", async () => {
+    // The signal is the load-bearing half. This is the one request a caller
+    // *polls*, and both feeds guard their poll with an `inFlight` flag whose
+    // `finally` waits on this await — so a request that never settles pins the
+    // flag raised, every later tick returns early, no catch fires, and the
+    // panel freezes on stale rows while still reporting itself live.
     const items = [{ seq: 2, status: "confirmed", createdAt: 100 }];
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(items));
     const anafi = makeClient(fetchMock, recordingWallet(), { readContract: vi.fn() });
@@ -648,7 +653,7 @@ describe("getActivity", () => {
     const result = await anafi.getActivity(AA);
 
     expect(result).toEqual(items);
-    expect(fetchMock).toHaveBeenCalledWith(`http://backend/api/wallets/${AA}/activity`);
+    expect(fetchMock).toHaveBeenCalledWith(`http://backend/api/wallets/${AA}/activity`, { signal: expect.any(AbortSignal) });
   });
 });
 
