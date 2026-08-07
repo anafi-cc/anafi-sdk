@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { privateKeyToAccount, sign } from "viem/accounts";
+import { assertRecoverResponseSignedByEngine, recoverResponseDigest, type RecoveredUserState } from "../src/recover";
+import type { Hex } from "../src/types";
+
+/**
+ * The same state `core/engine/src/sign.rs`'s own `recovered_user_state()`
+ * fixture builds. Both sides pin the digest over it — see the KAT below.
+ */
+const PINNED_STATE: RecoveredUserState = {
+  dsl_yaml: "rules: {}",
+  dsl_version: 1,
+  dsl_commitment: `0x${"11".repeat(32)}`,
+  grant_hash: `0x${"22".repeat(32)}`,
+  grant_json: { delegate: "0xabc" },
+};
+
+const ENGINE_KEY: Hex = `0x${"42".repeat(32)}`;
+const ENGINE_ADDRESS = privateKeyToAccount(ENGINE_KEY).address;
+
+/** Sign a raw digest the way the engine does — no EIP-191 prefix. */
+async function signDigest(privateKey: Hex, digest: Hex): Promise<Hex> {
+  return sign({ hash: digest, privateKey, to: "hex" });
+}
+
+describe("recoverResponseDigest", () => {
+  it("reproduces the digest the engine signs, byte for byte", async () => {
+    // A known-answer test against the Rust original, not a round trip: this
+    // digest is only useful if both languages compute the identical bytes, and
+    // a round trip here would move both legs together and prove nothing. The
+    // literal is the one
+    // `core/engine/src/sign.rs::recover_digest_is_pinned_against_its_canonical_encoding`
+    // asserts, over the state fixture above; that test also freezes the exact
+    // JSON serde emits, which is this digest's preimage. Change either side
+    // and one of the two goes red.
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x8c9c9eaec9a1f07d750d13c5f15d5ce6c48f3e7d6561f3bb77dfb28ceef5af7e");
+  });
+
+  it("is insensitive to the grant JSON's key insertion order", () => {
+    // serde_json's Map is BTreeMap-backed, so the engine emits sorted keys
+    // whatever order it built them in. A verifier that re-encoded in insertion
+    // order would reject every reply whose object keys happened to arrive
+    // unsorted.
+    const forward = { ...PINNED_STATE, grant_json: { alpha: 1, beta: 2 } };
+    const reverse = { ...PINNED_STATE, grant_json: { beta: 2, alpha: 1 } };
+    expect(recoverResponseDigest("nonce-a", forward)).toBe(recoverResponseDigest("nonce-a", reverse));
+  });
+
+  it("binds the request's nonce, so an older reply cannot answer a newer prompt", () => {
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).not.toBe(recoverResponseDigest("nonce-b", PINNED_STATE));
+  });
+
+  it("changes when any part of the state changes", () => {
+    const base = recoverResponseDigest("nonce-a", PINNED_STATE);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl_yaml: "rules: {other: true}" })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl_version: 2 })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_json: { delegate: "0xdef" } })).not.toBe(base);
+  });
+
+  it("encodes an absent half as null rather than dropping the field", () => {
+    // A wallet with no grant is an ordinary state, and the engine still emits
+    // both keys as `null`; dropping them here would silently produce a
+    // different preimage for the commonest reply of all.
+    const empty: RecoveredUserState = { dsl_yaml: null, dsl_version: null, dsl_commitment: null, grant_hash: null, grant_json: null };
+    expect(recoverResponseDigest("n", empty)).toBe(recoverResponseDigest("n", { ...empty }));
+    expect(recoverResponseDigest("n", empty)).not.toBe(recoverResponseDigest("n", PINNED_STATE));
+  });
+});
+
+describe("assertRecoverResponseSignedByEngine", () => {
+  it("accepts a reply signed by the registry's engineSigKey", async () => {
+    const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
+    await expect(
+      assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rejects a well-formed signature from any other key", async () => {
+    // The whole point of the check. HPKE proves the reply came from whoever
+    // holds the *encryption* secret; it says nothing about who authored the
+    // plaintext, and the plaintext here is the confidential rule the user is
+    // about to be shown and edit.
+    const impostor: Hex = `0x${"77".repeat(32)}`;
+    const engineSig = await signDigest(impostor, recoverResponseDigest("nonce-a", PINNED_STATE));
+    await expect(
+      assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+    ).rejects.toThrow(/not the registry's engineSigKey/);
+  });
+
+  it("rejects a genuine signature over a different state", async () => {
+    const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
+    const tampered = { ...PINNED_STATE, dsl_yaml: "rules: {evil: true}" };
+    await expect(assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: tampered, engineSig, engineSigKey: ENGINE_ADDRESS })).rejects.toThrow(
+      /not the registry's engineSigKey/,
+    );
+  });
+
+  it("rejects a genuine reply replayed against a different request", async () => {
+    const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
+    await expect(
+      assertRecoverResponseSignedByEngine({ nonce: "nonce-b", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+    ).rejects.toThrow(/not the registry's engineSigKey/);
+  });
+});

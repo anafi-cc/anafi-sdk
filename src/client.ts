@@ -4,6 +4,7 @@ import { getActivity, type ActivityItem } from "./activity";
 import { assertBytes32Hex, dslCommitment, dslUploadPayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import { openResponse, sealRequest, type SealedResponse } from "./channel";
+import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
 import { DSL_SEAL_INFO, seal, type SealedEnvelope } from "./seal";
 import type { Hex } from "./types";
 import {
@@ -262,22 +263,6 @@ export interface SendSubmitResult {
   revertReason?: Hex;
 }
 
-/**
- * What `POST /user/recover` reads back for a wallet — the engine's own copy of
- * the state the chain only carries hashes of.
- *
- * Snake_case on the wire: `RecoveredUserState` carries no serde rename, unlike
- * every camelCase body the backend defines, so these names are Rust's.
- */
-export interface RecoveredUserState {
-  /** The committed DSL's YAML plaintext, or `null` when the wallet has none. */
-  dsl_yaml: string | null;
-  dsl_version: number | null;
-  /** The committed DSL's on-chain commitment, `0x` hex — the value to compare
-   * against `AnafiDslRegistry.commitments(aa)` before trusting the plaintext. */
-  dsl_commitment: string | null;
-}
-
 /** The wallet's committed DSL as the registry records it. */
 export interface OnChainDsl {
   /** `keccak256(salt ‖ yaml)` of the committed document. */
@@ -392,6 +377,23 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     })) as Hex;
     assertBytes32Hex(raw, "engineEncKey");
     return hexToBytes(raw);
+  }
+
+  /**
+   * Reads `AnafiRegistry.engineSigKey()` fresh on every call, for the same
+   * reason {@link readEngineEncKey} is: it is the identity a rotation moves,
+   * and a cached one would reject every reply the new key signs.
+   *
+   * An address rather than a `bytes32`, because this key is only ever used to
+   * check a recovered ECDSA signer — the registry publishes it in the form the
+   * check needs.
+   */
+  async function readEngineSigKey(): Promise<Hex> {
+    return (await cfg.publicClient.readContract({
+      address: cfg.addresses.anafiRegistry,
+      abi: ANAFI_REGISTRY_ABI,
+      functionName: "engineSigKey",
+    })) as Hex;
   }
 
   /** Read `address`'s ERC-5267 `eip712Domain()`, cross-checked against `cfg.chainId`. */
@@ -566,7 +568,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
   /**
    * Read the wallet's state back from the engine over the confidential
-   * request/response channel, authorised by a SIWE signature.
+   * request/response channel, authorised by a SIWE signature, and refuse a
+   * reply the attested engine did not sign.
    *
    * The one flow whose prompt is not EIP-712, and deliberately so: EIP-4361 is
    * what wallets render as a sign-in card, and this is a sign-in — it authorises
@@ -576,7 +579,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * address; a mismatch is refused engine-side.
    *
    * The reply is sealed to a key only this request's HPKE context can export,
-   * so the backend relays both legs without being able to read either.
+   * so the backend relays both legs without being able to read either — but
+   * that proves the reply came from whoever holds the *encryption* secret, not
+   * that the attested `engineSigKey` authored it, and the plaintext at stake
+   * is the confidential rule the caller is about to be shown. So `engine_sig`
+   * is checked against the key the registry publishes, over a digest that also
+   * binds this request's nonce (see {@link assertRecoverResponseSignedByEngine}).
    */
   async function recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState> {
     const { aa, eoa } = params;
@@ -602,7 +610,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
     const sealedResponse = (await postJson(`/api/wallets/${aa}/recover`, { sealed })) as SealedResponse;
     const opened = await openResponse(secret, sealedResponse);
-    return (JSON.parse(new TextDecoder().decode(opened)) as { state: RecoveredUserState }).state;
+    const payload = JSON.parse(new TextDecoder().decode(opened)) as RecoverResponsePayload;
+    await assertRecoverResponseSignedByEngine({
+      nonce,
+      state: payload.state,
+      engineSig: payload.engine_sig,
+      engineSigKey: await readEngineSigKey(),
+    });
+    return payload.state;
   }
 
   async function provisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
