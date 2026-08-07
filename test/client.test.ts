@@ -1,6 +1,7 @@
 import { decodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { MULTISIG_DELEGATOR_ABI } from "../src/abi";
+import { ACTIVITY_REQUEST_TIMEOUT_MS } from "../src/activity";
 import { createAnafiClient } from "../src/client";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash } from "../src/grant";
@@ -654,6 +655,17 @@ describe("getActivity", () => {
 
     expect(result).toEqual(items);
     expect(fetchMock).toHaveBeenCalledWith(`http://backend/api/wallets/${AA}/activity`, { signal: expect.any(AbortSignal) });
+  });
+
+  it("bounds the poll at a few ticks, not the submit path's minutes", () => {
+    // The bound is what makes the signal above worth passing, and one sized
+    // for `.../submit` — which waits on a real receipt — is a hang with extra
+    // steps here: ninety ticks of stale rows and no error before it fires.
+    // Pinned as an order of magnitude rather than an exact number, so tuning
+    // stays free while re-borrowing the submit-path constant does not.
+    const POLL_INTERVAL_MS = 2_000; // `ActivityStrip.tsx` / `ActivityFeed.tsx`
+    expect(ACTIVITY_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * POLL_INTERVAL_MS);
+    expect(ACTIVITY_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(15 * POLL_INTERVAL_MS);
   });
 });
 
