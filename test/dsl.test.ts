@@ -269,6 +269,39 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(buildRoutingDsl(form))).toEqual(form);
   });
 
+  // The other direction of the same contract, and the one a caller reasons
+  // *from*: whenever this reads a document at all, re-emitting what it read
+  // reproduces that document byte for byte. `RoutingCard` relies on exactly
+  // this to compare its draft against the committed text rather than against a
+  // form parsed out of it — the two are then the same question for every rule
+  // the form can represent, and only the text-level comparison also has an
+  // answer for the rules it cannot.
+  it.each([
+    `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "50 USDC"\n`,
+    `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 25%"\n`,
+    `rules:\n  split:\n    trigger:\n      type: incoming_tx\n      value: "100..500 USDC"\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "0.5 ETH" }\n`,
+  ])("re-emits every document it accepts, byte for byte", (yaml) => {
+    const form = parseRoutingDsl(yaml);
+    expect(form).not.toBeNull();
+    expect(buildRoutingDsl(form!)).toBe(yaml);
+  });
+
+  // The writer-side consequence: a figure carrying stray whitespace produces a
+  // document the engine accepts (`core/dsl/src/build.rs` splits a token value on
+  // whitespace) and this reader refuses — so the form's own gate has to refuse
+  // that spelling before it is ever committed, which is what
+  // `webapp/src/validation.ts`'s `isValidAmount` does.
+  it("cannot read back a rule whose amount was interpolated with stray whitespace", () => {
+    const untrimmed = buildRoutingDsl({
+      ruleName: "route_incoming",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: " 5", amountUnit: "USDC" }],
+    });
+    expect(untrimmed).toContain('value: " 5 USDC"');
+    expect(parseRoutingDsl(untrimmed)).toBeNull();
+  });
+
   // Each of these is a document the chain accepts and this form cannot
   // represent. `null` is the required answer: seeding a form from a partial
   // parse would show the user a rule that is not the one on chain.

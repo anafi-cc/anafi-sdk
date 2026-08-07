@@ -189,6 +189,15 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
   // emits, and a document that regenerates itself byte for byte *is* such a
   // document — nothing can hide in a line the reader never thought to look at,
   // whatever field the DSL grows next.
+  //
+  // The standing cost of that strictness: `buildRoutingDsl`'s exact formatting
+  // — its indentation, its quoting, the spacing inside a `send_batch` row — is
+  // a compatibility surface. Change any of it and every rule already committed
+  // by an older build stops reading back here, since the chain keeps the old
+  // text and this function would now emit a different one. Such a rule is not
+  // lost (the caller keeps an editable draft and can commit over it), but it
+  // can no longer be shown as the live rule, so treat a change to the emitted
+  // bytes as a migration rather than a formatting tidy-up.
   return buildRoutingDsl(form) === yaml ? form : null;
 }
 
