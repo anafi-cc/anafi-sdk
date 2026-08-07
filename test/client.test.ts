@@ -641,7 +641,7 @@ describe("readActiveGrant", () => {
 
 describe("getActivity", () => {
   it("GETs the wallet's activity feed", async () => {
-    const items = [{ seq: 2, status: "confirmed", createdAt: 100, payload: {} }];
+    const items = [{ seq: 2, status: "confirmed", createdAt: 100 }];
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(items));
     const anafi = makeClient(fetchMock, recordingWallet(), { readContract: vi.fn() });
 

@@ -2,12 +2,13 @@ import type { Hex } from "./types";
 
 /**
  * One row of a wallet's redemption activity, exactly
- * `core/backend/src/api.rs::ActivityItem`'s `camelCase` wire shape: the engine
+ * `core/client/src/api.rs::ActivityItem`'s `camelCase` wire shape: the engine
  * outbox row as tracked through the backend's broadcast lifecycle.
  *
- * `payload` is the engine's `SignedEngineAction` passed through verbatim — the
- * backend does not interpret it, so this type cannot drift from the engine's
- * action shape by extracting fields that later change.
+ * Identity and broadcast state only. The engine's `SignedEngineAction` behind
+ * the row is not served and must not be added here — the route is
+ * unauthenticated, so anything on this type is readable by anyone who names a
+ * wallet address (see that Rust type's own doc).
  */
 export interface ActivityItem {
   /** The engine's engine-wide outbox sequence number. */
@@ -18,8 +19,6 @@ export interface ActivityItem {
   txHash?: Hex;
   /** Unix seconds when the backend persisted the pulled item. */
   createdAt: number;
-  /** The full `SignedEngineAction`, opaque to this SDK. */
-  payload: unknown;
 }
 
 /**
