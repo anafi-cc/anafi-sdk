@@ -2,6 +2,41 @@ import { keccak256, recoverAddress, stringToHex } from "viem";
 import type { Hex } from "./types";
 
 /**
+ * Whether the returned document is the one the engine is **running** or the
+ * last one it ran before stopping (`core/common/src/recover.rs`'s
+ * `RecoveredDslStatus`).
+ *
+ * A caller owes its user two different screens here, which is why the engine
+ * returns one tagged value rather than a plaintext field that can be taken at
+ * face value: `"active"` is "your automation is running, here it is",
+ * `"retired"` is "your automation has stopped and nothing is running — here is
+ * what was". Rendering the second as the first tells someone their rules are
+ * live when nothing will fire.
+ */
+export type RecoveredDslStatus = "active" | "retired";
+
+/**
+ * The one DSL a read-back returns for a wallet, and which of the two states it
+ * is in (`core/common/src/recover.rs`'s `RecoveredDsl`).
+ *
+ * One value rather than parallel nullable fields, mirroring the Rust struct for
+ * its stated reason: the fields are not independent, and splitting them would
+ * make "active *and* retired" and "a status with no document" representable.
+ */
+export interface RecoveredDsl {
+  /** Running, or stopped. Never inferable from the other fields, so a consumer
+   * must read it. */
+  status: RecoveredDslStatus;
+  /** The document's YAML plaintext. */
+  yaml: string;
+  /** The document's version, as the engine's store numbers it. */
+  version: number;
+  /** The document's on-chain commitment, `0x` hex — the value to compare
+   * against `AnafiDslRegistry.commitments(aa)` before trusting the plaintext. */
+  commitment: string | null;
+}
+
+/**
  * What `POST /user/recover` reads back for a wallet — the engine's own copy of
  * the state the chain only carries hashes of (`core/common/src/recover.rs`'s
  * `RecoveredUserState`).
@@ -11,16 +46,15 @@ import type { Hex } from "./types";
  * *order* below is Rust's declaration order, and that is load-bearing rather
  * than cosmetic — see {@link recoverResponseDigest}.
  *
- * `null` in any half means exactly that — no committed DSL, no active grant —
- * never that the read failed, which is an error rather than an absence.
+ * `null` in any half means exactly that — never that the read failed, which is
+ * an error rather than an absence. For the DSL half it means one thing only:
+ * **this wallet has never had a document committed on chain.** A wallet that
+ * ever ran one always gets a {@link RecoveredDsl} back, so "nothing here" and
+ * "stopped" are different answers rather than the same silence.
  */
 export interface RecoveredUserState {
-  /** The committed DSL's YAML plaintext, or `null` when the wallet has none. */
-  dsl_yaml: string | null;
-  dsl_version: number | null;
-  /** The committed DSL's on-chain commitment, `0x` hex — the value to compare
-   * against `AnafiDslRegistry.commitments(aa)` before trusting the plaintext. */
-  dsl_commitment: string | null;
+  /** The wallet's DSL — running or retired — or `null` if it never had one. */
+  dsl: RecoveredDsl | null;
   /** The active delegation grant's on-chain hash, `0x` hex. */
   grant_hash: string | null;
   /** The active grant's stored JSON, carrying the full signed struct —
@@ -101,12 +135,23 @@ function canonicalJson(value: unknown): string {
  * differently and produce a digest that verifies against nothing.
  */
 function canonicalStateJson(state: RecoveredUserState): string {
+  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}}`;
+}
+
+/**
+ * The nested document, and written out field by field for exactly the reason
+ * the state above is: `RecoveredDsl` is a **struct**, so serde emits its fields
+ * in declaration order too. Handing it to {@link canonicalJson} would sort them
+ * alphabetically — `commitment`, `status`, `version`, `yaml` — into a preimage
+ * the engine never signed. That function sorts because the one value it walks,
+ * `grant_json`, really is a serde `Map`.
+ */
+function canonicalDslJson(dsl: RecoveredDsl): string {
   const fields: readonly [string, unknown][] = [
-    ["dsl_yaml", state.dsl_yaml],
-    ["dsl_version", state.dsl_version],
-    ["dsl_commitment", state.dsl_commitment],
-    ["grant_hash", state.grant_hash],
-    ["grant_json", state.grant_json],
+    ["status", dsl.status],
+    ["yaml", dsl.yaml],
+    ["version", dsl.version],
+    ["commitment", dsl.commitment],
   ];
   return `{${fields.map(([key, value]) => `${JSON.stringify(key)}:${canonicalJson(value)}`).join(",")}}`;
 }

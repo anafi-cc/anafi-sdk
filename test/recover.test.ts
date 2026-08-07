@@ -8,9 +8,7 @@ import type { Hex } from "../src/types";
  * fixture builds. Both sides pin the digest over it — see the KAT below.
  */
 const PINNED_STATE: RecoveredUserState = {
-  dsl_yaml: "rules: {}",
-  dsl_version: 1,
-  dsl_commitment: `0x${"11".repeat(32)}`,
+  dsl: { status: "active", yaml: "rules: {}", version: 1, commitment: `0x${"11".repeat(32)}` },
   grant_hash: `0x${"22".repeat(32)}`,
   grant_json: { delegate: "0xabc" },
 };
@@ -33,7 +31,7 @@ describe("recoverResponseDigest", () => {
     // asserts, over the state fixture above; that test also freezes the exact
     // JSON serde emits, which is this digest's preimage. Change either side
     // and one of the two goes red.
-    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x8c9c9eaec9a1f07d750d13c5f15d5ce6c48f3e7d6561f3bb77dfb28ceef5af7e");
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0xb7679691de2da2e914458593a5bb0650424d3be2598d2e57dffb64f9b78a78cc");
   });
 
   it("is insensitive to the grant JSON's key insertion order", () => {
@@ -52,8 +50,13 @@ describe("recoverResponseDigest", () => {
 
   it("changes when any part of the state changes", () => {
     const base = recoverResponseDigest("nonce-a", PINNED_STATE);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl_yaml: "rules: {other: true}" })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl_version: 2 })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, yaml: "rules: {other: true}" } })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, version: 2 } })).not.toBe(base);
+    // The status tag is under the signature too, and it is the field a caller
+    // acts on hardest: a party who could flip `retired` to `active` without
+    // breaking the digest could tell a wallet its rules were live when nothing
+    // would fire. `core/engine/src/sign.rs` pins the same case.
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } })).not.toBe(base);
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).not.toBe(base);
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_json: { delegate: "0xdef" } })).not.toBe(base);
   });
@@ -62,7 +65,7 @@ describe("recoverResponseDigest", () => {
     // A wallet with no grant is an ordinary state, and the engine still emits
     // both keys as `null`; dropping them here would silently produce a
     // different preimage for the commonest reply of all.
-    const empty: RecoveredUserState = { dsl_yaml: null, dsl_version: null, dsl_commitment: null, grant_hash: null, grant_json: null };
+    const empty: RecoveredUserState = { dsl: null, grant_hash: null, grant_json: null };
     expect(recoverResponseDigest("n", empty)).toBe(recoverResponseDigest("n", { ...empty }));
     expect(recoverResponseDigest("n", empty)).not.toBe(recoverResponseDigest("n", PINNED_STATE));
   });
@@ -90,7 +93,7 @@ describe("assertRecoverResponseSignedByEngine", () => {
 
   it("rejects a genuine signature over a different state", async () => {
     const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
-    const tampered = { ...PINNED_STATE, dsl_yaml: "rules: {evil: true}" };
+    const tampered = { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, yaml: "rules: {evil: true}" } };
     await expect(assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: tampered, engineSig, engineSigKey: ENGINE_ADDRESS })).rejects.toThrow(
       /not the registry's engineSigKey/,
     );
