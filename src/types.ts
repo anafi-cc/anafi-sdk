@@ -93,9 +93,9 @@ export interface RoutingForm {
    * and therefore always in this asset.
    *
    * Ignored when `condition.kind === "anyTx"`, which emits no `trigger.value`
-   * at all and therefore watches the chain's native coin whatever this says —
-   * the UI pins it to the native token in that case rather than displaying a
-   * choice that has no effect. */
+   * at all and therefore watches the chain's native coin whatever this says.
+   * The value is still carried rather than cleared, so switching back to a
+   * condition that names a token restores the one that was chosen. */
   token: RoutingToken;
   condition: RoutingCondition;
   /** Always at least one entry — the UI keeps a blank first row rather than an
