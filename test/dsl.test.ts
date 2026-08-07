@@ -266,7 +266,22 @@ describe("parseRoutingDsl", () => {
       ],
     },
   ])("round-trips $token/$condition.kind", (form) => {
-    expect(parseRoutingDsl(buildRoutingDsl(form))).toEqual(form);
+    expect(parseRoutingDsl(buildRoutingDsl(form), "ETH")).toEqual(form);
+  });
+
+  // The reader's native-coin answer follows the caller's chain rather than a
+  // baked-in ETH: on X Layer a value-less trigger watches OKB, and `USDT`
+  // (the USDT0 contract there) is an ordinary literal token like any other.
+  it("round-trips X Layer's vocabulary under its own native coin", () => {
+    const form: RoutingForm = {
+      ruleName: "route_incoming",
+      token: "OKB",
+      condition: { kind: "anyTx" },
+      recipients: [{ destination: DEST, amount: "5", amountUnit: "USDT" }],
+    };
+    const yaml = buildRoutingDsl(form);
+    expect(parseRoutingDsl(yaml, "OKB")).toEqual(form);
+    expect(watchedTokenOf(yaml, "OKB")).toBe("OKB");
   });
 
   // The other direction of the same contract, and the one a caller reasons
@@ -281,7 +296,7 @@ describe("parseRoutingDsl", () => {
     `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 25%"\n`,
     `rules:\n  split:\n    trigger:\n      type: incoming_tx\n      value: "100..500 USDC"\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "0.5 ETH" }\n`,
   ])("re-emits every document it accepts, byte for byte", (yaml) => {
-    const form = parseRoutingDsl(yaml);
+    const form = parseRoutingDsl(yaml, "ETH");
     expect(form).not.toBeNull();
     expect(buildRoutingDsl(form!)).toBe(yaml);
   });
@@ -299,7 +314,7 @@ describe("parseRoutingDsl", () => {
       recipients: [{ destination: DEST, amount: " 5", amountUnit: "USDC" }],
     });
     expect(untrimmed).toContain('value: " 5 USDC"');
-    expect(parseRoutingDsl(untrimmed)).toBeNull();
+    expect(parseRoutingDsl(untrimmed, "ETH")).toBeNull();
   });
 
   // Each of these is a document the chain accepts and this form cannot
@@ -308,23 +323,24 @@ describe("parseRoutingDsl", () => {
   it("returns null for a document the form cannot represent", () => {
     // Two rules — the form edits exactly one.
     expect(
-      parseRoutingDsl(`rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`),
+      parseRoutingDsl(`rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`, "ETH"),
     ).toBeNull();
     // A trigger this form has no control for.
     expect(
-      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`),
+      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`, "ETH"),
     ).toBeNull();
     // An action that is not a single-recipient send.
-    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        to: "a@b.c"\n`)).toBeNull();
+    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        to: "a@b.c"\n`, "ETH")).toBeNull();
     // Two actions, even though the first is the right shape.
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n      - type: notify\n        to: "a@b.c"\n`,
+      "ETH",
       ),
     ).toBeNull();
     // A token outside `RoutingToken` — the form has no control that selects it.
     expect(
-      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`),
+      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`, "ETH"),
     ).toBeNull();
     // A `trigger.value` expression the unit picker cannot express: this form
     // offers a percentage of the trigger, not an arbitrary multiple of it, and
@@ -333,14 +349,16 @@ describe("parseRoutingDsl", () => {
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 2"\n`,
+      "ETH",
       ),
     ).toBeNull();
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value"\n`,
+      "ETH",
       ),
     ).toBeNull();
-    expect(parseRoutingDsl("")).toBeNull();
+    expect(parseRoutingDsl("", "ETH")).toBeNull();
   });
 
   // The DSL admits fields on exactly the elements this reader does read, and
@@ -355,15 +373,15 @@ describe("parseRoutingDsl", () => {
     // `from:` — a legal `incoming_tx` field (`core/dsl/src/build.rs`'s
     // `incoming_tx` arm admits `["type", "from", "value"]`). The rule fires
     // only for that payer; a form with no sender control cannot say so.
-    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`)).toBeNull();
+    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`, "ETH")).toBeNull();
     // `enabled: false` — a legal rule field (`build_rule` admits
     // `["trigger", "actions", "enabled", "expiry"]`), and the one whose loss
     // is worst: the form would re-commit the rule as enabled.
-    expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+    expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // `expiry:` — likewise legal, and likewise silently dropped.
-    expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+    expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // A document-level field, which this reader never looked at at all.
-    expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`)).toBeNull();
+    expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
   });
 
   // One unreadable row condemns the whole batch rather than vanishing from it:
@@ -372,7 +390,7 @@ describe("parseRoutingDsl", () => {
   // signature believing it was what they were already running.
   it("returns null for a batch with one row it cannot read, rather than dropping it", () => {
     const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "20 USDC" }\n          - { to: "${DEST3}", value: "min(5 USDC, trigger.value)" }\n`;
-    expect(parseRoutingDsl(yaml)).toBeNull();
+    expect(parseRoutingDsl(yaml, "ETH")).toBeNull();
   });
 
   // `RoutingForm` carries ONE token for both halves, so a rule watching one
@@ -384,7 +402,7 @@ describe("parseRoutingDsl", () => {
   // serve both halves.
   it("reads a rule that watches one token and pays another", () => {
     const mixed = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. ETH"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
-    expect(parseRoutingDsl(mixed)).toEqual({
+    expect(parseRoutingDsl(mixed, "ETH")).toEqual({
       ruleName: "r",
       token: "ETH",
       condition: { kind: "any" },
@@ -398,7 +416,7 @@ describe("parseRoutingDsl", () => {
   // rule that pays USDC.
   it("reports a value-less trigger as watching the native coin", () => {
     const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "7 USDC"\n`;
-    expect(parseRoutingDsl(yaml)).toEqual({
+    expect(parseRoutingDsl(yaml, "ETH")).toEqual({
       ruleName: "r",
       token: "ETH",
       condition: { kind: "anyTx" },
@@ -417,7 +435,7 @@ describe("watchedTokenOf", () => {
     for (const condition of [{ kind: "any" } as const, { kind: "anyTx" } as const, { kind: "below", max: "5" } as const]) {
       for (const token of ["USDC", "ETH"] as RoutingToken[]) {
         const yaml = buildRoutingDsl({ ruleName: "r", token, condition, recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }] });
-        expect(watchedTokenOf(yaml), yaml).toBe(parseRoutingDsl(yaml)?.token);
+        expect(watchedTokenOf(yaml, "ETH"), yaml).toBe(parseRoutingDsl(yaml, "ETH")?.token);
       }
     }
   });
@@ -426,18 +444,18 @@ describe("watchedTokenOf", () => {
   // the watched asset is still plainly stated in them.
   it("still answers for a document the form cannot represent", () => {
     const withSenderFilter = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST}"\n      value: "1..2 ETH"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
-    expect(parseRoutingDsl(withSenderFilter), "the premise: the form really does decline this").toBeNull();
-    expect(watchedTokenOf(withSenderFilter)).toBe("ETH");
+    expect(parseRoutingDsl(withSenderFilter, "ETH"), "the premise: the form really does decline this").toBeNull();
+    expect(watchedTokenOf(withSenderFilter, "ETH")).toBe("ETH");
   });
 
   it("answers null for a trigger that watches no incoming transfer at all", () => {
     const periodic = `rules:\n  r:\n    trigger:\n      type: periodic\n      interval_seconds: 60\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
-    expect(watchedTokenOf(periodic)).toBeNull();
+    expect(watchedTokenOf(periodic, "ETH")).toBeNull();
   });
 
   it("answers null for a range it cannot read, rather than guessing", () => {
     const varRange = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "$band"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
-    expect(watchedTokenOf(varRange)).toBeNull();
-    expect(watchedTokenOf("no actions here")).toBeNull();
+    expect(watchedTokenOf(varRange, "ETH")).toBeNull();
+    expect(watchedTokenOf("no actions here", "ETH")).toBeNull();
   });
 });

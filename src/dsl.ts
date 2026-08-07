@@ -1,5 +1,5 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import { NATIVE_ROUTING_TOKEN, ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
+import { ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
 
 /**
  * The alternation a token symbol is recognised by, derived from
@@ -140,12 +140,20 @@ function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "a
  * and more confusing failure.
  *
  * Round-tripping is the contract in **both** directions:
- * `parseRoutingDsl(buildRoutingDsl(f))` equals `f` for every form the UI can
- * produce, and a document is only read at all if `buildRoutingDsl` reproduces
- * it exactly — see the re-emission check at the end of this function for why
- * matching the recognised lines is not on its own enough.
+ * `parseRoutingDsl(buildRoutingDsl(f), native)` equals `f` for every form the
+ * UI can produce (given `f.token` is `native` wherever the form's condition is
+ * the value-less `anyTx`), and a document is only read at all if
+ * `buildRoutingDsl` reproduces it exactly — see the re-emission check at the
+ * end of this function for why matching the recognised lines is not on its own
+ * enough.
+ *
+ * `native` is the executing chain's own coin — what a value-less `incoming_tx`
+ * watches. A parameter rather than a package constant because nativeness is a
+ * *(token, network)* fact (see {@link RoutingToken}): ETH on Anvil and the
+ * Ethereum networks, OKB on X Layer. This package never knows which chain the
+ * document will run on; the caller does.
  */
-export function parseRoutingDsl(yaml: string): RoutingForm | null {
+export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
   const lines = yaml.split("\n");
 
   // Exactly one rule, or this is not a document the form owns. `buildRoutingDsl`
@@ -179,7 +187,7 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
   const recipients = find(actionLines, /^\s*-\s*type:\s*send_one\s*$/) ? parseSendOne(actionLines) : parseSendBatch(actionLines);
   if (!recipients) return null;
 
-  const trigger = parseTrigger(triggerLines);
+  const trigger = parseTrigger(triggerLines, native);
   if (trigger === null) return null;
 
   const form: RoutingForm = { ruleName, token: trigger.token, condition: trigger.condition, recipients };
@@ -229,22 +237,23 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
  * `actions:` line to split at, no `incoming_tx` trigger before it, several
  * `value:` lines, or a range this reader does not recognise (a `$variable`, a
  * token outside {@link RoutingToken}). An `incoming_tx` with no range is the
- * value-less form and therefore {@link NATIVE_ROUTING_TOKEN}, exactly as in
- * {@link buildRoutingDsl}; a trigger of any other type watches no incoming
- * transfer at all, which is `null` rather than the native coin.
+ * value-less form and therefore watches `native` — the executing chain's own
+ * coin, supplied by the caller for the reason {@link parseRoutingDsl} gives —
+ * exactly as in {@link buildRoutingDsl}; a trigger of any other type watches
+ * no incoming transfer at all, which is `null` rather than the native coin.
  *
  * Deliberately answers for the **first** rule only. A multi-rule document
  * watches several assets and has no single answer; the caller's balance line
  * shows one figure and names the token it belongs to, which is honest for the
  * first rule and no worse than silence for the rest.
  */
-export function watchedTokenOf(yaml: string): RoutingToken | null {
+export function watchedTokenOf(yaml: string, native: RoutingToken): RoutingToken | null {
   const lines = yaml.split("\n");
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
   if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
-  return parseTrigger(triggerLines)?.token ?? null;
+  return parseTrigger(triggerLines, native)?.token ?? null;
 }
 
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
@@ -287,13 +296,13 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
  * A trigger with no range at all is `anyTx`, whose watched asset is the chain's
  * native coin by construction — a value-less `incoming_tx` names no token, so
  * the document carries no other answer (see {@link buildRoutingDsl}). Reporting
- * `NATIVE_ROUTING_TOKEN` there rather than guessing from the action keeps the
+ * the caller's `native` there rather than guessing from the action keeps the
  * round trip exact: a rule that watches native and pays USDC reads back as
  * exactly that.
  */
-function parseTrigger(triggerLines: string[]): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
+function parseTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
-  if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: NATIVE_ROUTING_TOKEN };
+  if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: native };
   if (ranges.length !== 1) return null;
 
   const named = ranges[0][1].match(new RegExp(`^(.*) (${TOKEN_SYMBOL_ALTERNATION})$`));
