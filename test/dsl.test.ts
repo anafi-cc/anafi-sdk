@@ -1,7 +1,7 @@
 import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { buildRoutingDsl, dslCommitment, dslUploadPayload, parseRoutingDsl } from "../src/dsl";
+import { buildRoutingDsl, dslCommitment, dslUploadPayload, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
 import type { RoutingForm, RoutingToken } from "../src/types";
 
 describe("dslCommitment", () => {
@@ -404,5 +404,40 @@ describe("parseRoutingDsl", () => {
       condition: { kind: "anyTx" },
       recipients: [{ destination: DEST, amount: "7", amountUnit: "USDC" }],
     });
+  });
+});
+
+// The one trigger fact a surface that lets a user *write* the document still
+// needs — the asset its balance line is denominated in — for the documents
+// `parseRoutingDsl` refuses outright.
+describe("watchedTokenOf", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+
+  it("agrees with `parseRoutingDsl` on every document that form can represent", () => {
+    for (const condition of [{ kind: "any" } as const, { kind: "anyTx" } as const, { kind: "below", max: "5" } as const]) {
+      for (const token of ["USDC", "ETH"] as RoutingToken[]) {
+        const yaml = buildRoutingDsl({ ruleName: "r", token, condition, recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }] });
+        expect(watchedTokenOf(yaml), yaml).toBe(parseRoutingDsl(yaml)?.token);
+      }
+    }
+  });
+
+  // The whole point: these are exactly the documents the form declines, and
+  // the watched asset is still plainly stated in them.
+  it("still answers for a document the form cannot represent", () => {
+    const withSenderFilter = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST}"\n      value: "1..2 ETH"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
+    expect(parseRoutingDsl(withSenderFilter), "the premise: the form really does decline this").toBeNull();
+    expect(watchedTokenOf(withSenderFilter)).toBe("ETH");
+  });
+
+  it("answers null for a trigger that watches no incoming transfer at all", () => {
+    const periodic = `rules:\n  r:\n    trigger:\n      type: periodic\n      interval_seconds: 60\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
+    expect(watchedTokenOf(periodic)).toBeNull();
+  });
+
+  it("answers null for a range it cannot read, rather than guessing", () => {
+    const varRange = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "$band"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 ETH"\n`;
+    expect(watchedTokenOf(varRange)).toBeNull();
+    expect(watchedTokenOf("no actions here")).toBeNull();
   });
 });

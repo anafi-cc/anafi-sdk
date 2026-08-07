@@ -213,6 +213,40 @@ export function parseRoutingDsl(yaml: string): RoutingForm | null {
   return buildRoutingDsl(form) === yaml ? form : null;
 }
 
+/**
+ * The asset the first rule's `incoming_tx` trigger watches, for a document
+ * {@link parseRoutingDsl} may well refuse.
+ *
+ * This is the one fact a surface that lets a user *write* the document still
+ * has to know about it: the balance it shows beside the editor answers for one
+ * token, and reading the wrong one is not a cosmetic error — USDC and ETH are
+ * twelve orders of magnitude apart. {@link parseRoutingDsl} cannot answer it,
+ * by design: it declines the whole document the moment any part of it is
+ * outside the form's vocabulary, including parts that have nothing to do with
+ * the trigger.
+ *
+ * `null` when the document names no readable watched asset at all — no
+ * `actions:` line to split at, no `incoming_tx` trigger before it, several
+ * `value:` lines, or a range this reader does not recognise (a `$variable`, a
+ * token outside {@link RoutingToken}). An `incoming_tx` with no range is the
+ * value-less form and therefore {@link NATIVE_ROUTING_TOKEN}, exactly as in
+ * {@link buildRoutingDsl}; a trigger of any other type watches no incoming
+ * transfer at all, which is `null` rather than the native coin.
+ *
+ * Deliberately answers for the **first** rule only. A multi-rule document
+ * watches several assets and has no single answer; the caller's balance line
+ * shows one figure and names the token it belongs to, which is honest for the
+ * first rule and no worse than silence for the rest.
+ */
+export function watchedTokenOf(yaml: string): RoutingToken | null {
+  const lines = yaml.split("\n");
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const triggerLines = lines.slice(0, split);
+  if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
+  return parseTrigger(triggerLines)?.token ?? null;
+}
+
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
   const to = actionLines.map((l) => l.match(/^\s*to:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
   const valueText = actionLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).find((m) => m);
