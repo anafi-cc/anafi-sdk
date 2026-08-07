@@ -122,6 +122,16 @@ export interface AnafiClientConfig {
   recoverDomain?: string;
   addresses: AnafiClientAddresses;
   /**
+   * The ERC-20 `approve` spenders every grant this client signs permits — the
+   * `approveSpenderAllowlist` of the enforcer terms (`grant.ts`'s
+   * `enforcerTerms`). A per-chain fact, like {@link AnafiClientAddresses}:
+   * omitted or empty, the grant forbids all approvals, which suits a chain
+   * the engine never swaps on; a deployment whose rules can `exchange` must
+   * list the chain's canonical swap router here, or every swap's approve
+   * reverts `ApproveSpenderNotAllowed()` on chain.
+   */
+  approveSpenderAllowlist?: readonly Hex[];
+  /**
    * How {@link AnafiClient.readActiveGrant}'s `GrantActivated` scan walks the
    * chain. Omitted, the scan is one full-range `eth_getLogs` from block 0 —
    * correct and cheap on a dev chain, and exactly what public RPC endpoints
@@ -723,6 +733,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       authority,
       caveatEnforcer: cfg.addresses.caveatEnforcer,
       perTxMax,
+      approveSpenderAllowlist: cfg.approveSpenderAllowlist,
       salt,
     });
     const signature = await cfg.walletClient.signTypedData(delegationTypedData(delegation, domain));

@@ -1,13 +1,43 @@
-import { hashStruct } from "viem";
+import { decodeAbiParameters, hashStruct, parseAbiParameters } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
 import { DELEGATION_EIP712_TYPES, delegationGrantHash, delegationTypedData, enforcerTerms, grantPerTxMax, UNCAPPED_PER_TX_MAX } from "../src/grant";
 import type { DelegationDomain, DelegationWire } from "../src/grant";
 
+// Uniswap SwapRouter02 on X Layer — the address the engine's `exchange`
+// actions approve before swapping (`core/engine/src/token_registry.rs`'s
+// `builtin_swap_router`), and so the one spender a production grant allowlists.
+const X_LAYER_SWAP_ROUTER = "0x4f0C28f5926AFDA16bf2506D5D9e57Ea190f9bcA" as const;
+
+const ENFORCER_TERMS_ABI = parseAbiParameters("uint64, uint256, address, uint256, address[], address[]");
+
 describe("enforcerTerms", () => {
   it("matches the Rust vector", () => {
     const { perTxMax, expected } = vectors.enforcerTerms;
     expect(enforcerTerms(BigInt(perTxMax))).toBe(expected);
+  });
+
+  // The vector pins the no-spenders form, so the default must stay byte-equal
+  // to an explicit empty list — otherwise adding the parameter would silently
+  // move every existing caller off the cross-language contract.
+  it("defaults to the exact empty-allowlist encoding the vector pins", () => {
+    const { perTxMax, expected } = vectors.enforcerTerms;
+    expect(enforcerTerms(BigInt(perTxMax), [])).toBe(expected);
+  });
+
+  // The approve-spender allowlist rides in the sixth slot, and only there:
+  // the token allowlist stays empty (no token restriction), and the enforcer
+  // fails closed on `approve`, so this list being present is what lets an
+  // `exchange` action approve the swap router at all.
+  it("encodes the approve-spender allowlist it is given, leaving the token allowlist empty", () => {
+    const [expiry, perTxMax, , , tokenAllowlist, approveSpenders] = decodeAbiParameters(
+      ENFORCER_TERMS_ABI,
+      enforcerTerms(UNCAPPED_PER_TX_MAX, [X_LAYER_SWAP_ROUTER]),
+    );
+    expect(approveSpenders).toEqual([X_LAYER_SWAP_ROUTER]);
+    expect(tokenAllowlist).toEqual([]);
+    expect(expiry).toBe(0n);
+    expect(perTxMax).toBe(UNCAPPED_PER_TX_MAX);
   });
 });
 
@@ -25,6 +55,12 @@ describe("grantPerTxMax", () => {
 
   it("round-trips whatever enforcerTerms encoded", () => {
     expect(grantPerTxMax(grantWithTerms(enforcerTerms(25_000_000n)))).toBe(25_000_000n);
+  });
+
+  // A grant that allowlists the swap router still decodes: the ABI shape is
+  // unchanged, the list is merely non-empty now.
+  it("reads the cap out of terms carrying an approve-spender allowlist", () => {
+    expect(grantPerTxMax(grantWithTerms(enforcerTerms(25_000_000n, [X_LAYER_SWAP_ROUTER])))).toBe(25_000_000n);
   });
 
   // The exact terms blob of the grant that reverted `TransferAmountExceedsMax()`

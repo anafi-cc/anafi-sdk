@@ -42,20 +42,30 @@ export const UNCAPPED_PER_TX_MAX = 0n;
  * Solidity's `abi.decode(_terms, (uint64,uint256,address,uint256,address[],address[]))`
  * and `core/client/src/grant.rs`'s `enforcer_terms`.
  *
- * Every field is off by default: expiry 0 (none), no balance floor, both
- * allowlists empty — an empty `approveSpenderAllowlist` forbids all approvals,
- * which is what a send-only rule wants — and `perTxMax` whatever the caller
- * passes, which for this repo's front end is {@link UNCAPPED_PER_TX_MAX}. The
- * parameter stays, so a caller that does want a bound can still set one.
+ * Most fields are off by default: expiry 0 (none), no balance floor, an empty
+ * `tokenAllowlist` (no token restriction), and `perTxMax` whatever the caller
+ * passes, which for this repo's front end is {@link UNCAPPED_PER_TX_MAX}.
+ *
+ * `approveSpenderAllowlist` is the one list whose empty state is the
+ * *restrictive* one: the enforcer fails closed on ERC-20 `approve`, so an
+ * empty allowlist forbids every approval the grant could make. That is right
+ * for a send-only rule — sends never approve — but it is exactly what made
+ * every `exchange` action revert `ApproveSpenderNotAllowed()` on chain: the
+ * engine swaps by approving the chain's swap router and then calling it, and
+ * the rule commits cleanly long before that approve fires. A caller on a
+ * chain the engine swaps on passes that chain's canonical router here (the
+ * webapp's per-chain `swapRouter`, mirroring
+ * `core/engine/src/token_registry.rs`'s `builtin_swap_router`); the default
+ * stays empty for chains with no router, keeping their grants approve-free.
  */
-export function enforcerTerms(perTxMax: bigint): Hex {
+export function enforcerTerms(perTxMax: bigint, approveSpenderAllowlist: readonly Hex[] = []): Hex {
   return encodeAbiParameters(parseAbiParameters("uint64, uint256, address, uint256, address[], address[]"), [
     0n,
     perTxMax,
     zeroAddress,
     0n,
     [],
-    [],
+    approveSpenderAllowlist,
   ]);
 }
 
@@ -197,12 +207,23 @@ export function delegationTypedData(d: DelegationWire, domain: DelegationDomain)
  * and both EIP-712 domains — one source of truth survives the Delegation
  * Framework ever changing the constant.
  */
-export function buildDelegation(params: { delegate: Hex; delegator: Hex; authority: Hex; caveatEnforcer: Hex; perTxMax: bigint; salt: bigint }): DelegationWire {
+export function buildDelegation(params: {
+  delegate: Hex;
+  delegator: Hex;
+  authority: Hex;
+  caveatEnforcer: Hex;
+  perTxMax: bigint;
+  /** The ERC-20 `approve` spenders the grant permits — see
+   * {@link enforcerTerms} for why an empty list forbids all approvals and
+   * when a swap router belongs here. */
+  approveSpenderAllowlist?: readonly Hex[];
+  salt: bigint;
+}): DelegationWire {
   return {
     delegate: params.delegate,
     delegator: params.delegator,
     authority: params.authority,
-    caveats: [{ enforcer: params.caveatEnforcer, terms: enforcerTerms(params.perTxMax), args: "0x" }],
+    caveats: [{ enforcer: params.caveatEnforcer, terms: enforcerTerms(params.perTxMax, params.approveSpenderAllowlist), args: "0x" }],
     salt: params.salt,
     signature: "0x",
   };
