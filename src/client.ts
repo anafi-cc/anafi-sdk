@@ -169,11 +169,14 @@ export type ActivateStep = SignStep;
 /**
  * Which signature `onboard` is asking for.
  *
- * The fresh-wallet flow asks for `"grant"` then `"userop"` — two prompts, one
- * transaction. A wallet that already exists cannot take that flow (onboarding
- * happens once — see {@link AnafiClient.onboard}), so its re-arm asks for a
- * third prompt, `"commit"`: the rule-commit operation that follows the
- * activation.
+ * The flow asks for `"grant"` then `"userop"` — two prompts, one transaction —
+ * whether the wallet is fresh (the op deploys it via `initCode`) or already
+ * deployed with no live grant (the same batch, no deploy). The one exception
+ * is a wallet that already holds a live grant — the recovery from a re-arm
+ * whose commit reverted after its activation landed — which rotates that grant
+ * and then commits separately, asking for a third prompt, `"commit"`: the
+ * rule-commit operation that follows the handover (see
+ * {@link AnafiClient.onboard}).
  */
 export type OnboardStep = SignStep | "commit";
 
@@ -745,63 +748,65 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * The whole of onboarding: two prompts and one transaction — on a wallet
-   * that does not exist yet.
+   * The whole of onboarding: two prompts and one transaction — whether or not
+   * the wallet exists yet.
    *
    * The grant is signed first and travels in the clear — it is published on
    * chain by the very operation being assembled, so there is nothing to seal
    * and no engine attestation to wait for. Only the DSL is staged (the bare
    * `{ sealed }` body every DSL stage takes; the delegation never reaches the
-   * backend at all), and the single operation then deploys the wallet
-   * (`initCode`), activates that first grant, and commits that first DSL
-   * atomically, under one account signature. That account signature is
-   * computed against a *constructed* domain, because the wallet is deployed by
-   * the operation it is signing — the one place in this SDK where a domain is
-   * not read from chain.
+   * backend at all), and the single operation then activates that first grant
+   * and commits that first DSL atomically, under one account signature. On a
+   * fresh wallet the same operation also deploys it (`initCode`), and the
+   * account signature is computed against a *constructed* domain — the one
+   * place in this SDK where a domain is not read from chain, because the
+   * wallet is deployed by the operation it is signing. A deployed wallet
+   * holding no live grant (revoked, or separately provisioned) takes the same
+   * batch with the `initCode` omitted and its domain read from chain: same two
+   * prompts, same one transaction, same atomicity.
    *
-   * **Onboarding happens once.** The backend refuses the onboard op for a
-   * wallet that already has code (the EntryPoint would reject a second
-   * `initCode` anyway), so a deployed wallet holding no grant re-arms through
-   * the steady-state pair instead: `activateGrant`, then `commitDsl` — three
-   * prompts (the extra one reported as the `"commit"` step) and two
-   * transactions. That path gives up the batch's atomicity by construction: a
-   * commit that fails after the activation landed leaves the grant live with
-   * the previous rule, reported as `inner_reverted`, and re-running the flow
-   * (which then rotates the now-live grant) is the recovery.
+   * The one flow that costs more is a wallet that already holds a **live**
+   * grant — reachable only as the recovery from this flow's own residual
+   * failure (see below). There a zero-predecessor `activateGrant` would leave
+   * two grants enabled at once — the registry skips the handover check
+   * outright for a zero predecessor — so the flow rotates the live grant
+   * through the atomic `switchGrantOp` handover instead, then commits the rule
+   * separately: three prompts (the extra one reported as the `"commit"` step)
+   * and two transactions. That pair gives up the batch's atomicity by
+   * construction: a commit that fails after the handover landed leaves the new
+   * grant live with the previous rule, reported as `inner_reverted`, and
+   * re-running the flow (which rotates again) is the recovery.
    */
   async function onboard(params: OnboardParams): Promise<{ aa: Hex; delegation: DelegationWire; result: OnboardSubmitResult }> {
     const { eoa, yaml, salt, perTxMax, grantSalt, onStep } = params;
     const aa = await predictWallet(eoa);
+    const deployed = await isWalletDeployed(aa);
 
-    if (await isWalletDeployed(aa)) {
-      // Read the live grant rather than assume there is none, so re-running
-      // this flow is the atomic handover the paragraph above claims it is.
-      // `activateGrant` with no predecessor is what the registry treats as a
-      // *first* grant — it skips the handover check outright for a zero
-      // predecessor — so an unnamed re-arm over a grant that is already live
-      // leaves two enabled at once. That is reachable from this flow's own
-      // documented failure: the commit reverts, the activation does not, and
-      // the retry activates a second grant beside the first. A later revoke
-      // then disables only the newest and the older one stays enforceable.
+    if (deployed) {
+      // Read the live grant rather than assume there is none — see the doc
+      // comment's second paragraph for why activating over one unnamed would
+      // leave two grants enabled at once.
       const predecessor = await readActiveGrant(aa);
-      const { delegation, result: activation } = await activateGrant({ aa, eoa, perTxMax, salt: grantSalt, predecessor: predecessor ?? undefined, onStep });
-      if (activation.outcome !== "activated") {
-        return { aa, delegation, result: { txHash: activation.txHash, outcome: "inner_reverted", revertReason: activation.revertReason } };
+      if (predecessor) {
+        const { delegation, result: activation } = await activateGrant({ aa, eoa, perTxMax, salt: grantSalt, predecessor, onStep });
+        if (activation.outcome !== "activated") {
+          return { aa, delegation, result: { txHash: activation.txHash, outcome: "inner_reverted", revertReason: activation.revertReason } };
+        }
+        const commit = await commitDsl({ aa, eoa, yaml, salt, onStep: () => safeOnStep(onStep, "commit") });
+        if (commit.kind !== "committed") {
+          return { aa, delegation, result: { txHash: commit.txHash, outcome: "inner_reverted", revertReason: commit.revertReason } };
+        }
+        return {
+          aa,
+          delegation,
+          result: {
+            txHash: commit.txHash,
+            outcome: "onboarded",
+            delegationGrantHash: activation.delegationGrantHash,
+            dslCommitment: dslCommitment(salt, yaml),
+          },
+        };
       }
-      const commit = await commitDsl({ aa, eoa, yaml, salt, onStep: () => safeOnStep(onStep, "commit") });
-      if (commit.kind !== "committed") {
-        return { aa, delegation, result: { txHash: commit.txHash, outcome: "inner_reverted", revertReason: commit.revertReason } };
-      }
-      return {
-        aa,
-        delegation,
-        result: {
-          txHash: commit.txHash,
-          outcome: "onboarded",
-          delegationGrantHash: activation.delegationGrantHash,
-          dslCommitment: dslCommitment(salt, yaml),
-        },
-      };
     }
 
     safeOnStep(onStep, "grant");
@@ -819,7 +824,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const unsignedOp = onboardOp({
       aa,
       nonce: await readNonce(aa),
-      deploy: { walletFactory: cfg.addresses.walletFactory, userEoa: eoa },
+      deploy: deployed ? undefined : { walletFactory: cfg.addresses.walletFactory, userEoa: eoa },
       anafiRegistry: cfg.addresses.anafiRegistry,
       dslRegistry: cfg.addresses.dslRegistry,
       paymaster: cfg.addresses.paymaster,
@@ -829,7 +834,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       dslEngineSig: staged.engineSig,
     });
 
-    const result = (await sponsorSignSubmit(`/api/wallets/${aa}/onboard`, eoa, unsignedOp, predeployWalletDomain(aa, cfg.chainId), () =>
+    // A deployed wallet answers `eip712Domain()` itself; only the deploying
+    // op has nothing on chain to read and constructs the domain instead.
+    const domain = deployed ? await readWalletDomain(aa) : predeployWalletDomain(aa, cfg.chainId);
+    const result = (await sponsorSignSubmit(`/api/wallets/${aa}/onboard`, eoa, unsignedOp, domain, () =>
       safeOnStep(onStep, "userop"),
     )) as OnboardSubmitResult;
     return { aa, delegation, result };

@@ -301,44 +301,39 @@ describe("onboard", () => {
     expect(opCall.domain).toEqual({ name: "MultiSigDeleGator", version: "1", chainId: 31337, verifyingContract: AA });
   });
 
-  it("re-arms a deployed wallet through activate-then-commit — three prompts, two operations", async () => {
-    // Onboarding happens once: the backend 409s the onboard batch for a wallet
-    // that already has code, so the deployed-but-ungranted wallet (a revoke,
-    // or a separate provision) goes through the steady-state pair instead.
+  it("re-arms a deployed, grant-less wallet at the same two prompts — the batch just drops the deploy", async () => {
+    // A wallet with code but no live grant (a revoke, or a separate provision)
+    // takes the same onboard batch as a fresh one, minus the `initCode`: still
+    // one operation, still two prompts.
     const publicClient = makeDispatchingPublicClient({ deployed: true });
     const steps: string[] = [];
     const walletClient = recordingWallet();
-    const fetchMock = makeRoutedFetch({
-      "/grant/activate/sponsor": honestSponsor,
-      "/grant/activate/submit": { txHash: "0xtx1", outcome: "activated", delegationGrantHash: `0x${"ab".repeat(32)}` },
-      "/dsl/commit/stage": { commitment: dslCommitment(SALT, YAML), engineSig: FAKE_ENGINE_SIG, dslVersion: 2, attestationValidUntil: freshValidUntil() },
-      "/dsl/commit/sponsor": honestSponsor,
-      "/dsl/commit/submit": { txHash: "0xtx2", kind: "committed" },
-    });
+    const fetchMock = makeRoutedFetch(onboardRoutes());
     const anafi = makeClient(fetchMock, walletClient, publicClient);
 
     const { result } = await anafi.onboard({ eoa: EOA, yaml: YAML, salt: SALT, perTxMax: 1n, grantSalt: 1n, onStep: (s) => steps.push(s) });
 
-    // The composite reports success in onboard's own vocabulary, carrying the
-    // activation's grant hash and the commit's (final) transaction.
-    expect(result).toEqual({ txHash: "0xtx2", outcome: "onboarded", delegationGrantHash: `0x${"ab".repeat(32)}`, dslCommitment: dslCommitment(SALT, YAML) });
-    // Three prompts — the extra rule-commit one is reported as its own step,
-    // so a UI can render the longer list rather than a stuck second row.
-    expect(steps).toEqual(["grant", "userop", "commit"]);
-    expect(walletClient.signTypedData).toHaveBeenCalledTimes(3);
-    // No `/onboard/*` route is touched at all.
-    const suffixes = fetchMock.mock.calls.map(([url]) => (url as string).split("/api/wallets/")[1]);
-    expect(suffixes.every((s) => !s.includes("/onboard/"))).toBe(true);
+    expect(result.outcome).toBe("onboarded");
+    expect(steps).toEqual(["grant", "userop"]);
+    expect(walletClient.signTypedData).toHaveBeenCalledTimes(2);
+    // The op carries no deploy, and the account signature is computed against
+    // the domain the deployed wallet reported, not a constructed one.
+    const sponsorBody = JSON.parse((fetchMock.mock.calls[1][1] as { body: string }).body);
+    const op = sponsorBody.unsignedOp as UserOpV07;
+    expect(op.factory).toBeUndefined();
+    expect(op.factoryData).toBeUndefined();
+    const opCall = walletClient.signTypedData.mock.calls[1][0] as { domain: { verifyingContract: string } };
+    expect(opCall.domain.verifyingContract).toBe(AA);
   });
 
-  it("names the wallet's live grant as the re-arm's predecessor, so a retry is a handover", async () => {
-    // The re-arm is two transactions, and its documented failure mode is the
-    // commit reverting after the activation landed. Recovery is re-running the
-    // flow — which, activating with no predecessor, would leave the wallet
-    // holding a *second* enabled grant, since `AnafiRegistry.activateGrant`
-    // skips the handover check entirely for a zero predecessor. Revoking then
-    // disables only the newest, and `readActiveGrant` resurfaces the older one
-    // as live.
+  it("rotates a live grant as the predecessor, so retrying a half-landed re-arm is a handover", async () => {
+    // A wallet holding a live grant is only reachable here as the recovery
+    // from the rotation pair's own failure: the commit reverting after the
+    // handover landed. Activating with no predecessor there would leave the
+    // wallet holding a *second* enabled grant, since
+    // `AnafiRegistry.activateGrant` skips the handover check entirely for a
+    // zero predecessor. Revoking then disables only the newest, and
+    // `readActiveGrant` resurfaces the older one as live.
     const predecessor = {
       ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 1n }),
       signature: FAKE_SIG,
@@ -366,8 +361,15 @@ describe("onboard", () => {
     expect(executionCalldata.toLowerCase()).toContain(delegationGrantHash(predecessor).slice(2).toLowerCase());
   });
 
-  it("stops the re-arm at a failed activation — the rule commit is never staged", async () => {
-    const publicClient = makeDispatchingPublicClient({ deployed: true });
+  it("stops the live-grant rotation at a failed handover — the rule commit is never staged", async () => {
+    const predecessor = {
+      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 1n }),
+      signature: FAKE_SIG,
+    };
+    const publicClient = makeDispatchingPublicClient({
+      deployed: true,
+      activeGrantLogs: [{ hash: delegationGrantHash(predecessor), delegation: predecessor }],
+    });
     const walletClient = recordingWallet();
     const fetchMock = makeRoutedFetch({
       "/grant/activate/sponsor": honestSponsor,
