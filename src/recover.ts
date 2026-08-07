@@ -129,6 +129,9 @@ export function recoverResponseDigest(nonce: string, state: RecoveredUserState):
   return keccak256(stringToHex(nonce + canonicalStateJson(state)));
 }
 
+/** A 65-byte `r‖s‖v` signature as `0x` hex: 130 nibbles after the prefix. */
+const RECOVERABLE_SIGNATURE_HEX = /^0x[0-9a-fA-F]{130}$/;
+
 /**
  * Throw unless `engine_sig` is the attested engine's signature over this exact
  * reply, answering this exact request.
@@ -143,6 +146,15 @@ export function recoverResponseDigest(nonce: string, state: RecoveredUserState):
  * one extra chain read.
  */
 export async function assertRecoverResponseSignedByEngine(params: { nonce: string; state: RecoveredUserState; engineSig: Hex; engineSigKey: Hex }): Promise<void> {
+  // Shape-checked on the raw string before viem decodes it — the same
+  // pre-decode discipline `dsl.ts`'s `assertBytes32Hex` applies to every hex
+  // input this package accepts. The reply is parsed JSON cast to a type, and a
+  // cast is a claim rather than a check: without this, a reply that omitted
+  // `engine_sig` altogether would surface as a `TypeError` from inside viem
+  // rather than as the wire-contract violation it is.
+  if (typeof params.engineSig !== "string" || !RECOVERABLE_SIGNATURE_HEX.test(params.engineSig)) {
+    throw new Error(`recover: engine_sig must be a 65-byte 0x-hex signature, got ${JSON.stringify(params.engineSig)}`);
+  }
   const digest = recoverResponseDigest(params.nonce, params.state);
   // `recoverAddress`, not `recoverMessageAddress`: the engine signs the raw
   // digest with no EIP-191 prefix, exactly as the on-chain `ECDSA.recover`

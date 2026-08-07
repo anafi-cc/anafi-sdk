@@ -96,6 +96,18 @@ describe("assertRecoverResponseSignedByEngine", () => {
     );
   });
 
+  it("names a missing or malformed engine_sig as such, not as a decode failure", async () => {
+    // The reply is parsed JSON cast to a type, so the field's presence is a
+    // claim rather than a check. Left unguarded, an engine that stopped
+    // sending it surfaced as a TypeError from inside viem.
+    for (const bad of [undefined, null, "", "0xdead", `0x${"11".repeat(64)}`]) {
+      await expect(
+        assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig: bad as Hex, engineSigKey: ENGINE_ADDRESS }),
+        `${String(bad)} must be refused by shape`,
+      ).rejects.toThrow(/engine_sig must be a 65-byte/);
+    }
+  });
+
   it("rejects a genuine reply replayed against a different request", async () => {
     const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
     await expect(
