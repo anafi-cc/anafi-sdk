@@ -370,6 +370,26 @@ export function dslUploadPayload(salt: Hex, yaml: string): Uint8Array {
   return new Uint8Array([...saltBytes, ...new TextEncoder().encode(yaml)]);
 }
 
+/** The bare lane's tag: a staged push carrying no owner sign-in. */
+const DSL_STAGE_LANE_BARE = 0x00;
+
+/**
+ * The sealed *staged-push* preimage: a one-byte lane tag ahead of
+ * {@link dslUploadPayload}'s frame.
+ *
+ * A staged push declares which basket it is asking to be admitted to. `0x00` is
+ * the bare lane — no owner sign-in — which is the only lane this SDK asks for;
+ * `0x01` carries an EIP-4361 message and its signature ahead of the salt. The
+ * tag sits outside the upload frame, so the commitment preimage is unchanged
+ * and a document commits to the same value in either lane.
+ *
+ * A direct `commitDslDirect` push carries no tag: it has no staging basket to
+ * be admitted to, so it seals {@link dslUploadPayload} as it stands.
+ */
+export function dslStagePayload(salt: Hex, yaml: string): Uint8Array {
+  return new Uint8Array([DSL_STAGE_LANE_BARE, ...dslUploadPayload(salt, yaml)]);
+}
+
 /** The on-chain commitment: `keccak256(salt ‖ yaml)`. */
 export function dslCommitment(salt: Hex, yaml: string): Hex {
   assertSalt32Bytes(salt);

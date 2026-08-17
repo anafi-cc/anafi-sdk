@@ -1,7 +1,7 @@
 import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { buildRoutingDsl, dslCommitment, dslUploadPayload, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
+import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
 import type { RoutingForm, RoutingToken } from "../src/types";
 
 describe("dslCommitment", () => {
@@ -74,6 +74,33 @@ describe("dslUploadPayload", () => {
     // 0x0111...1 (32 bytes)).
     const salt63 = `0x${"1".repeat(63)}` as `0x${string}`;
     expect(() => dslUploadPayload(salt63, "yaml")).toThrow();
+  });
+});
+
+describe("dslStagePayload", () => {
+  it("prefixes the upload frame with the bare lane's tag", () => {
+    const { saltHex, yaml } = vectors.dslCommitment;
+    const salt = saltHex as `0x${string}`;
+    const staged = dslStagePayload(salt, yaml);
+
+    // The engine reads the first byte as the lane tag and refuses a frame
+    // whose tag it does not know, so an untagged upload frame is not merely
+    // mis-parsed here — it is rejected outright with a 422.
+    expect(staged[0]).toBe(0x00);
+    expect(staged.slice(1)).toEqual(dslUploadPayload(salt, yaml));
+  });
+
+  it("leaves the commitment preimage untouched, so a document commits to the same value in either lane", () => {
+    const { saltHex, yaml } = vectors.dslCommitment;
+    const salt = saltHex as `0x${string}`;
+    const staged = dslStagePayload(salt, yaml);
+
+    expect(bytesToHex(staged.slice(1, 33))).toBe(salt);
+    expect(new TextDecoder().decode(staged.slice(33))).toBe(yaml);
+  });
+
+  it("rejects a salt that is not exactly 32 bytes", () => {
+    expect(() => dslStagePayload("0x1111", "yaml")).toThrow();
   });
 });
 

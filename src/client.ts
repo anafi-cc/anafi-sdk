@@ -1,7 +1,7 @@
 import { bytesToHex, getAbiItem, hexToBytes, zeroHash, type AbiEvent } from "viem";
 import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, ANAFI_WALLET_FACTORY_ABI, DELEGATION_MANAGER_ABI, EIP712_DOMAIN_ABI, ENTRY_POINT_ABI } from "./abi";
 import { getActivity, type ActivityItem } from "./activity";
-import { assertBytes32Hex, dslCommitment, dslUploadPayload } from "./dsl";
+import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import { openResponse, sealRequest, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
@@ -685,16 +685,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return (await postJson("/api/wallets/provision", { eoa })) as ProvisionWalletResult;
   }
 
-  /** Seal the bare `salt ‖ yaml` upload payload to the engine's on-chain key.
+  /** Seal a staged push — the bare lane's `0x00 ‖ salt ‖ yaml` frame — to the
+   * engine's on-chain key.
    *
    * No signature wrapper: the push is unauthenticated by design (§9.1 step 2).
    * The owner's authority over this document arrives later, as the account
    * signature over the operation that names its commitment — which is why the
    * old `personal_sign` prompt could be removed outright rather than merely
-   * re-shaped. */
+   * re-shaped. The engine offers a second, owner-authenticated lane for a wallet
+   * whose bare basket someone else has filled; this SDK does not ask for it, so
+   * every push it seals declares the bare lane. */
   async function sealDsl(yaml: string, salt: Hex): Promise<SealedEnvelope> {
     const enginePubkey = await readEngineEncKey();
-    return seal(enginePubkey, DSL_SEAL_INFO, dslUploadPayload(salt, yaml));
+    return seal(enginePubkey, DSL_SEAL_INFO, dslStagePayload(salt, yaml));
   }
 
   /**
