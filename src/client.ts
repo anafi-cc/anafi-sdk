@@ -113,7 +113,7 @@ export interface AnafiClientConfig {
   chainId: number;
   /**
    * The domain a SIWE `/recover` message must carry, which must equal the
-   * engine's configured `recover_client_domain`. EIP-4361's `domain` is the
+   * engine's configured `siwe_client_domain`. EIP-4361's `domain` is the
    * authority of the page *requesting* the signature, so this is the front
    * end's own origin — defaulting to `window.location.host` is therefore right
    * rather than a guess, and naming it explicitly is for a caller served on a
@@ -635,7 +635,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * The one flow whose prompt is not EIP-712, and deliberately so: EIP-4361 is
    * what wallets render as a sign-in card, and this is a sign-in — it authorises
    * no on-chain action, it proves to the engine which EOA is asking. `domain`
-   * must equal the engine's configured `recover_client_domain`, which is the
+   * must equal the engine's configured `siwe_client_domain`, which is the
    * origin of the *page* requesting the signature, never the engine's own
    * address; a mismatch is refused engine-side.
    *
