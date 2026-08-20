@@ -2,6 +2,7 @@ import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
 import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
+import { ANY_WATCHED_TOKEN } from "../src/types";
 import type { RoutingForm, RoutingToken } from "../src/types";
 
 describe("dslCommitment", () => {
@@ -296,9 +297,11 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(buildRoutingDsl(form), "ETH")).toEqual(form);
   });
 
-  // The reader's native-coin answer follows the caller's chain rather than a
-  // baked-in ETH: on X Layer a value-less trigger watches OKB, and `USDT`
-  // (the USDT0 contract there) is an ordinary literal token like any other.
+  // The form's own token follows the caller's chain rather than a baked-in
+  // ETH, and `USDT` (the USDT0 contract on X Layer) is an ordinary literal
+  // token like any other. The watched asset is a separate question: a
+  // value-less trigger names no token at all, so it watches every one the
+  // chain carries rather than that placeholder.
   it("round-trips X Layer's vocabulary under its own native coin", () => {
     const form: RoutingForm = {
       ruleName: "route_incoming",
@@ -308,7 +311,7 @@ describe("parseRoutingDsl", () => {
     };
     const yaml = buildRoutingDsl(form);
     expect(parseRoutingDsl(yaml, "OKB")).toEqual(form);
-    expect(watchedTokenOf(yaml, "OKB")).toBe("OKB");
+    expect(watchedTokenOf(yaml, "OKB")).toBe(ANY_WATCHED_TOKEN);
   });
 
   // The other direction of the same contract, and the one a caller reasons
@@ -458,12 +461,30 @@ describe("parseRoutingDsl", () => {
 describe("watchedTokenOf", () => {
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
 
-  it("agrees with `parseRoutingDsl` on every document that form can represent", () => {
-    for (const condition of [{ kind: "any" } as const, { kind: "anyTx" } as const, { kind: "below", max: "5" } as const]) {
+  it("agrees with `parseRoutingDsl` on every document that names one token", () => {
+    for (const condition of [{ kind: "any" } as const, { kind: "below", max: "5" } as const]) {
       for (const token of ["USDC", "ETH"] as RoutingToken[]) {
         const yaml = buildRoutingDsl({ ruleName: "r", token, condition, recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }] });
         expect(watchedTokenOf(yaml, "ETH"), yaml).toBe(parseRoutingDsl(yaml, "ETH")?.token);
       }
+    }
+  });
+
+  // `anyTx` is where the two deliberately differ, and the difference is the
+  // point: the form keeps a token so that switching the condition off `anyTx`
+  // produces a rule, but the document itself names none — the emitted trigger
+  // has no `value:` line — and so watches every token the chain carries. The
+  // form's placeholder must not leak out as a claim that only it is watched.
+  it("answers `any` for a trigger that names no token, whatever the form holds", () => {
+    for (const token of ["USDC", "ETH"] as RoutingToken[]) {
+      const yaml = buildRoutingDsl({
+        ruleName: "r",
+        token,
+        condition: { kind: "anyTx" },
+        recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }],
+      });
+      expect(yaml.split("actions:")[0], "the emitted trigger carries no value range").not.toContain("value:");
+      expect(watchedTokenOf(yaml, "ETH"), yaml).toBe(ANY_WATCHED_TOKEN);
     }
   });
 
