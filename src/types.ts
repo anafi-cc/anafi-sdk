@@ -5,7 +5,7 @@ export type Hex = `0x${string}`;
  *
  * - `anyTx` emits **no** `trigger.value` at all. That is not "any token": a
  *   value-less `incoming_tx` watches the chain's own native coin
- *   (`NetworkChainParams::native_token` — ETH on the Ethereum networks and on
+ *   (the engine's `chains::native_token` — ETH on the Ethereum networks and on
  *   Anvil, OKB on X Layer), which is what makes it the one condition that fires
  *   on a plain wallet-to-wallet send.
  * - `any` is the open-upper range `0.. <TOKEN>` (`ValueRange::OpenHi`) — any
