@@ -5,7 +5,7 @@ import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import { openResponse, sealRequest, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
-import { DSL_SEAL_INFO, seal, type SealedEnvelope } from "./seal";
+import { dslSealInfo, seal, type SealedEnvelope } from "./seal";
 import type { Hex } from "./types";
 import {
   activateGrantOp,
@@ -686,7 +686,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /** Seal a staged push — the bare lane's `0x00 ‖ salt ‖ yaml` frame — to the
-   * engine's on-chain key.
+   * engine's on-chain key, under `aa`'s seal tag.
+   *
+   * `aa` is the wallet the document is being staged for. It goes into the HPKE
+   * `info` ({@link dslSealInfo}), so the engine opens this envelope only when
+   * the request it arrives in names that same wallet — a captured push cannot
+   * be re-filed under anyone else's.
    *
    * No signature wrapper: the push is unauthenticated by design (§9.1 step 2).
    * The owner's authority over this document arrives later, as the account
@@ -695,9 +700,9 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * re-shaped. The engine offers a second, owner-authenticated lane for a wallet
    * whose bare basket someone else has filled; this SDK does not ask for it, so
    * every push it seals declares the bare lane. */
-  async function sealDsl(yaml: string, salt: Hex): Promise<SealedEnvelope> {
+  async function sealDsl(aa: Hex, yaml: string, salt: Hex): Promise<SealedEnvelope> {
     const enginePubkey = await readEngineEncKey();
-    return seal(enginePubkey, DSL_SEAL_INFO, dslStagePayload(salt, yaml));
+    return seal(enginePubkey, dslSealInfo(aa), dslStagePayload(salt, yaml));
   }
 
   /**
@@ -826,7 +831,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     safeOnStep(onStep, "grant");
     const delegation = await signGrant(aa, perTxMax, grantSalt);
 
-    const sealed = await sealDsl(yaml, salt);
+    const sealed = await sealDsl(aa, yaml, salt);
     const staged = (await postJson(`/api/wallets/${aa}/onboard/stage`, { sealed })) as {
       commitment: Hex;
       engineSig: Hex;
@@ -862,7 +867,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult> {
     const { aa, eoa, yaml, salt, onStep } = params;
 
-    const sealed = await sealDsl(yaml, salt);
+    const sealed = await sealDsl(aa, yaml, salt);
     const staged = (await postJson(`/api/wallets/${aa}/dsl/commit/stage`, { sealed })) as {
       commitment: Hex;
       engineSig: Hex;

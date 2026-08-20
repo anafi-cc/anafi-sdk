@@ -1,5 +1,7 @@
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
+import { getAddress, hexToBytes } from "viem";
+import type { Hex } from "./types";
 
 /**
  * The HPKE suite the engine opens with — exported because `channel.ts`'s
@@ -18,16 +20,39 @@ export const suite = new CipherSuite({
 });
 
 /**
- * The HPKE `info` string for a relayed DSL push (`core/common/src/seal.rs`'s
- * `DSL_SEAL_INFO`).
+ * The fixed prefix of a DSL seal's HPKE `info` (`core/common/src/seal.rs`'s
+ * `DSL_SEAL_INFO_PREFIX`). Never a complete tag on its own — {@link dslSealInfo}
+ * is what a seal uses.
  *
- * The only tag this SDK seals under, because the DSL is the only thing that is
- * ever sealed. A delegation grant is public chain state — the wallet publishes
- * the whole signed struct in `activateGrant` calldata — so the old
- * `anafi/delegation-seal/v1` tag has no payload left to protect and is gone
- * from both sides.
+ * A DSL is the only thing this SDK ever seals. A delegation grant is public
+ * chain state — the wallet publishes the whole signed struct in `activateGrant`
+ * calldata — so the old `anafi/delegation-seal/v1` tag has no payload left to
+ * protect and is gone from both sides.
  */
-export const DSL_SEAL_INFO = new TextEncoder().encode("anafi/dsl-seal/v1");
+const DSL_SEAL_INFO_PREFIX = new TextEncoder().encode("anafi/dsl-seal/v1");
+
+/**
+ * The HPKE `info` a DSL sealed for `aa` is sealed under: the prefix above
+ * followed by the wallet's 20 raw address bytes. Mirrors
+ * `core/common/src/seal.rs`'s `dsl_seal_info`, and the two are pinned against
+ * each other by `test/vectors.json`'s `dslSealInfo` entry.
+ *
+ * Binding the wallet into the tag is what makes a sealed document openable
+ * under one wallet only: the engine derives the same `info` from the `aa` a
+ * request names, which travels outside the envelope, so a document re-posted
+ * under someone else's wallet does not decrypt at all. Pass the wallet the
+ * document is being staged or committed for — a wrong `aa` produces a
+ * ciphertext the engine refuses rather than one it files elsewhere.
+ *
+ * `getAddress` is the pre-decode shape guard here, the address-shaped
+ * counterpart of `dsl.ts`'s `assertBytes32Hex`: it rejects anything that is not
+ * 40 hex characters before viem's `hexToBytes` gets a chance to left-pad an
+ * odd-length string into a plausible-looking 20 bytes.
+ */
+export function dslSealInfo(aa: Hex): Uint8Array {
+  const addressBytes = hexToBytes(getAddress(aa));
+  return new Uint8Array([...DSL_SEAL_INFO_PREFIX, ...addressBytes]);
+}
 
 /**
  * The wire form the backend ferries and the engine opens.
