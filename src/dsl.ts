@@ -1,5 +1,5 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import { ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken } from "./types";
+import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
 
 /**
  * The alternation a token symbol is recognised by, derived from
@@ -25,36 +25,30 @@ const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
  * the engine would drop as Unsupported.
  *
  * `value` is emitted for every condition except `anyTx`, including the "any
- * amount" one —
- * `incoming_tx`'s `ValueRange` filter always names a token; there is no
- * token-less "any token, any amount" shape. Omitting `value` entirely (an
- * earlier version of this function did, for `condition.kind === "any"`) does
- * not mean "any amount of `form.token`": `core/engine/src/triggers/incoming_tx.rs`
- * resolves a value-less trigger to the chain's *native coin*
- * (`Network::native_token()` — ETH on Anvil/Mainnet/Sepolia, OKB on X Layer),
- * an entirely different watched asset than an ERC-20 like USDC. A
- * USDC-denominated rule with no `value` line silently never fires for a USDC
- * transfer. "Any amount of `token`" is instead the open-upper range
- * `"0.. <TOKEN>"` (minimum 0, no maximum) — `ValueRange::OpenHi` in the DSL
+ * amount" one, because `incoming_tx`'s `ValueRange` filter is also what names
+ * the token: there is no `<range> of <TOKEN>` spelling separate from it. "Any
+ * amount of `token`" is therefore the open-upper range `"0.. <TOKEN>"`
+ * (minimum 0, no maximum) — `ValueRange::OpenHi` in the DSL
  * (`core/dsl/src/ast.rs`), confirmed against the parser
  * (`core/dsl/src/build.rs`'s `parse_value_range_text`, which accepts a
  * literal `0` magnitude) and the `roundup_savings` rule in
  * `core/dsl/examples/09_value_expr_showcase.yaml`, which uses this exact
  * `"0.. USDC"` spelling.
  *
- * `anyTx` is the deliberate exception, and the only way to express "any
- * incoming transaction": omitting `value` entirely makes the engine watch the
- * native coin (`watched_tokens_for`'s `None` arm), which is exactly the asset a
- * wallet sends when it just sends. A native token needs no registry address
- * (`Token::is_native_on`), so this shape works on a chain where nothing but the
- * mock ERC-20 has been registered.
+ * `anyTx` is the deliberate exception, and the way to express "any incoming
+ * transaction": omitting `value` drops the token filter along with the amount
+ * filter, so the rule watches every token the chain carries — its native coin
+ * plus every token the engine has an address for
+ * (`core/engine/src/triggers/incoming_tx.rs`'s `TokenWatch`), narrowed by
+ * `global.token_allowlist` where a document sets one. The firing's
+ * `trigger.value` carries whichever token arrived, so a `trigger.value * <N>%`
+ * payee pays out in that same token.
  */
 export function buildRoutingDsl(form: RoutingForm): string {
   const trigger =
     form.condition.kind === "anyTx"
-      ? // No `value:` line at all. This is the only condition that fires on a
-        // plain wallet-to-wallet send, because a value-less `incoming_tx`
-        // watches the chain's own native coin and needs no token registered.
+      ? // No `value:` line at all — no amount filter and no token filter, so
+        // the rule fires on any token the chain carries, native coin included.
         [`      type: incoming_tx`]
       : [`      type: incoming_tx`, `      value: "${valueRange(form)}"`];
 
@@ -236,24 +230,29 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
  * `null` when the document names no readable watched asset at all — no
  * `actions:` line to split at, no `incoming_tx` trigger before it, several
  * `value:` lines, or a range this reader does not recognise (a `$variable`, a
- * token outside {@link RoutingToken}). An `incoming_tx` with no range is the
- * value-less form and therefore watches `native` — the executing chain's own
- * coin, supplied by the caller for the reason {@link parseRoutingDsl} gives —
- * exactly as in {@link buildRoutingDsl}; a trigger of any other type watches
- * no incoming transfer at all, which is `null` rather than the native coin.
+ * token outside {@link RoutingToken}). A trigger of any other type watches no
+ * incoming transfer at all, which is `null` too.
+ *
+ * {@link ANY_WATCHED_TOKEN} for an `incoming_tx` with no range: it names no
+ * token and so watches every one the chain carries (see
+ * {@link buildRoutingDsl}). That is a real answer, not a missing one — hence
+ * the sentinel rather than `null`, which callers read as "this document does
+ * not say".
  *
  * Deliberately answers for the **first** rule only. A multi-rule document
  * watches several assets and has no single answer; the caller's balance line
  * shows one figure and names the token it belongs to, which is honest for the
  * first rule and no worse than silence for the rest.
  */
-export function watchedTokenOf(yaml: string, native: RoutingToken): RoutingToken | null {
+export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset | null {
   const lines = yaml.split("\n");
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
   if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
-  return parseTrigger(triggerLines, native)?.token ?? null;
+  const trigger = parseTrigger(triggerLines, native);
+  if (!trigger) return null;
+  return trigger.condition.kind === "anyTx" ? ANY_WATCHED_TOKEN : trigger.token;
 }
 
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
@@ -291,14 +290,15 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
 }
 
 /**
- * The trigger's condition and the asset it watches, read off its `value:` range.
+ * The trigger's condition and the token its `value:` range names.
  *
- * A trigger with no range at all is `anyTx`, whose watched asset is the chain's
- * native coin by construction — a value-less `incoming_tx` names no token, so
- * the document carries no other answer (see {@link buildRoutingDsl}). Reporting
- * the caller's `native` there rather than guessing from the action keeps the
- * round trip exact: a rule that watches native and pays USDC reads back as
- * exactly that.
+ * A trigger with no range at all is `anyTx`, which names no token and watches
+ * every one the chain carries. The `token` reported there is the caller's
+ * `native`, and it is a *form placeholder*, not a claim about what the rule
+ * watches: the form has to hold some token so that switching the condition
+ * chip off `anyTx` produces a rule, and `anyTx` emits no `value:` line for it
+ * to disagree with. {@link watchedTokenOf} is what answers "which asset does
+ * this watch", and it reports the breadth instead.
  */
 function parseTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);

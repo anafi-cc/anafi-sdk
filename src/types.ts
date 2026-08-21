@@ -51,6 +51,20 @@ export type RoutingToken =
   | "UNIBTC"
   | "FRXUSD";
 
+/** What a trigger watching every token answers instead of naming one.
+ *
+ * An `incoming_tx` names its token inside its `value:` range, so a rule with
+ * no range names none and watches all of them — the chain's native coin plus
+ * every token the engine can resolve an address for. Deliberately not a
+ * {@link RoutingToken}: a surface that shows the watched asset has to decide
+ * what to render for "all of them" rather than defaulting into one symbol and
+ * implying the rest are excluded. */
+export const ANY_WATCHED_TOKEN = "any" as const;
+
+/** The asset a trigger watches: one token, or {@link ANY_WATCHED_TOKEN} for a
+ * rule that watches every token the chain carries. */
+export type WatchedAsset = RoutingToken | typeof ANY_WATCHED_TOKEN;
+
 /** Every {@link RoutingToken}, as the values rather than the type, so a caller
  * that has to enumerate them — the DSL reader's `value:` grammar, a `<select>`
  * — derives its list from the type instead of respelling it and silently
