@@ -5,8 +5,9 @@ import { DELEGATION_EIP712_TYPES, delegationGrantHash, delegationTypedData, enfo
 import type { DelegationDomain, DelegationWire } from "../src/grant";
 
 // Uniswap SwapRouter02 on X Layer — the address the engine's `exchange`
-// actions approve before swapping (`core/engine/src/token_registry.rs`'s
-// `builtin_swap_router`), and so the one spender a production grant allowlists.
+// actions approve before swapping (the `ROUTER` const in
+// `core/engine/src/chain_registry/xlayer/mainnet.rs`), and so the one spender
+// a production grant allowlists.
 const X_LAYER_SWAP_ROUTER = "0x4f0C28f5926AFDA16bf2506D5D9e57Ea190f9bcA" as const;
 
 const ENFORCER_TERMS_ABI = parseAbiParameters("uint64, uint256, address, uint256, address[], address[]");

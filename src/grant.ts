@@ -55,7 +55,7 @@ export const UNCAPPED_PER_TX_MAX = 0n;
  * the rule commits cleanly long before that approve fires. A caller on a
  * chain the engine swaps on passes that chain's canonical router here (the
  * webapp's per-chain `swapRouter`, mirroring
- * `core/engine/src/token_registry.rs`'s `builtin_swap_router`); the default
+ * `core/engine/src/chain_registry/xlayer/mainnet.rs`'s `ROUTER`); the default
  * stays empty for chains with no router, keeping their grants approve-free.
  */
 export function enforcerTerms(perTxMax: bigint, approveSpenderAllowlist: readonly Hex[] = []): Hex {
