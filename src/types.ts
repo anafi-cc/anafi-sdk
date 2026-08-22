@@ -145,6 +145,114 @@ export interface RoutingRecipient {
 }
 
 /**
+ * When a Swap rule fires: one of the Routing form's incoming-transfer
+ * conditions ({@link RoutingCondition}, emitted as the same `incoming_tx`
+ * trigger), or once at a fixed instant.
+ *
+ * `atTime` exists because the DSL's `manual` trigger parses but never fires —
+ * the engine's fold builds fires only for `periodic`/`calendar`/
+ * `at_fixed_time`/`incoming_tx` (`core/engine/src/fold.rs`) — so "swap now" is
+ * expressed as a one-shot `at_fixed_time` a moment in the future. The
+ * timestamp is the RFC-3339 text the DSL carries verbatim (validated at build
+ * time by `core/dsl/src/build.rs`), not a Date or unix number, so the form
+ * round-trips byte-for-byte through the emitted document.
+ */
+export type SwapTrigger = RoutingCondition | { kind: "atTime"; timestamp: string };
+
+/**
+ * What one Swap payee's amount counts in: the sold token's own units (a
+ * literal `"<n> <FROM>"`), or a share of the incoming transfer that fired the
+ * rule (`"trigger.value * <n>%"`).
+ *
+ * Narrower than {@link RoutingAmountUnit} on purpose: a swap sells exactly one
+ * asset, named once as {@link SwapForm.fromToken}, so a unit that named a
+ * token of its own could only agree with it or lie.
+ */
+export type SwapAmountUnit = "fromToken" | "percent";
+
+/**
+ * Everything the Swap form collects: sell `amount` of `fromToken` for
+ * `toToken` when `trigger` fires — emitted as one rule whose action is the
+ * DSL's `exchange` (`core/dsl/examples/08_exchange.yaml`).
+ *
+ * For the incoming-transfer triggers the watched asset **is** `fromToken` —
+ * the transfer that arrives is the thing being sold, and the form offers no
+ * separate watched-token control. The two value-less triggers override
+ * `amountUnit` rather than constraining it (see
+ * {@link triggerValueIsFromToken}), exactly as `RoutingForm.token` is
+ * overridden under `anyTx`: the choice is kept so switching back restores it.
+ */
+export interface SwapForm {
+  ruleName: string;
+  /** The asset sold — and, for the incoming-transfer triggers, the asset
+   * whose arrival fires the rule. Never the chain's native coin: the engine
+   * swaps ERC-20s only (`resolve_swap` refuses a native leg — no WOKB
+   * wrapping yet). */
+  fromToken: RoutingToken;
+  /** The asset bought. Must differ from `fromToken`; an identical pair names
+   * no pool and the engine refuses it. */
+  toToken: RoutingToken;
+  /** The number as typed, counted in whatever {@link amountUnit} says. */
+  amount: string;
+  /** Ignored — read as `"fromToken"` — when the trigger carries no usable
+   * incoming value (see {@link triggerValueIsFromToken}): `atTime` fires with
+   * no `trigger.value` at all, and `anyTx`'s is the native coin, which cannot
+   * be swapped. The value is carried rather than cleared so switching back to
+   * a value-carrying condition restores it. */
+  amountUnit: SwapAmountUnit;
+  trigger: SwapTrigger;
+}
+
+/**
+ * Whether a fire of `trigger` carries the sold token as its `trigger.value` —
+ * the precondition for the `"percent"` unit, whose emitted
+ * `"trigger.value * <n>%"` inherits the trigger's own asset.
+ *
+ * False for `atTime` (a time boundary has no `trigger.value`) and for `anyTx`
+ * (a value-less `incoming_tx` watches the chain's native coin, which the
+ * engine refuses to swap); true for the three conditions that name the token
+ * they watch.
+ */
+export function triggerValueIsFromToken(trigger: SwapTrigger): boolean {
+  return trigger.kind === "any" || trigger.kind === "below" || trigger.kind === "between";
+}
+
+/** The asset every DCA trades against — the fixed side of both directions:
+ * `buy` spends it, `sell` receives it. USDT because that is the engine's own
+ * swap pivot (every routed pair crosses USDT0 on X Layer,
+ * `core/engine/src/redeem/resolve.rs`), so a DCA against it is always the
+ * single-pool direct case. */
+export const DCA_QUOTE_TOKEN: RoutingToken = "USDT";
+
+/** The four schedules the DCA form offers, as `periodic.interval_seconds`
+ * values. `parseDcaDsl` reads back exactly this set: a hand-authored periodic
+ * exchange at any other cadence is a document the form declines rather than
+ * approximates (its card shows the same "not one this form can show" note the
+ * Routing form uses). */
+export const DCA_INTERVALS_SECONDS = [3600, 86400, 604800, 2592000] as const;
+
+/**
+ * Everything the DCA form collects: trade `amount` against
+ * {@link DCA_QUOTE_TOKEN} every `intervalSeconds` — emitted as one
+ * `periodic`-triggered `exchange` rule.
+ */
+export interface DcaForm {
+  ruleName: string;
+  /** `buy` spends the quote token for {@link token}; `sell` spends
+   * {@link token} for the quote token. */
+  side: "buy" | "sell";
+  /** The traded (non-quote) side. Never {@link DCA_QUOTE_TOKEN} itself — an
+   * identical pair names no pool — and never the chain's native coin, which
+   * the engine cannot swap. */
+  token: RoutingToken;
+  /** The number as typed, counted in the units of whatever each fire *spends*:
+   * the quote token when buying, {@link token} when selling. */
+  amount: string;
+  /** One of {@link DCA_INTERVALS_SECONDS}. */
+  intervalSeconds: number;
+}
+
+/**
  * Everything the Routing form collects.
  *
  * `recipients` is a list rather than a single destination because the DSL has

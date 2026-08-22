@@ -1,0 +1,218 @@
+import { parseTokenAmountOrShareText, parseValueRangeText, tokenAmountOrShareText, valueRangeText } from "./dsl";
+import {
+  DCA_INTERVALS_SECONDS,
+  DCA_QUOTE_TOKEN,
+  ROUTING_TOKENS,
+  triggerValueIsFromToken,
+  type DcaForm,
+  type RoutingToken,
+  type SwapForm,
+  type SwapTrigger,
+} from "./types";
+
+/**
+ * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
+ * `exchange` action (`core/dsl/examples/08_exchange.yaml`), which the engine
+ * lowers to a real router swap (`core/engine/src/redeem/resolve.rs`'s
+ * `resolve_swap`: an exact-amount `approve` plus the Uniswap SwapRouter02
+ * call, settled atomically in one redeem).
+ *
+ * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
+ * here: each builder emits one fixed spelling, each reader accepts exactly
+ * what its builder emits (hand-rolled line reader, no YAML dependency), and a
+ * document is only read at all if its builder reproduces it byte for byte —
+ * the re-emission check at the end of each parse, which is what keeps a field
+ * these readers never thought to look at (`enabled:`, `expiry:`, a `from:`
+ * filter) from hiding in a document that then reads back as though the field
+ * were absent. The same compatibility warning carries over too: the emitted
+ * bytes are what committed rules are recognised by, so a formatting change is
+ * a migration, not a tidy-up.
+ */
+
+/** The one exchange action, `in` quoted (it carries spaces), `out` bare —
+ * the example file's own spelling. */
+function exchangeActionLines(inText: string, out: RoutingToken): string[] {
+  return [`      - type: exchange`, `        in: "${inText}"`, `        out: ${out}`];
+}
+
+/** `symbol` as the closed token vocabulary, or `null` — the readers' guard
+ * against adopting a symbol the engine's parser would refuse. */
+function asRoutingToken(symbol: string): RoutingToken | null {
+  return (ROUTING_TOKENS as readonly string[]).includes(symbol) ? (symbol as RoutingToken) : null;
+}
+
+/**
+ * The Swap rule as DSL YAML: sell `amount` of `fromToken` for `toToken` when
+ * `trigger` fires.
+ *
+ * The trigger is one of the Routing conditions — emitted as the identical
+ * `incoming_tx` shape, ranges spelled by the shared {@link valueRangeText} —
+ * or a one-shot `at_fixed_time`. For the value-carrying conditions the
+ * watched asset is `fromToken` itself: what arrives is what is sold, which is
+ * the one reading a form with no separate watched-token control can honestly
+ * emit.
+ *
+ * The `"percent"` unit survives only under those value-carrying conditions
+ * (see {@link triggerValueIsFromToken}); under `atTime` and `anyTx` the
+ * emitted amount is the literal `"<n> <FROM>"` whatever `amountUnit` says —
+ * an override, not a validation error, mirroring how `buildRoutingDsl` pins
+ * the watched token to the native coin under `anyTx`. A percent share of a
+ * fire that has no swappable `trigger.value` is not a document the engine
+ * could execute, so there is no honest YAML to emit for it.
+ */
+export function buildSwapDsl(form: SwapForm): string {
+  const trigger =
+    form.trigger.kind === "atTime"
+      ? [`      type: at_fixed_time`, `      timestamps: ["${form.trigger.timestamp}"]`]
+      : form.trigger.kind === "anyTx"
+        ? // No `value:` line — the same value-less shape `buildRoutingDsl`
+          // documents: fires on any transfer of the chain's native coin.
+          [`      type: incoming_tx`]
+        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.trigger, form.fromToken)}"`];
+  const unit = form.amountUnit === "percent" && triggerValueIsFromToken(form.trigger) ? "percent" : form.fromToken;
+  return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...exchangeActionLines(tokenAmountOrShareText(form.amount, unit), form.toToken), ``].join(
+    "\n",
+  );
+}
+
+/** The one rule name, at the two-space indent every builder here and in
+ * `dsl.ts` emits it at — or `null` for any other document shape. */
+function parseSingleRuleName(lines: string[]): string | null {
+  const ruleNames = lines.map((l) => l.match(/^ {2}(\w+):\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  return ruleNames.length === 1 ? ruleNames[0][1] : null;
+}
+
+/** The trigger half of a Swap document: the {@link SwapTrigger} plus, for the
+ * value-carrying conditions, the token the range names — `null` for the two
+ * shapes that name none (`atTime`, `anyTx`). */
+function parseSwapTrigger(triggerLines: string[]): { trigger: SwapTrigger; token: RoutingToken | null } | null {
+  if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
+    // Exactly the one-element list the builder emits: a multi-instant rule is
+    // real DSL, but not one this form can show as a single "at" input.
+    const ts = triggerLines.map((l) => l.match(/^\s*timestamps:\s*\["([^"]*)"\]\s*$/)).find((m) => m);
+    return ts ? { trigger: { kind: "atTime", timestamp: ts[1] }, token: null } : null;
+  }
+  if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
+  const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  if (ranges.length === 0) return { trigger: { kind: "anyTx" }, token: null };
+  if (ranges.length !== 1) return null;
+  const parsed = parseValueRangeText(ranges[0][1]);
+  return parsed ? { trigger: parsed.condition, token: parsed.token } : null;
+}
+
+/** The action half of both documents here: exactly one action, and it is an
+ * `exchange` whose `in` is an amount {@link parseTokenAmountOrShareText} can
+ * read and whose `out` is a known symbol. */
+function parseExchangeAction(actionLines: string[]): { amount: string; amountUnit: RoutingToken | "percent"; out: RoutingToken } | null {
+  if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
+  if (!actionLines.some((l) => /^\s*-\s*type:\s*exchange\s*$/.test(l))) return null;
+  const inText = actionLines.map((l) => l.match(/^\s*in:\s*"([^"]*)"\s*$/)).find((m) => m);
+  const outText = actionLines.map((l) => l.match(/^\s*out:\s*(\w+)\s*$/)).find((m) => m);
+  if (!inText || !outText) return null;
+  const inValue = parseTokenAmountOrShareText(inText[1]);
+  const out = asRoutingToken(outText[1]);
+  if (!inValue || !out) return null;
+  return { ...inValue, out };
+}
+
+/**
+ * Read a Swap rule back out of its YAML — the inverse of {@link buildSwapDsl},
+ * under the same contract as `parseRoutingDsl`: `null` means "not a document
+ * this form can represent", a real answer the caller renders as read-only
+ * text rather than a failure.
+ *
+ * The sold token is read off whichever half of the document names it: the
+ * `in:` amount for a literal, the trigger's own range for a percent share
+ * (whose spelling names no token — it inherits the trigger's). A literal
+ * whose token differs from the trigger's range cannot survive the re-emission
+ * check, so "watched = sold" is enforced without a rule of its own; a percent
+ * under a trigger that names no token (`anyTx`, `atTime`) has no sold token
+ * to read and is declined the same way the builder refuses to emit it.
+ *
+ * No `native` parameter, unlike `parseRoutingDsl`: every form this reader can
+ * return names its sold token explicitly, so nativeness never decides a
+ * reading. Whether the named tokens are *offered* on the executing chain is
+ * the caller's question (the webapp checks its picker vocabulary before
+ * seeding), not this document's.
+ */
+export function parseSwapDsl(yaml: string): SwapForm | null {
+  const lines = yaml.split("\n");
+  const ruleName = parseSingleRuleName(lines);
+  if (ruleName === null) return null;
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+
+  const trigger = parseSwapTrigger(lines.slice(0, split));
+  const action = parseExchangeAction(lines.slice(split + 1));
+  if (!trigger || !action) return null;
+
+  const fromToken = action.amountUnit === "percent" ? trigger.token : action.amountUnit;
+  if (fromToken === null) return null;
+  const form: SwapForm = {
+    ruleName,
+    fromToken,
+    toToken: action.out,
+    amount: action.amount,
+    amountUnit: action.amountUnit === "percent" ? "percent" : "fromToken",
+    trigger: trigger.trigger,
+  };
+  return buildSwapDsl(form) === yaml ? form : null;
+}
+
+/**
+ * The DCA rule as DSL YAML: every `intervalSeconds`, trade `amount` against
+ * {@link DCA_QUOTE_TOKEN} — spend it when buying `token`, receive it when
+ * selling. The amount is always a literal in the spent token's units: a
+ * `periodic` fire has no `trigger.value` for a share to be a share of.
+ */
+export function buildDcaDsl(form: DcaForm): string {
+  const spent = form.side === "buy" ? DCA_QUOTE_TOKEN : form.token;
+  const bought = form.side === "buy" ? form.token : DCA_QUOTE_TOKEN;
+  return [
+    `rules:`,
+    `  ${form.ruleName}:`,
+    `    trigger:`,
+    `      type: periodic`,
+    `      interval_seconds: ${form.intervalSeconds}`,
+    `    actions:`,
+    ...exchangeActionLines(tokenAmountOrShareText(form.amount, spent), bought),
+    ``,
+  ].join("\n");
+}
+
+/**
+ * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
+ * under the same `null`-means-unrepresentable contract as the readers above.
+ *
+ * The direction is read off which side is the quote token: spent means `buy`,
+ * received means `sell`. Declined without a reading: an interval outside
+ * {@link DCA_INTERVALS_SECONDS} (the form has chips, not a number field), a
+ * pair with the quote token on neither side (a swap, not a DCA — the Swap
+ * form's territory) or on both (names no pool; the engine refuses it), and a
+ * percent amount (no `trigger.value` under `periodic`).
+ */
+export function parseDcaDsl(yaml: string): DcaForm | null {
+  const lines = yaml.split("\n");
+  const ruleName = parseSingleRuleName(lines);
+  if (ruleName === null) return null;
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const triggerLines = lines.slice(0, split);
+
+  if (!triggerLines.some((l) => /^\s*type:\s*periodic\s*$/.test(l))) return null;
+  const interval = triggerLines.map((l) => l.match(/^\s*interval_seconds:\s*(\d+)\s*$/)).find((m) => m);
+  if (!interval) return null;
+  const intervalSeconds = Number(interval[1]);
+  if (!(DCA_INTERVALS_SECONDS as readonly number[]).includes(intervalSeconds)) return null;
+
+  const action = parseExchangeAction(lines.slice(split + 1));
+  if (!action || action.amountUnit === "percent") return null;
+  const spent = action.amountUnit;
+  const side = spent === DCA_QUOTE_TOKEN ? "buy" : action.out === DCA_QUOTE_TOKEN ? "sell" : null;
+  if (side === null) return null;
+  const token = side === "buy" ? action.out : spent;
+  if (token === DCA_QUOTE_TOKEN) return null;
+
+  const form: DcaForm = { ruleName, side, token, amount: action.amount, intervalSeconds };
+  return buildDcaDsl(form) === yaml ? form : null;
+}
