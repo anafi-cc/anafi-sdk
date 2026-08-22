@@ -3,11 +3,14 @@ export type Hex = `0x${string}`;
 /**
  * The incoming-amount filter the Routing form exposes.
  *
- * - `anyTx` emits **no** `trigger.value` at all. That is not "any token": a
- *   value-less `incoming_tx` watches the chain's own native coin
- *   (`NetworkChainParams::native_token` — ETH on the Ethereum networks and on
- *   Anvil, OKB on X Layer), which is what makes it the one condition that fires
- *   on a plain wallet-to-wallet send.
+ * - `anyTx` emits **no** `trigger.value` at all, and an `incoming_tx` names its
+ *   token inside that range — so dropping the range drops the token filter
+ *   along with the amount filter. Such a rule watches *every* token the chain
+ *   carries: its native coin plus every token the engine has an address for,
+ *   narrowed by `global.token_allowlist` where a document sets one
+ *   (`core/engine/src/triggers/incoming_tx.rs`'s `TokenWatch`). That is what
+ *   makes it the one condition firing on a plain wallet-to-wallet send of
+ *   anything, and it is what {@link ANY_WATCHED_TOKEN} answers for.
  * - `any` is the open-upper range `0.. <TOKEN>` (`ValueRange::OpenHi`) — any
  *   amount, but of a *named* token.
  * - `below` is `ValueRange::OpenLo`, `between` is `ValueRange::Bounded`.
@@ -185,9 +188,16 @@ export type SwapAmountUnit = "fromToken" | "percent";
 export interface SwapForm {
   ruleName: string;
   /** The asset sold — and, for the incoming-transfer triggers, the asset
-   * whose arrival fires the rule. Never the chain's native coin: the engine
-   * swaps ERC-20s only (`resolve_swap` refuses a native leg — no WOKB
-   * wrapping yet). */
+   * whose arrival fires the rule.
+   *
+   * The chain's native coin included: pools trade ERC-20s, so `resolve_swap`
+   * (`core/engine/src/redeem/resolve.rs`) routes a native leg as its venue's
+   * `SwapVenue::wrapped_native` — WOKB on X Layer mainnet
+   * (`builtin_wrapped_native`) — and the router wraps the execution's own
+   * `value` on the way in and unwraps on the way out. Only a network with no
+   * configured wrapper refuses that leg, and only that leg. A picker that
+   * leaves the native coin out is therefore making a **product choice**, not
+   * honouring an engine limit. */
   fromToken: RoutingToken;
   /** The asset bought. Must differ from `fromToken`; an identical pair names
    * no pool and the engine refuses it. */
@@ -196,9 +206,10 @@ export interface SwapForm {
   amount: string;
   /** Ignored — read as `"fromToken"` — when the trigger carries no usable
    * incoming value (see {@link triggerValueIsFromToken}): `atTime` fires with
-   * no `trigger.value` at all, and `anyTx`'s is the native coin, which cannot
-   * be swapped. The value is carried rather than cleared so switching back to
-   * a value-carrying condition restores it. */
+   * no `trigger.value` at all, and `anyTx`'s names whichever token arrived,
+   * which this form cannot pin to its one `fromToken`. The value is carried
+   * rather than cleared so switching back to a value-carrying condition
+   * restores it. */
   amountUnit: SwapAmountUnit;
   trigger: SwapTrigger;
 }
@@ -208,10 +219,13 @@ export interface SwapForm {
  * the precondition for the `"percent"` unit, whose emitted
  * `"trigger.value * <n>%"` inherits the trigger's own asset.
  *
- * False for `atTime` (a time boundary has no `trigger.value`) and for `anyTx`
- * (a value-less `incoming_tx` watches the chain's native coin, which the
- * engine refuses to swap); true for the three conditions that name the token
- * they watch.
+ * False for `atTime` (a time boundary has no `trigger.value` at all) and for
+ * `anyTx` — a value-less `incoming_tx` watches every token the chain carries,
+ * so its `trigger.value` names whichever one happened to arrive. That is
+ * unpredictable, and so never reliably {@link SwapForm.fromToken}, which is a
+ * single symbol fixed when the rule is written: a share would name no one
+ * sellable token. True for the three conditions that name the token they
+ * watch.
  */
 export function triggerValueIsFromToken(trigger: SwapTrigger): boolean {
   return trigger.kind === "any" || trigger.kind === "below" || trigger.kind === "between";
@@ -242,8 +256,10 @@ export interface DcaForm {
    * {@link token} for the quote token. */
   side: "buy" | "sell";
   /** The traded (non-quote) side. Never {@link DCA_QUOTE_TOKEN} itself — an
-   * identical pair names no pool — and never the chain's native coin, which
-   * the engine cannot swap. */
+   * identical pair names no pool. The chain's native coin *is* tradable here:
+   * the engine routes a native leg through its venue's wrapped form (see
+   * {@link SwapForm.fromToken}), so leaving it out of a picker is a **product
+   * choice** rather than an engine limit. */
   token: RoutingToken;
   /** The number as typed, counted in the units of whatever each fire *spends*:
    * the quote token when buying, {@link token} when selling. */
@@ -272,9 +288,9 @@ export interface RoutingForm {
    * and therefore always in this asset.
    *
    * Ignored when `condition.kind === "anyTx"`, which emits no `trigger.value`
-   * at all and therefore watches the chain's native coin whatever this says.
-   * The value is still carried rather than cleared, so switching back to a
-   * condition that names a token restores the one that was chosen. */
+   * at all and therefore watches every token the chain carries whatever this
+   * says. The value is still carried rather than cleared, so switching back to
+   * a condition that names a token restores the one that was chosen. */
   token: RoutingToken;
   condition: RoutingCondition;
   /** Always at least one entry — the UI keeps a blank first row rather than an

@@ -55,10 +55,13 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * The `"percent"` unit survives only under those value-carrying conditions
  * (see {@link triggerValueIsFromToken}); under `atTime` and `anyTx` the
  * emitted amount is the literal `"<n> <FROM>"` whatever `amountUnit` says —
- * an override, not a validation error, mirroring how `buildRoutingDsl` pins
- * the watched token to the native coin under `anyTx`. A percent share of a
- * fire that has no swappable `trigger.value` is not a document the engine
- * could execute, so there is no honest YAML to emit for it.
+ * an override, not a validation error, mirroring how `buildRoutingDsl`
+ * overrides the watched token under `anyTx`. The reason is that neither
+ * trigger gives a share a single asset to be a share *of*: `atTime` carries
+ * no `trigger.value` at all, and `anyTx`'s carries whichever token happened
+ * to arrive, which this form has nowhere to put — `fromToken` is one fixed
+ * symbol, chosen before the fire. So there is no honest share to emit under
+ * either, and the unit falls back to the sold token.
  */
 export function buildSwapDsl(form: SwapForm): string {
   const trigger =
@@ -66,7 +69,13 @@ export function buildSwapDsl(form: SwapForm): string {
       ? [`      type: at_fixed_time`, `      timestamps: ["${form.trigger.timestamp}"]`]
       : form.trigger.kind === "anyTx"
         ? // No `value:` line — the same value-less shape `buildRoutingDsl`
-          // documents: fires on any transfer of the chain's native coin.
+          // documents. An `incoming_tx` names its token inside `value:`, so
+          // dropping the range drops the token filter along with the amount
+          // filter: the rule fires on every token the chain carries, not just
+          // its native coin. Each of those fires sells the literal
+          // `<amount> <fromToken>` emitted below, so a wallet taking arrivals
+          // in several assets swaps that same fixed amount on each one —
+          // materially more often than a rule watching one token.
           [`      type: incoming_tx`]
         : [`      type: incoming_tx`, `      value: "${valueRangeText(form.trigger, form.fromToken)}"`];
   const unit = form.amountUnit === "percent" && triggerValueIsFromToken(form.trigger) ? "percent" : form.fromToken;

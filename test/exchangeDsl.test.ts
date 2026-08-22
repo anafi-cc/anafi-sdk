@@ -30,10 +30,10 @@ describe("buildSwapDsl", () => {
   });
 
   it("overrides the percent unit to a literal under the two value-less triggers", () => {
-    // `atTime` fires with no `trigger.value` and `anyTx`'s is the native
-    // coin, which the engine refuses to swap — so there is no honest share
-    // to emit, and the unit falls back to the sold token the same way the
-    // Routing form's watched token is pinned under `anyTx`.
+    // `atTime` fires with no `trigger.value` at all, and `anyTx`'s names
+    // whichever token arrived — so neither gives a share one sellable token
+    // to be a share *of*, and the unit falls back to the sold token the same
+    // way the Routing form's watched token is overridden under `anyTx`.
     expect(buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent" })).toContain(`        in: "100 USDT"`);
     expect(buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent", trigger: { kind: "anyTx" } })).toContain(`        in: "100 USDT"`);
   });
