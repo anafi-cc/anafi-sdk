@@ -142,11 +142,14 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
  * end of this function for why matching the recognised lines is not on its own
  * enough.
  *
- * `native` is the executing chain's own coin — what a value-less `incoming_tx`
- * watches. A parameter rather than a package constant because nativeness is a
- * *(token, network)* fact (see {@link RoutingToken}): ETH on Anvil and the
- * Ethereum networks, OKB on X Layer. This package never knows which chain the
- * document will run on; the caller does.
+ * `native` is the executing chain's own coin, and under the value-less `anyTx`
+ * it is what {@link parseTrigger} reports as the *form placeholder* token — not
+ * a claim about what such a rule watches, which is every token the chain
+ * carries ({@link watchedTokenOf} is what answers that). A parameter rather
+ * than a package constant because nativeness is a *(token, network)* fact (see
+ * {@link RoutingToken}): ETH on Anvil and the Ethereum networks, OKB on X
+ * Layer. This package never knows which chain the document will run on; the
+ * caller does.
  */
 export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
   const lines = yaml.split("\n");
