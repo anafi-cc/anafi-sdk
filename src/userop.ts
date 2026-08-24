@@ -46,9 +46,9 @@ export interface PackedUserOp {
  * Fixed rather than estimated, exactly as the Rust builders are — and the
  * numbers here are the ones the operation is executed under, not an opening
  * bid: `sponsor` fills the paymaster tail and touches nothing else, and
- * {@link assertSponsoredUnchanged} pins `callGasLimit` and `maxFeePerGas`
- * against the op that was sent. So a profile that is too tight is a failed
- * operation rather than something the backend quietly corrects.
+ * {@link assertSponsoredUnchanged} pins every number below against the op that
+ * was sent. So a profile that is too tight is a failed operation rather than
+ * something the backend quietly corrects.
  */
 export const GAS_PROFILE = {
   /** Account execution phase, one inner call. */
@@ -452,22 +452,68 @@ export function userOpTypedData(op: UserOpV07, domain: WalletDomain, entryPoint:
 }
 
 /**
- * The fields the sponsor may not touch that are byte strings, compared as
- * bytes: an address, a blob of calldata, the account signature.
+ * How {@link assertSponsoredUnchanged} compares one {@link UserOpV07} field.
+ *
+ * - `bytes` — a hex-encoded byte string (an address, calldata, a signature),
+ *   compared case-insensitively, because case carries no meaning in a hex
+ *   string and the round trip really does change it: an address in packed calldata
+ *   keeps whatever case the caller's config spelled it in (viem's `concat` does
+ *   not normalise), while the backend hands the same bytes back through Rust's
+ *   lowercase hex. A literal string comparison rejects that as a substituted
+ *   call.
+ * - `quantity` — a number, compared by value rather than by spelling, because
+ *   the round trip re-renders it: viem writes a minimal hex quantity, Rust's
+ *   `U256` writes its own, and a leading zero nibble surviving one encoder and
+ *   not the other is the same number. A byte comparison would reject an honest
+ *   sponsor over an encoding difference that carries no meaning.
+ * - `sponsorFills` — the one field a sponsor is entitled to write. It is left
+ *   out of the sweep and checked directionally instead.
  */
-const PINNED_BYTE_FIELDS: readonly (keyof UserOpV07)[] = ["sender", "factory", "factoryData", "callData", "signature"];
+type SponsoredOpFieldComparison = "bytes" | "quantity" | "sponsorFills";
 
 /**
- * The fields the sponsor may not touch that are quantities, compared as
- * numbers.
+ * How every field of a returned op is compared against the op that was sent.
  *
- * By value rather than by spelling because the round trip re-renders them:
- * viem writes a minimal hex quantity, Rust's `U256` writes its own, and a
- * leading zero nibble surviving one encoder and not the other is the same
- * number. A byte comparison would reject an honest sponsor over an encoding
- * difference that carries no meaning.
+ * A `Record` keyed on `keyof UserOpV07`, not a list of field names: a field
+ * added to the wire type without an entry here is a compile error, so it cannot
+ * be silently exempt from {@link assertSponsoredUnchanged}. Keep it exhaustive
+ * — a guard that enumerates what to compare is permissive by default, and the
+ * point of this map is that the enumeration is checked.
  */
-const PINNED_QUANTITY_FIELDS: readonly (keyof UserOpV07)[] = ["nonce", "callGasLimit", "maxFeePerGas"];
+const SPONSORED_OP_FIELD_COMPARISONS: Record<keyof UserOpV07, SponsoredOpFieldComparison> = {
+  sender: "bytes",
+  nonce: "quantity",
+  factory: "bytes",
+  factoryData: "bytes",
+  callData: "bytes",
+  callGasLimit: "quantity",
+  verificationGasLimit: "quantity",
+  preVerificationGas: "quantity",
+  maxFeePerGas: "quantity",
+  maxPriorityFeePerGas: "quantity",
+  paymaster: "bytes",
+  paymasterVerificationGasLimit: "quantity",
+  paymasterPostOpGasLimit: "quantity",
+  paymasterData: "sponsorFills",
+  signature: "bytes",
+};
+
+/**
+ * Whether `field` differs between the op that was sent and the one that came
+ * back, under the comparison that field is declared with.
+ */
+function sponsoredOpFieldChanged(before: UserOpV07, after: UserOpV07, field: keyof UserOpV07, comparison: SponsoredOpFieldComparison): boolean {
+  switch (comparison) {
+    // The sponsor's own field: never a change here, and checked directionally
+    // in `assertSponsoredUnchanged` instead.
+    case "sponsorFills":
+      return false;
+    case "bytes":
+      return (before[field] ?? "0x").toLowerCase() !== (after[field] ?? "0x").toLowerCase();
+    case "quantity":
+      return BigInt(before[field] ?? "0x0") !== BigInt(after[field] ?? "0x0");
+  }
+}
 
 /**
  * Assert the sponsor returned the op the client built, changed only where a
@@ -476,17 +522,23 @@ const PINNED_QUANTITY_FIELDS: readonly (keyof UserOpV07)[] = ["nonce", "callGasL
  *
  * The client is about to sign whatever comes back, so anything the backend can
  * alter is an effect the user never chose — this check is what keeps the
- * backend a co-signer rather than a party that can substitute a call. What it
- * pins mirrors the Rust reference client's
- * `assert_sponsor_changed_only_the_paymaster_data`
- * (`core/client/src/validate.rs`) field for field: the sender, the nonce, the
- * factory and its data, the calldata, `callGasLimit`, `maxFeePerGas`, and an
- * account signature that is still empty when it comes back. `paymasterData`
- * must go from empty to non-empty — a sponsor that filled nothing has
- * sponsored nothing, and the op the client would sign is one the paymaster
- * never agreed to fund. The payer is checked against the paymaster the client
- * *expected*, not merely against the one it sent, so a backend cannot route
- * sponsorship through a contract of its own choosing.
+ * backend a co-signer rather than a party that can substitute a call.
+ *
+ * **What is pinned is every field {@link UserOpV07} has except `paymasterData`,
+ * and it must stay that way.** The comparison is driven by
+ * {@link SPONSORED_OP_FIELD_COMPARISONS}, whose exhaustiveness the compiler
+ * checks, so a field added to the wire type is pinned as soon as it is declared
+ * rather than whenever someone remembers to extend a list. This mirrors the
+ * Rust reference client's `check_sponsor_changed_only_the_paymaster_data`
+ * (`core/client/src/validate.rs`), which gets the same coverage from comparing
+ * the two ops as whole structs.
+ *
+ * Two conditions the sweep cannot express are checked alongside it.
+ * `paymasterData` must go from empty to non-empty — a sponsor that filled
+ * nothing has sponsored nothing, and the op the client would sign is one the
+ * paymaster never agreed to fund. And the payer is checked against the
+ * paymaster the client *expected*, not merely against the one it sent, so a
+ * backend cannot route sponsorship through a contract of its own choosing.
  *
  * **`callGasLimit` is pinned, and must stay pinned.** A lowered one is not a
  * refusal: validation still passes, so the operation lands, the account's
@@ -497,24 +549,15 @@ const PINNED_QUANTITY_FIELDS: readonly (keyof UserOpV07)[] = ["nonce", "callGasL
  * revocations alike, wearing the chain's own answer.
  */
 export function assertSponsoredUnchanged(before: UserOpV07, after: UserOpV07, expectedPaymaster: Hex): void {
-  for (const field of PINNED_BYTE_FIELDS) {
-    // Case-insensitively, because every one of these is a hex-encoded byte
-    // string where case carries no meaning — and the round trip really does
-    // change it. An address embedded in packed calldata keeps whatever case
-    // the caller's config spelled it in (viem's `concat` does not normalise),
-    // while the backend hands the same bytes back through Rust's lowercase
-    // hex. A literal string comparison rejects that as a substituted call.
-    if ((before[field] ?? "0x").toLowerCase() !== (after[field] ?? "0x").toLowerCase()) {
-      throw new Error(`sponsor changed \`${field}\`: sent ${String(before[field])}, got back ${String(after[field])}`);
-    }
-  }
-  for (const field of PINNED_QUANTITY_FIELDS) {
-    if (BigInt(before[field] ?? "0x0") !== BigInt(after[field] ?? "0x0")) {
-      throw new Error(`sponsor changed \`${field}\`: sent ${String(before[field])}, got back ${String(after[field])}`);
-    }
-  }
+  // Ahead of the sweep, so a substituted payer is reported as the wrong
+  // paymaster rather than as a field that merely moved.
   if ((after.paymaster ?? "").toLowerCase() !== expectedPaymaster.toLowerCase()) {
     throw new Error(`sponsor returned an op payable by ${String(after.paymaster)}, not the expected paymaster ${expectedPaymaster}`);
+  }
+  for (const [field, comparison] of Object.entries(SPONSORED_OP_FIELD_COMPARISONS) as [keyof UserOpV07, SponsoredOpFieldComparison][]) {
+    if (sponsoredOpFieldChanged(before, after, field, comparison)) {
+      throw new Error(`sponsor changed \`${field}\`: sent ${String(before[field])}, got back ${String(after[field])}`);
+    }
   }
   if ((before.paymasterData ?? "0x") !== "0x" || (after.paymasterData ?? "0x") === "0x") {
     throw new Error(`sponsor must fill \`paymasterData\` and nothing else: sent ${String(before.paymasterData)}, got back ${String(after.paymasterData)}`);

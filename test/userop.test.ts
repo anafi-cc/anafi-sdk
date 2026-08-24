@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assertSponsoredUnchanged, baseOp, commitOp, executeSingle, GAS_PROFILE, onboardOp, packUserOp, userOpTypedData, type UserOpV07 } from "../src/userop";
 import type { DelegationWire } from "../src/grant";
+import type { Hex } from "../src/types";
 
 const op: UserOpV07 = {
   sender: "0x1111111111111111111111111111111111111111",
@@ -176,6 +177,60 @@ describe("assertSponsoredUnchanged", () => {
 
   it("rejects a changed maxFeePerGas", () => {
     expect(() => assertSponsoredUnchanged(sent, { ...sent, maxFeePerGas: "0x1", paymasterData: "0xbeef" }, PAYMASTER)).toThrow(/sponsor changed `maxFeePerGas`/);
+  });
+
+  it("rejects a rewritten verification, pre-verification, priority-fee or paymaster gas number", () => {
+    // Every one of these is inside what the account signature covers, and in a
+    // sponsored op every one is charged to the operator's paymaster deposit. A
+    // lowered verificationGasLimit leaves the op unable to validate at all; a
+    // raised preVerificationGas or priority fee spends the deposit on terms the
+    // signer never agreed to.
+    const tamper: Array<[keyof UserOpV07, string]> = [
+      ["verificationGasLimit", "0x5208"],
+      ["preVerificationGas", "0x989680"],
+      ["maxPriorityFeePerGas", "0x5"],
+      ["paymasterVerificationGasLimit", "0x4c4b40"],
+      ["paymasterPostOpGasLimit", "0x4c4b40"],
+    ];
+    for (const [field, value] of tamper) {
+      expect(
+        () => assertSponsoredUnchanged(sent, { ...sent, [field]: value, paymasterData: "0xbeef" }, PAYMASTER),
+        `tampering with ${field} must be caught`,
+      ).toThrow(new RegExp(`sponsor changed \`${field}\``));
+    }
+  });
+
+  it("pins every field the wire type has, so a field added later is guarded without editing the check", () => {
+    // The property rather than a sample of it. `assertSponsoredUnchanged` is
+    // driven by a `Record` over `keyof UserOpV07`, so a field added to the wire
+    // type has no entry, does not compile, and cannot be silently exempt. This
+    // table is a `Record` for the same reason: it stops compiling until the new
+    // field is given a rewritten value here too, so the test cannot quietly
+    // stop covering the type it claims to cover.
+    const rewritten: Record<keyof UserOpV07, Hex> = {
+      sender: "0x9999999999999999999999999999999999999999",
+      nonce: "0x1",
+      factory: "0x9999999999999999999999999999999999999999",
+      factoryData: "0xdead",
+      callData: "0xdead",
+      callGasLimit: "0x5208",
+      verificationGasLimit: "0x5208",
+      preVerificationGas: "0x989680",
+      maxFeePerGas: "0x9",
+      maxPriorityFeePerGas: "0x5",
+      paymaster: "0x9999999999999999999999999999999999999999",
+      paymasterVerificationGasLimit: "0x4c4b40",
+      paymasterPostOpGasLimit: "0x4c4b40",
+      paymasterData: "0xbeef",
+      signature: "0xdead",
+    };
+    const honest = { ...sent, paymasterData: "0xbeef" as Hex };
+    for (const [field, value] of Object.entries(rewritten) as [keyof UserOpV07, Hex][]) {
+      // The one field a sponsor is entitled to write — and the honest fill is
+      // exactly what the accepting case above already pins.
+      if (field === "paymasterData") continue;
+      expect(() => assertSponsoredUnchanged(sent, { ...honest, [field]: value }, PAYMASTER), `a rewritten ${field} must be caught`).toThrow();
+    }
   });
 
   it("compares the pinned quantities by value, not by their hex spelling", () => {
