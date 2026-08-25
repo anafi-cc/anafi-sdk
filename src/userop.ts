@@ -528,8 +528,8 @@ function sponsoredOpFieldChanged(before: UserOpV07, after: UserOpV07, field: key
  * and it must stay that way.** The comparison is driven by
  * {@link SPONSORED_OP_FIELD_COMPARISONS}, whose exhaustiveness the compiler
  * checks, so a field added to the wire type is pinned as soon as it is declared
- * rather than whenever someone remembers to extend a list. This mirrors the
- * Rust reference client's `check_sponsor_changed_only_the_paymaster_data`
+ * and there is nothing here to extend. This mirrors the Rust reference client's
+ * `check_sponsor_changed_only_the_paymaster_data`
  * (`core/client/src/validate.rs`), which gets the same coverage from comparing
  * the two ops as whole structs.
  *
