@@ -474,11 +474,10 @@ type SponsoredOpFieldComparison = "bytes" | "quantity" | "sponsorFills";
 /**
  * How every field of a returned op is compared against the op that was sent.
  *
- * A `Record` keyed on `keyof UserOpV07`, not a list of field names: a field
- * added to the wire type without an entry here is a compile error, so it cannot
- * be silently exempt from {@link assertSponsoredUnchanged}. Keep it exhaustive
- * — a guard that enumerates what to compare is permissive by default, and the
- * point of this map is that the enumeration is checked.
+ * Keyed on `keyof UserOpV07`, so a field added to the wire type without an
+ * entry here is a compile error and cannot be silently exempt from
+ * {@link assertSponsoredUnchanged}. Every key is classified, and the compiler
+ * is what holds that property.
  */
 const SPONSORED_OP_FIELD_COMPARISONS: Record<keyof UserOpV07, SponsoredOpFieldComparison> = {
   sender: "bytes",
