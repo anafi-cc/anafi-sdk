@@ -23,7 +23,7 @@ export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "be
 /**
  * A token symbol a routing rule may name — the *on-chain* subset of the DSL's
  * token universe (`core/dsl/src/build.rs`'s `MVP_TOKENS`), mirroring the
- * engine's own `Token` enum in `core/engine/src/token_registry.rs`. A symbol
+ * engine's own `Token` enum in `core/engine/src/token.rs`. A symbol
  * names an **asset**, not a contract: `ETH` covers X Layer's `xETH` xAsset and
  * `USDT` covers X Layer's USDT0, exactly as the engine's registry reads them.
  * Emit these spellings and no others into a rule's YAML — the engine's parser
@@ -90,7 +90,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
 ];
 
 /** Decimals per token symbol, mirroring the engine's `Token::decimals`
- * (`core/engine/src/token_registry.rs`): per-symbol rather than
+ * (`core/engine/src/token.rs`): per-symbol rather than
  * per-(token, network), which holds because every network the engine
  * registers a symbol on deploys it at the same scale — the engine pins that
  * assumption with its own test. Native coins are 18; `SOL` keeps Solana's
