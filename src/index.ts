@@ -3,7 +3,8 @@
  * `tsup.config.ts`'s single entry point (`src/index.ts`) both point at.
  *
  * Re-exports everything a consumer (the webapp; the webapp's live e2e test)
- * needs: DSL generation (`dsl.ts`), HPKE sealing (`seal.ts`) and the
+ * needs: DSL generation (`dsl.ts` for Routing, `exchangeDsl.ts` for Swap and
+ * DCA), HPKE sealing (`seal.ts`) and the
  * request/response channel (`channel.ts`), the confidential read-back's wire
  * type and signature check (`recover.ts`), delegation-grant construction and
  * hashing (`grant.ts`), contract fragments (`abi.ts`), UserOp building and
@@ -16,6 +17,7 @@
  */
 export * from "./types";
 export * from "./dsl";
+export * from "./exchangeDsl";
 export * from "./seal";
 export * from "./channel";
 export * from "./recover";

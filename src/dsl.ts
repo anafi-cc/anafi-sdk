@@ -1,5 +1,5 @@
 import { concat, hexToBytes, keccak256, toHex } from "viem";
-import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
+import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
 
 /**
  * The alternation a token symbol is recognised by, derived from
@@ -50,7 +50,7 @@ export function buildRoutingDsl(form: RoutingForm): string {
       ? // No `value:` line at all — no amount filter and no token filter, so
         // the rule fires on any token the chain carries, native coin included.
         [`      type: incoming_tx`]
-      : [`      type: incoming_tx`, `      value: "${valueRange(form)}"`];
+      : [`      type: incoming_tx`, `      value: "${valueRangeText(form.condition, form.token)}"`];
 
   return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...sendAction(form), ``].join("\n");
 }
@@ -68,17 +68,18 @@ export function buildRoutingDsl(form: RoutingForm): string {
 function sendAction(form: RoutingForm): string[] {
   const [first, ...rest] = form.recipients;
   if (rest.length === 0) {
-    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${recipientValue(first)}"`];
+    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${tokenAmountOrShareText(first.amount, first.amountUnit)}"`];
   }
   return [
     `      - type: send_batch`,
     `        recipients:`,
-    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${recipientValue(r)}" }`),
+    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${tokenAmountOrShareText(r.amount, r.amountUnit)}" }`),
   ];
 }
 
 /**
- * One payee's `value:` text, in whichever of the two spellings its unit picks.
+ * An amount's text, in whichever of the two spellings its unit picks — a
+ * payee's `value:` here, an exchange's `in:` in `exchangeDsl.ts`.
  *
  * A token unit is the literal `"<n> <TOKEN>"` the engine parses against that
  * token's decimals. `"percent"` is `"trigger.value * <n>%"` — the spelling
@@ -88,22 +89,22 @@ function sendAction(form: RoutingForm): string[] {
  * inherits the trigger's: the transfer that fired the rule is the thing being
  * shared out, so its asset is the only one the share could be denominated in.
  */
-function recipientValue(recipient: RoutingRecipient): string {
-  return recipient.amountUnit === "percent" ? `trigger.value * ${recipient.amount}%` : `${recipient.amount} ${recipient.amountUnit}`;
+export function tokenAmountOrShareText(amount: string, unit: RoutingToken | "percent"): string {
+  return unit === "percent" ? `trigger.value * ${amount}%` : `${amount} ${unit}`;
 }
 
 /**
- * Read one payee's `value:` text back into the amount and unit that produced
- * it — the inverse of {@link recipientValue}, and `null` for any other value
+ * Read one amount's text back into the amount and unit that produced it — the
+ * inverse of {@link tokenAmountOrShareText}, and `null` for any other value
  * expression.
  *
- * `null` rather than a partial reading is what keeps
- * {@link parseRoutingDsl}'s contract: the DSL's value grammar is a whole
- * expression language (`min(...)`, `trigger.value * 2`, an amount in a token
- * this form has no control for), and a document using any of it is one the
- * form must decline rather than approximate.
+ * `null` rather than a partial reading is what keeps the callers' contract
+ * ({@link parseRoutingDsl}; `exchangeDsl.ts`'s readers): the DSL's value
+ * grammar is a whole expression language (`min(...)`, `trigger.value * 2`, an
+ * amount in a token these forms have no control for), and a document using any
+ * of it is one a form must decline rather than approximate.
  */
-function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "amountUnit"> | null {
+export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient, "amount" | "amountUnit"> | null {
   const literal = text.match(new RegExp(`^([\\d.]+)\\s+(${TOKEN_SYMBOL_ALTERNATION})$`));
   if (literal) return { amount: literal[1], amountUnit: literal[2] as RoutingToken };
   const percent = text.match(/^trigger\.value\s*\*\s*([\d.]+)%$/);
@@ -141,11 +142,14 @@ function parseRecipientValue(text: string): Pick<RoutingRecipient, "amount" | "a
  * end of this function for why matching the recognised lines is not on its own
  * enough.
  *
- * `native` is the executing chain's own coin — what a value-less `incoming_tx`
- * watches. A parameter rather than a package constant because nativeness is a
- * *(token, network)* fact (see {@link RoutingToken}): ETH on Anvil and the
- * Ethereum networks, OKB on X Layer. This package never knows which chain the
- * document will run on; the caller does.
+ * `native` is the executing chain's own coin, and under the value-less `anyTx`
+ * it is what {@link parseTrigger} reports as the *form placeholder* token — not
+ * a claim about what such a rule watches, which is every token the chain
+ * carries ({@link watchedTokenOf} is what answers that). A parameter rather
+ * than a package constant because nativeness is a *(token, network)* fact (see
+ * {@link RoutingToken}): ETH on Anvil and the Ethereum networks, OKB on X
+ * Layer. This package never knows which chain the document will run on; the
+ * caller does.
  */
 export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
   const lines = yaml.split("\n");
@@ -259,7 +263,7 @@ function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
   const to = actionLines.map((l) => l.match(/^\s*to:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
   const valueText = actionLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).find((m) => m);
   if (!to || !valueText) return null;
-  const value = parseRecipientValue(valueText[1]);
+  const value = parseTokenAmountOrShareText(valueText[1]);
   if (!value) return null;
   return [{ destination: to[1] as Hex, ...value }];
 }
@@ -282,7 +286,7 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
   // own, so a batch can pay one address a literal amount and the next a share
   // of what arrived.
   for (const row of rows as RegExpMatchArray[]) {
-    const value = parseRecipientValue(row[2]);
+    const value = parseTokenAmountOrShareText(row[2]);
     if (!value) return null;
     recipients.push({ destination: row[1] as Hex, ...value });
   }
@@ -304,8 +308,18 @@ function parseTrigger(triggerLines: string[], native: RoutingToken): { condition
   const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
   if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: native };
   if (ranges.length !== 1) return null;
+  return parseValueRangeText(ranges[0][1]);
+}
 
-  const named = ranges[0][1].match(new RegExp(`^(.*) (${TOKEN_SYMBOL_ALTERNATION})$`));
+/**
+ * One `value:` range's text read back into the condition and token that
+ * produced it — the inverse of {@link valueRangeText}, and `null` for any
+ * range outside this form vocabulary (an exact value, a `$variable`, a token
+ * outside {@link RoutingToken}). Shared with `exchangeDsl.ts`'s Swap reader,
+ * which recognises the same three spellings on its own trigger.
+ */
+export function parseValueRangeText(text: string): { condition: RoutingCondition; token: RoutingToken } | null {
+  const named = text.match(new RegExp(`^(.*) (${TOKEN_SYMBOL_ALTERNATION})$`));
   if (!named) return null;
   const [, bounds, token] = named;
 
@@ -317,14 +331,18 @@ function parseTrigger(triggerLines: string[], native: RoutingToken): { condition
   return null;
 }
 
-/** The `<range> <TOKEN>` text for every condition that names one. */
-function valueRange(form: RoutingForm): string {
-  const c = form.condition;
-  if (c.kind === "any") return `0.. ${form.token}`;
-  if (c.kind === "below") return `..${c.max} ${form.token}`;
-  if (c.kind === "between") return `${c.min}..${c.max} ${form.token}`;
+/**
+ * The `<range> <TOKEN>` text for every condition that names one — the one
+ * spelling of each range both builders emit (`buildRoutingDsl` here, the Swap
+ * builder in `exchangeDsl.ts`), kept single so the two documents cannot
+ * drift into two dialects of the same filter.
+ */
+export function valueRangeText(c: RoutingCondition, token: RoutingToken): string {
+  if (c.kind === "any") return `0.. ${token}`;
+  if (c.kind === "below") return `..${c.max} ${token}`;
+  if (c.kind === "between") return `${c.min}..${c.max} ${token}`;
   // `anyTx` emits no range at all; callers must not reach here.
-  throw new Error(`valueRange called for the value-less condition "${c.kind}"`);
+  throw new Error(`valueRangeText called for the value-less condition "${c.kind}"`);
 }
 
 const BYTES_32_HEX = /^0x[0-9a-fA-F]{64}$/;
