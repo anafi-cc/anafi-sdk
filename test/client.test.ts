@@ -147,7 +147,10 @@ describe("commitDsl", () => {
 
     const result = await anafi.commitDsl({ aa: AA, eoa: EOA, yaml: YAML, salt: SALT, onStep: (s) => steps.push(s) });
 
-    expect(result).toEqual({ txHash: "0xtx", kind: "committed" });
+    // `warnings` is empty rather than absent: this stage echo carries no
+    // `sealedWarnings`, which is what an engine with nothing to report — or one
+    // predating the reply leg — looks like from here.
+    expect(result).toEqual({ txHash: "0xtx", kind: "committed", warnings: [] });
     expect(steps).toEqual(["userop"]);
     expect(walletClient.signTypedData).toHaveBeenCalledTimes(1);
     expect(walletClient.signTypedData.mock.calls[0][0].domain.name).toBe("MultiSigDeleGator");
@@ -379,7 +382,9 @@ describe("onboard", () => {
 
     const { result } = await anafi.onboard({ eoa: EOA, yaml: YAML, salt: SALT, perTxMax: 1n, grantSalt: 1n });
 
-    expect(result).toEqual({ txHash: "0xtx1", outcome: "inner_reverted", revertReason: "0xdead" });
+    // No findings, and for a stronger reason than "the document was clean": no
+    // document was ever staged, so the engine was never asked to look at one.
+    expect(result).toEqual({ txHash: "0xtx1", outcome: "inner_reverted", revertReason: "0xdead", warnings: [] });
     // Only the activation's two calls went out; a `/dsl/commit/stage` request
     // here would mean the composite kept going past a dead grant.
     expect(fetchMock.mock.calls.map(([url]) => (url as string).split("/").pop())).toEqual(["sponsor", "submit"]);

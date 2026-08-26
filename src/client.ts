@@ -3,7 +3,7 @@ import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, ANAFI_WALLET_FACTORY_ABI, D
 import { getActivity, type ActivityItem } from "./activity";
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
-import { openResponse, sealRequest, type SealedResponse } from "./channel";
+import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
 import { dslSealInfo, seal, type SealedEnvelope } from "./seal";
 import type { Hex } from "./types";
@@ -265,6 +265,8 @@ export interface OnboardSubmitResult {
   dslCommitment?: Hex;
   dslVersion?: number;
   revertReason?: Hex;
+  /** See {@link DslCommitSubmitResult.warnings} — onboarding stages a DSL too. */
+  warnings: string[];
 }
 
 /** `POST .../dsl/commit/submit`'s response — `core/client/src/api.rs`'s `SubmitDslCommitResp`. */
@@ -272,6 +274,20 @@ export interface DslCommitSubmitResult {
   txHash: Hex;
   kind: "committed" | "inner_reverted";
   revertReason?: Hex;
+  /**
+   * The engine's sanity findings over the document, one rendered line each, in
+   * the order the pass reports them. Empty for a clean document.
+   *
+   * Unlike the fields above this one does not come from `submit`. It is opened
+   * from the sealed reply the *stage* leg carried, under a key derived when this
+   * client sealed the push — which is why the relaying backend never saw it, and
+   * why the findings are free to quote rule names and addresses. It is merged in
+   * here because a caller wants one result, not two.
+   *
+   * Advisory, never a verdict: a document with findings still commits, and
+   * `kind` says nothing about them. Show them; do not gate on them.
+   */
+  warnings: string[];
 }
 
 /** `POST .../grant/activate/submit`'s response — `core/client/src/api.rs`'s `SubmitGrantActivationResp`. */
@@ -667,7 +683,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
     const signature = await cfg.walletClient.signMessage({ account: eoa, message: siweMessage });
     const plaintext = new TextEncoder().encode(JSON.stringify({ siwe_message: siweMessage, signature }));
-    const { sealed, secret } = await sealRequest(await readEngineEncKey(), plaintext);
+    const { sealed, secret } = await sealRequest(await readEngineEncKey(), CONFIDENTIAL_CALL_REQUEST_INFO, plaintext);
 
     const sealedResponse = (await postJson(`/api/wallets/${aa}/recover`, { sealed })) as SealedResponse;
     const opened = await openResponse(secret, sealedResponse);
@@ -699,10 +715,36 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * old `personal_sign` prompt could be removed outright rather than merely
    * re-shaped. The engine offers a second, owner-authenticated lane for a wallet
    * whose bare basket someone else has filled; this SDK does not ask for it, so
-   * every push it seals declares the bare lane. */
-  async function sealDsl(aa: Hex, yaml: string, salt: Hex): Promise<SealedEnvelope> {
+   * every push it seals declares the bare lane.
+   *
+   * Seals through {@link sealRequest} rather than `seal`, which produces the
+   * same envelope bytes under the same tag and additionally exports the key that
+   * opens the engine's reply. Keep the returned `secret` across the stage call:
+   * it is the only thing that turns `sealedWarnings` back into text, and it
+   * cannot be recovered once dropped. */
+  async function sealDsl(aa: Hex, yaml: string, salt: Hex): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
     const enginePubkey = await readEngineEncKey();
-    return seal(enginePubkey, dslSealInfo(aa), dslStagePayload(salt, yaml));
+    return sealRequest(enginePubkey, dslSealInfo(aa), dslStagePayload(salt, yaml));
+  }
+
+  /**
+   * Open the engine's sanity findings from a stage response, under the secret
+   * the matching {@link sealDsl} produced.
+   *
+   * Never throws: the findings are advisory, and the document is staged and
+   * attested whatever they say. A commit must not fail because an advisory leg
+   * did — so a reply that will not open is reported to the console and treated
+   * as "no findings", which is what an older engine that sends none amounts to.
+   */
+  async function openDslWarnings(secret: ResponseSecret, sealedWarnings: SealedResponse | undefined): Promise<string[]> {
+    if (!sealedWarnings) return [];
+    try {
+      const opened = await openResponse(secret, sealedWarnings);
+      return (JSON.parse(new TextDecoder().decode(opened)) as { messages?: string[] }).messages ?? [];
+    } catch (err) {
+      console.error("anafi-sdk: could not open the engine's DSL sanity findings", err);
+      return [];
+    }
   }
 
   /**
@@ -809,11 +851,21 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       if (predecessor) {
         const { delegation, result: activation } = await activateGrant({ aa, eoa, perTxMax, salt: grantSalt, predecessor, onStep });
         if (activation.outcome !== "activated") {
-          return { aa, delegation, result: { txHash: activation.txHash, outcome: "inner_reverted", revertReason: activation.revertReason } };
+          // No findings: the grant failed before any document was staged, so
+          // the engine was never asked to look at one.
+          return {
+            aa,
+            delegation,
+            result: { txHash: activation.txHash, outcome: "inner_reverted", revertReason: activation.revertReason, warnings: [] },
+          };
         }
         const commit = await commitDsl({ aa, eoa, yaml, salt, onStep: () => safeOnStep(onStep, "commit") });
         if (commit.kind !== "committed") {
-          return { aa, delegation, result: { txHash: commit.txHash, outcome: "inner_reverted", revertReason: commit.revertReason } };
+          return {
+            aa,
+            delegation,
+            result: { txHash: commit.txHash, outcome: "inner_reverted", revertReason: commit.revertReason, warnings: commit.warnings },
+          };
         }
         return {
           aa,
@@ -823,6 +875,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
             outcome: "onboarded",
             delegationGrantHash: activation.delegationGrantHash,
             dslCommitment: dslCommitment(salt, yaml),
+            warnings: commit.warnings,
           },
         };
       }
@@ -831,14 +884,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     safeOnStep(onStep, "grant");
     const delegation = await signGrant(aa, perTxMax, grantSalt);
 
-    const sealed = await sealDsl(aa, yaml, salt);
+    const { sealed, secret } = await sealDsl(aa, yaml, salt);
     const staged = (await postJson(`/api/wallets/${aa}/onboard/stage`, { sealed })) as {
       commitment: Hex;
       engineSig: Hex;
       dslVersion: number;
       attestationValidUntil: number;
+      sealedWarnings?: SealedResponse;
     };
     verifyDslEcho("onboard", staged.commitment, staged.attestationValidUntil, salt, yaml);
+    const warnings = await openDslWarnings(secret, staged.sealedWarnings);
 
     const unsignedOp = onboardOp({
       aa,
@@ -859,7 +914,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const result = (await sponsorSignSubmit(`/api/wallets/${aa}/onboard`, eoa, unsignedOp, domain, () =>
       safeOnStep(onStep, "userop"),
     )) as OnboardSubmitResult;
-    return { aa, delegation, result };
+    return { aa, delegation, result: { ...result, warnings } };
   }
 
   /** A steady-state rule change: stage the new document, then one signature
@@ -867,14 +922,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult> {
     const { aa, eoa, yaml, salt, onStep } = params;
 
-    const sealed = await sealDsl(aa, yaml, salt);
+    const { sealed, secret } = await sealDsl(aa, yaml, salt);
     const staged = (await postJson(`/api/wallets/${aa}/dsl/commit/stage`, { sealed })) as {
       commitment: Hex;
       engineSig: Hex;
       dslVersion: number;
       attestationValidUntil: number;
+      sealedWarnings?: SealedResponse;
     };
     verifyDslEcho("commitDsl", staged.commitment, staged.attestationValidUntil, salt, yaml);
+    const warnings = await openDslWarnings(secret, staged.sealedWarnings);
 
     const unsignedOp = commitOp({
       aa,
@@ -886,9 +943,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       engineSig: staged.engineSig,
     });
 
-    return (await sponsorSignSubmit(`/api/wallets/${aa}/dsl/commit`, eoa, unsignedOp, await readWalletDomain(aa), () =>
+    const submitted = (await sponsorSignSubmit(`/api/wallets/${aa}/dsl/commit`, eoa, unsignedOp, await readWalletDomain(aa), () =>
       safeOnStep(onStep, "userop"),
     )) as DslCommitSubmitResult;
+    return { ...submitted, warnings };
   }
 
   /**
