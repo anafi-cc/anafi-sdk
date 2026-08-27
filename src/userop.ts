@@ -528,7 +528,7 @@ function sponsoredOpFieldChanged(before: UserOpV07, after: UserOpV07, field: key
  * {@link SPONSORED_OP_FIELD_COMPARISONS}, whose exhaustiveness the compiler
  * checks, so a field added to the wire type is pinned as soon as it is declared
  * and there is nothing here to extend. The Rust reference client pins the same
- * property in `check_sponsor_changed_only_the_paymaster_data`
+ * property in `check_sponsor_changed_only_paymaster_data`
  * (`core/client/src/validate.rs`).
  *
  * Two conditions the sweep cannot express are checked alongside it.
