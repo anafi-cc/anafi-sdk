@@ -8,11 +8,17 @@ import type { Hex } from "./types";
  * Identity and broadcast state only. The engine's `SignedEngineAction` behind
  * the row is not served and must not be added here — the route is
  * unauthenticated, so anything on this type is readable by anyone who names a
- * wallet address (see that Rust type's own doc).
+ * wallet address (see that Rust type's own doc). The engine's own outbox
+ * sequence is held back for the same reason: it runs across every tenant, so it
+ * would report the whole platform's redemption count to whoever asked about one
+ * wallet.
  */
 export interface ActivityItem {
-  /** The engine's engine-wide outbox sequence number. */
-  seq: number;
+  /**
+   * Which redemption this is for its own wallet, counted from 1 in the engine's
+   * enqueue order. Carries no information about any other wallet.
+   */
+  walletRedemptionNumber: number;
   /** Broadcast lifecycle: `pending` | `submitted` | `confirmed` | `failed`. */
   status: string;
   /** The `redeemAsEngine` submission hash; absent until submitted. */
