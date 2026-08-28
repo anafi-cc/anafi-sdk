@@ -65,7 +65,7 @@ describe("grantPerTxMax", () => {
   });
 
   // The exact terms blob of the grant that reverted `TransferAmountExceedsMax()`
-  // in a live session, taken from the engine's `delegation_grants` row. Its cap
+  // in a live session, taken from the engine's `delegation_grants_df` row. Its cap
   // was 25 USDC while the rule had been updated to send 50 — the case this
   // function exists to let the UI catch before it asks for a signature.
   it("reads the cap out of a real on-chain grant", () => {
