@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRoutingDsl } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
+import { DCA_MAX_ROUNDS } from "../src/types";
 import type { DcaForm, SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
@@ -109,13 +110,34 @@ const DAILY_DCA: DcaForm = {
   token: "ETH",
   amount: "100",
   intervalSeconds: 86400,
+  // Spelled with milliseconds because that is what the builder emits: every
+  // instant is re-spelled through `toISOString()`, so a fixture in any other
+  // spelling would not round-trip to itself.
+  startAt: "2026-09-01T09:00:00.000Z",
+  boundedRounds: true,
+  rounds: "3",
 };
 
 describe("buildDcaDsl", () => {
-  it("emits a buy as spending the quote token for the traded one", () => {
+  it("emits a buy as spending the quote token for the traded one, one instant per round", () => {
     expect(buildDcaDsl(DAILY_DCA)).toBe(
-      `rules:\n  dca:\n    trigger:\n      type: periodic\n      interval_seconds: 86400\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n`,
+      `rules:\n  dca:\n    trigger:\n      type: at_fixed_time\n      timestamps:\n        - "2026-09-01T09:00:00.000Z"\n        - "2026-09-02T09:00:00.000Z"\n        - "2026-09-03T09:00:00.000Z"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n`,
     );
+  });
+
+  it("emits an empty list for a draft whose schedule is not yet finite", () => {
+    // The card renders a half-written form long before it is committable, so
+    // the builder shows the document as far as it goes rather than refusing.
+    // `dcaIncompleteReason` is what stops it being committed.
+    const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "" });
+    expect(yaml).toContain(`      timestamps:\n    actions:`);
+  });
+
+  it("re-spells the start as UTC, whatever spelling it arrived in", () => {
+    // What makes `parseDcaDsl`'s re-emission check a test of meaning rather
+    // than of formatting.
+    const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "2026-09-01T11:00:00+02:00" });
+    expect(yaml).toContain(`        - "2026-09-01T09:00:00.000Z"`);
   });
 
   it("emits a sell as spending the traded token for the quote one", () => {
@@ -135,11 +157,69 @@ describe("parseDcaDsl", () => {
     }
   });
 
-  it("declines an interval outside the offered presets", () => {
+  it("declines a spacing outside the offered presets", () => {
     // The form schedules through chips, not a number field, so a 2-hour DCA
     // authored elsewhere is shown read-only rather than approximated by the
-    // nearest chip.
-    expect(parseDcaDsl(buildDcaDsl({ ...DAILY_DCA, intervalSeconds: 7200 }))).toBeNull();
+    // nearest chip. Written out by hand rather than through the builder, which
+    // would emit no instants at all for an unoffered interval and so would
+    // exercise the empty-list path instead of this one.
+    const twoHourly = [
+      "rules:",
+      "  dca:",
+      "    trigger:",
+      "      type: at_fixed_time",
+      "      timestamps:",
+      '        - "2026-09-01T09:00:00.000Z"',
+      '        - "2026-09-01T11:00:00.000Z"',
+      "    actions:",
+      "      - type: exchange",
+      '        in: "100 USDT"',
+      "        out: ETH",
+      "",
+    ].join("\n");
+    expect(parseDcaDsl(twoHourly)).toBeNull();
+  });
+
+  it("reads a maximum-length list back as *unbounded*, the reading the form defaults to", () => {
+    // Both readings emit the same bytes — an unbounded run and a bounded one
+    // of exactly `DCA_MAX_ROUNDS` — so the reader has to pick, and it picks
+    // the one that leaves the typed field empty. Re-emission is unaffected.
+    const unbounded: DcaForm = { ...DAILY_DCA, boundedRounds: false, rounds: "" };
+    const yaml = buildDcaDsl(unbounded);
+    expect(yaml.match(/^ {8}- ".*"$/gm)).toHaveLength(DCA_MAX_ROUNDS);
+    expect(parseDcaDsl(yaml)).toEqual(unbounded);
+    // And the bounded spelling of the same count collapses onto it.
+    expect(parseDcaDsl(buildDcaDsl({ ...DAILY_DCA, rounds: String(DCA_MAX_ROUNDS) }))).toEqual(unbounded);
+  });
+
+  it("declines a one-instant list — it names no spacing to read back", () => {
+    // See `DCA_MIN_ROUNDS`: any interval would re-emit these same bytes, so
+    // the re-emission check could not catch a wrong guess.
+    const once = buildDcaDsl(DAILY_DCA)
+      .replace('        - "2026-09-02T09:00:00.000Z"\n', "")
+      .replace('        - "2026-09-03T09:00:00.000Z"\n', "");
+    expect(parseDcaDsl(once)).toBeNull();
+  });
+
+  it("declines the `periodic` document an earlier build of this form emitted", () => {
+    const periodic = [
+      "rules:",
+      "  dca:",
+      "    trigger:",
+      "      type: periodic",
+      "      interval_seconds: 86400",
+      "    actions:",
+      "      - type: exchange",
+      '        in: "100 USDT"',
+      "        out: ETH",
+      "",
+    ].join("\n");
+    expect(parseDcaDsl(periodic)).toBeNull();
+  });
+
+  it("declines an unevenly spaced list", () => {
+    const uneven = buildDcaDsl(DAILY_DCA).replace('- "2026-09-03T09:00:00.000Z"', '- "2026-09-04T09:00:00.000Z"');
+    expect(parseDcaDsl(uneven)).toBeNull();
   });
 
   it("declines a pair with the quote token on neither side, and on both", () => {

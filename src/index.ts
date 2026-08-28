@@ -25,4 +25,5 @@ export * from "./grant";
 export * from "./abi";
 export * from "./userop";
 export * from "./activity";
+export * from "./generateDsl";
 export * from "./client";

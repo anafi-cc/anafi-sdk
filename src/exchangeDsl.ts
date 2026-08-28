@@ -1,6 +1,8 @@
 import { parseTokenAmountOrShareText, parseValueRangeText, tokenAmountOrShareText, valueRangeText } from "./dsl";
 import {
   DCA_INTERVALS_SECONDS,
+  DCA_MAX_ROUNDS,
+  DCA_MIN_ROUNDS,
   DCA_QUOTE_TOKEN,
   ROUTING_TOKENS,
   triggerValueIsFromToken,
@@ -169,20 +171,97 @@ export function parseSwapDsl(yaml: string): SwapForm | null {
 }
 
 /**
- * The DCA rule as DSL YAML: every `intervalSeconds`, trade `amount` against
- * {@link DCA_QUOTE_TOKEN} — spend it when buying `token`, receive it when
- * selling. The amount is always a literal in the spent token's units: a
- * `periodic` fire has no `trigger.value` for a share to be a share of.
+ * The instants a DCA fires at — `startAt`, then one every `intervalSeconds`,
+ * {@link DcaForm.rounds} of them — or `null` when the form does not yet
+ * describe a finite list: an unpicked or unparseable start, a spacing outside
+ * {@link DCA_INTERVALS_SECONDS}, or a round count that is not a whole number
+ * within [{@link DCA_MIN_ROUNDS}, {@link DCA_MAX_ROUNDS}].
+ *
+ * `null` is the *draft* answer, not an error: the card renders an incomplete
+ * form long before it is committable, and {@link buildDcaDsl} shows the
+ * half-written document rather than refusing to produce one.
+ *
+ * Each instant is re-spelled through `toISOString()` rather than concatenated,
+ * so the emitted list is normalised UTC whatever spelling `startAt` arrived
+ * in — which is what makes {@link parseDcaDsl}'s re-emission check a test of
+ * meaning rather than of formatting.
+ */
+/**
+ * The round count a schedule actually runs for: the typed
+ * {@link DcaForm.rounds} when the user set an end, and {@link DCA_MAX_ROUNDS}
+ * when they did not.
+ *
+ * One place answers this so the emitted document, the planned-cost figure, the
+ * summary and the caveats table cannot disagree about how long a run with no
+ * chosen end lasts.
+ */
+export function dcaEffectiveRounds(form: DcaForm): string {
+  return form.boundedRounds ? form.rounds : String(DCA_MAX_ROUNDS);
+}
+
+export function dcaInstants(form: DcaForm): string[] | null {
+  const startMs = Date.parse(form.startAt);
+  if (Number.isNaN(startMs)) return null;
+  if (!(DCA_INTERVALS_SECONDS as readonly number[]).includes(form.intervalSeconds)) return null;
+  // The typed shape, not `Number(...)`: `"3e1"`, `" 30"` and `"30."` all
+  // coerce to a number and none of them is a round count this form emitted.
+  const roundsText = dcaEffectiveRounds(form);
+  if (!/^\d+$/.test(roundsText)) return null;
+  const rounds = Number(roundsText);
+  if (rounds < DCA_MIN_ROUNDS || rounds > DCA_MAX_ROUNDS) return null;
+  return Array.from({ length: rounds }, (_, k) => new Date(startMs + k * form.intervalSeconds * 1000).toISOString());
+}
+
+/**
+ * The DCA rule as DSL YAML: trade `amount` against {@link DCA_QUOTE_TOKEN}
+ * at each of {@link dcaInstants}' instants — spending it when buying `token`,
+ * receiving it when selling.
+ *
+ * **Why `at_fixed_time` and not `periodic`.** A recurring trade is the
+ * `periodic` trigger's own shape, and this builder used it until the form
+ * gained a chosen first execution. It cannot express one: `periodic` takes
+ * `interval_seconds` and nothing else, and fires on the absolute grid
+ * `PERIODIC_ANCHOR + k·N` anchored at a fixed deployment origin —
+ * "never at instance lifecycle, so no enable/disable/edit moves a boundary"
+ * (`core/engine/src/triggers/time_periodic.rs`). A daily rule therefore fires
+ * at 02:00 UTC because that is where the grid falls, not because anyone chose
+ * it, and there is no field that would move it. The rule lifecycle offers no
+ * way back either: it carries only `enabled` and `expiry`
+ * (`core/dsl/examples/11_lifecycle.yaml`, "No max_executions"), and `expiry`
+ * is an upper bound — it can end a schedule early but cannot delay its start.
+ *
+ * Writing the instants out is the one encoding that expresses both halves of
+ * what the form now asks for, and it is ordinary DSL the engine executes
+ * today (`at_fixed_time` — "fire once at each listed absolute instant").
+ *
+ * **What it costs.** The list is finite, so this form can no longer emit a DCA
+ * that runs until revoked; {@link DcaForm.rounds} is required for that reason,
+ * and {@link DCA_MAX_ROUNDS} bounds the document's size. A rule committed by
+ * an *earlier* build of this form is a `periodic` document, which
+ * {@link parseDcaDsl} no longer reads — the card falls back to its
+ * "not one this form can show" note, and the Manual tab still shows the text.
+ *
+ * The amount is always a literal in the spent token's units: an `at_fixed_time`
+ * fire has no `trigger.value` for a share to be a share of, exactly as a
+ * `periodic` one had none.
  */
 export function buildDcaDsl(form: DcaForm): string {
   const spent = form.side === "buy" ? DCA_QUOTE_TOKEN : form.token;
   const bought = form.side === "buy" ? form.token : DCA_QUOTE_TOKEN;
+  // A block sequence, where `buildSwapDsl`'s one-shot writes a flow one. Both
+  // are the same YAML, and the difference is deliberate: it is what keeps a
+  // one-instant Swap document and a DCA document distinguishable by shape, so
+  // neither reader can adopt the other's rule (each re-emits and compares, and
+  // a flow list never reproduces a block one). It also keeps the card's DSL
+  // preview readable at 30 instants, which one long line would not be.
+  const instants = dcaInstants(form) ?? [];
   return [
     `rules:`,
     `  ${form.ruleName}:`,
     `    trigger:`,
-    `      type: periodic`,
-    `      interval_seconds: ${form.intervalSeconds}`,
+    `      type: at_fixed_time`,
+    `      timestamps:`,
+    ...instants.map((t) => `        - "${t}"`),
     `    actions:`,
     ...exchangeActionLines(tokenAmountOrShareText(form.amount, spent), bought),
     ``,
@@ -193,12 +272,20 @@ export function buildDcaDsl(form: DcaForm): string {
  * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
  * under the same `null`-means-unrepresentable contract as the readers above.
  *
+ * The schedule is recovered from the list itself: the first instant is the
+ * chosen start, the count is the round count, and the gap between the first
+ * two is the cadence — which is why {@link DCA_MIN_ROUNDS} is two. A
+ * one-instant list names no gap, so no reading of it could be checked.
+ *
  * The direction is read off which side is the quote token: spent means `buy`,
- * received means `sell`. Declined without a reading: an interval outside
- * {@link DCA_INTERVALS_SECONDS} (the form has chips, not a number field), a
- * pair with the quote token on neither side (a swap, not a DCA — the Swap
- * form's territory) or on both (names no pool; the engine refuses it), and a
- * percent amount (no `trigger.value` under `periodic`).
+ * received means `sell`. Declined without a reading: a `periodic` document (an
+ * earlier build of this form emitted those — see {@link buildDcaDsl}), an
+ * unevenly spaced list, a spacing outside {@link DCA_INTERVALS_SECONDS} (the
+ * form has chips, not a number field), a list longer than
+ * {@link DCA_MAX_ROUNDS}, a pair with the quote token on neither side (a swap,
+ * not a DCA — the Swap form's territory) or on both (names no pool; the engine
+ * refuses it), and a percent amount (an `at_fixed_time` fire carries no
+ * `trigger.value` for a share to be a share of).
  */
 export function parseDcaDsl(yaml: string): DcaForm | null {
   const lines = yaml.split("\n");
@@ -208,11 +295,25 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
 
-  if (!triggerLines.some((l) => /^\s*type:\s*periodic\s*$/.test(l))) return null;
-  const interval = triggerLines.map((l) => l.match(/^\s*interval_seconds:\s*(\d+)\s*$/)).find((m) => m);
-  if (!interval) return null;
-  const intervalSeconds = Number(interval[1]);
+  if (!triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) return null;
+  // The block-sequence header this builder emits. A flow list (`buildSwapDsl`'s
+  // spelling) leaves this unmatched and is declined here rather than at the
+  // re-emission check, so a Swap one-shot never reaches the arithmetic below.
+  if (!triggerLines.some((l) => /^\s*timestamps:\s*$/.test(l))) return null;
+  const instants = triggerLines
+    .map((l) => l.match(/^\s*-\s*"([^"]*)"\s*$/))
+    .filter((m): m is RegExpMatchArray => m !== null)
+    .map((m) => m[1]);
+  if (instants.length < DCA_MIN_ROUNDS || instants.length > DCA_MAX_ROUNDS) return null;
+
+  const ms = instants.map((t) => Date.parse(t));
+  if (ms.some((t) => Number.isNaN(t))) return null;
+  const intervalSeconds = (ms[1] - ms[0]) / 1000;
   if (!(DCA_INTERVALS_SECONDS as readonly number[]).includes(intervalSeconds)) return null;
+  // Evenness is checked here as well as by the re-emission below, to avoid
+  // rendering a 27 KiB string just to discover the second instant disagreed
+  // with the third.
+  if (ms.some((t, k) => k > 0 && t - ms[k - 1] !== intervalSeconds * 1000)) return null;
 
   const action = parseExchangeAction(lines.slice(split + 1));
   if (!action || action.amountUnit === "percent") return null;
@@ -222,6 +323,22 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const token = side === "buy" ? action.out : spent;
   if (token === DCA_QUOTE_TOKEN) return null;
 
-  const form: DcaForm = { ruleName, side, token, amount: action.amount, intervalSeconds };
+  const form: DcaForm = {
+    ruleName,
+    side,
+    token,
+    amount: action.amount,
+    intervalSeconds,
+    startAt: instants[0],
+    // A document of exactly `DCA_MAX_ROUNDS` instants is what *both* readings
+    // emit — an unbounded run, and a bounded one whose count happens to be the
+    // maximum — so the two are indistinguishable in the bytes and the reader
+    // has to pick one. It picks unbounded, which is the form's own default and
+    // the one that leaves the typed field empty rather than pre-filled with a
+    // number the user never entered. Either reading re-emits identically, so
+    // the round-trip check below is unaffected.
+    boundedRounds: instants.length !== DCA_MAX_ROUNDS,
+    rounds: instants.length === DCA_MAX_ROUNDS ? "" : String(instants.length),
+  };
   return buildDcaDsl(form) === yaml ? form : null;
 }
