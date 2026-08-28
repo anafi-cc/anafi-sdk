@@ -254,8 +254,8 @@ export const DCA_QUOTE_TOKEN: RoutingToken = SWAP_PIVOT_TOKEN;
 /** The four cadences the DCA form offers, as the **spacing between the
  * instants it enumerates**.
  *
- * These were `periodic.interval_seconds` until the form gained a chosen first
- * execution. The `periodic` trigger fires on an absolute grid anchored at a
+ * Spacings rather than `periodic.interval_seconds`, because a DCA names its
+ * own first execution and `periodic` cannot carry one: that trigger fires on an absolute grid anchored at a
  * fixed deployment origin (`PERIODIC_ANCHOR`, 02:00 UTC —
  * `core/engine/src/triggers/time_periodic.rs`), and its only field is the
  * interval: there is no start offset, and no lifecycle event can move a

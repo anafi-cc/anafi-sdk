@@ -1,22 +1,35 @@
 /**
- * Natural-language rule generation.
+ * Natural-language rule generation against `POST /api/ai/generate`.
  *
- * The frontend half of a feature whose server half is not written yet: the
- * route below is the contract, and this file is what the webapp calls against
- * it. Landing it now rather than with the endpoint keeps the two halves
- * independent — the UI can be built, styled and exercised (including its
- * failure path, which a missing route produces for free) while the backend is
- * implemented separately.
- *
- * The shape follows the microdemo's proven `POST /api/ai/generate`
- * (`backend/src/routes/ai.rs`), so a port has nothing to reconcile.
+ * TODO: the route is not implemented on this backend yet, so every call
+ * answers 404 and {@link GenerateDslError} reports `unavailable`. The request
+ * and response shapes below are the contract the server half implements.
  */
 import type { Hex } from "./types";
 
-/** How long a generation may take before the client gives up. Generous next to
- * the activity poll's ten seconds because a model round-trip is seconds, not
- * milliseconds, and a prompt abandoned at five would fail on latency alone. */
-export const GENERATE_REQUEST_TIMEOUT_MS = 45_000;
+/** How long a generation may take before the client gives up. A model
+ * round-trip is seconds rather than milliseconds, so this bound is generous
+ * next to the activity poll's ten. */
+const GENERATE_REQUEST_TIMEOUT_MS = 45_000;
+
+/** Why a generation did not produce a document: `unavailable` when the route
+ * is not there to answer, `failed` for everything a retry or a rephrasing
+ * could plausibly get past. The two need different words in the UI — telling
+ * someone to rephrase a prompt the server never saw is advice that cannot
+ * work. */
+export type GenerateDslFailure = "unavailable" | "failed";
+
+/** A generation that produced no document, carrying which kind of failure it
+ * was. */
+export class GenerateDslError extends Error {
+  readonly failure: GenerateDslFailure;
+
+  constructor(failure: GenerateDslFailure, message: string) {
+    super(message);
+    this.name = "GenerateDslError";
+    this.failure = failure;
+  }
+}
 
 /** What the caller sends. */
 export interface GenerateDslRequest {
@@ -55,11 +68,11 @@ export async function generateDsl(
     signal: AbortSignal.timeout(GENERATE_REQUEST_TIMEOUT_MS),
   });
   if (!res.ok) {
-    throw new Error(`generateDsl failed: ${res.status} ${await res.text()}`);
+    throw new GenerateDslError(res.status === 404 ? "unavailable" : "failed", `generateDsl failed: ${res.status} ${await res.text()}`);
   }
   const body = (await res.json()) as GenerateDslResponse;
   if (typeof body.yaml !== "string" || body.yaml.trim() === "") {
-    throw new Error("generateDsl returned no document");
+    throw new GenerateDslError("failed", "generateDsl returned no document");
   }
   return body.yaml;
 }

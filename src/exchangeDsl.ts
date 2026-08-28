@@ -171,6 +171,19 @@ export function parseSwapDsl(yaml: string): SwapForm | null {
 }
 
 /**
+ * The round count a schedule actually runs for: the typed
+ * {@link DcaForm.rounds} when the user set an end, and {@link DCA_MAX_ROUNDS}
+ * when they did not.
+ *
+ * One place answers this so the emitted document, the planned-cost figure, the
+ * summary and the caveats table cannot disagree about how long a run with no
+ * chosen end lasts.
+ */
+export function dcaEffectiveRounds(form: DcaForm): string {
+  return form.boundedRounds ? form.rounds : String(DCA_MAX_ROUNDS);
+}
+
+/**
  * The instants a DCA fires at — `startAt`, then one every `intervalSeconds`,
  * {@link DcaForm.rounds} of them — or `null` when the form does not yet
  * describe a finite list: an unpicked or unparseable start, a spacing outside
@@ -186,19 +199,6 @@ export function parseSwapDsl(yaml: string): SwapForm | null {
  * in — which is what makes {@link parseDcaDsl}'s re-emission check a test of
  * meaning rather than of formatting.
  */
-/**
- * The round count a schedule actually runs for: the typed
- * {@link DcaForm.rounds} when the user set an end, and {@link DCA_MAX_ROUNDS}
- * when they did not.
- *
- * One place answers this so the emitted document, the planned-cost figure, the
- * summary and the caveats table cannot disagree about how long a run with no
- * chosen end lasts.
- */
-export function dcaEffectiveRounds(form: DcaForm): string {
-  return form.boundedRounds ? form.rounds : String(DCA_MAX_ROUNDS);
-}
-
 export function dcaInstants(form: DcaForm): string[] | null {
   const startMs = Date.parse(form.startAt);
   if (Number.isNaN(startMs)) return null;
@@ -217,9 +217,9 @@ export function dcaInstants(form: DcaForm): string[] | null {
  * at each of {@link dcaInstants}' instants — spending it when buying `token`,
  * receiving it when selling.
  *
- * **Why `at_fixed_time` and not `periodic`.** A recurring trade is the
- * `periodic` trigger's own shape, and this builder used it until the form
- * gained a chosen first execution. It cannot express one: `periodic` takes
+ * **`at_fixed_time`, not `periodic`.** A recurring trade is the `periodic`
+ * trigger's own shape, but that trigger cannot carry a chosen first
+ * execution, which every rule this builder emits has: `periodic` takes
  * `interval_seconds` and nothing else, and fires on the absolute grid
  * `PERIODIC_ANCHOR + k·N` anchored at a fixed deployment origin —
  * "never at instance lifecycle, so no enable/disable/edit moves a boundary"
