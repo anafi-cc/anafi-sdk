@@ -17,6 +17,7 @@
  */
 export * from "./types";
 export * from "./dsl";
+export * from "./document";
 export * from "./exchangeDsl";
 export * from "./seal";
 export * from "./channel";
