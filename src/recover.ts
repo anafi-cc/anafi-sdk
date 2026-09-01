@@ -11,7 +11,8 @@ import type { Hex } from "./types";
  * face value: `"active"` is "your automation is running, here it is";
  * `"paused"` is "you switched everything off and your grant is intact —
  * commit rules to resume" (the wallet committed the explicitly empty
- * `rules: {}` document); `"retired"` is "your automation has stopped and
+ * `rules: {}` document; one carrying an `agent_envelope` is not a pause, even
+ * with zero rules); `"retired"` is "your automation has stopped and
  * nothing is running — here is what was". Rendering either of the last two as
  * the first tells someone their rules are live when nothing will fire, and
  * rendering `"paused"` as `"retired"` alarms an owner about a state they
@@ -20,16 +21,16 @@ import type { Hex } from "./types";
 export type RecoveredDslStatus = "active" | "paused" | "retired";
 
 /**
- * The one DSL a read-back returns for a wallet, and which of the two states it
- * is in (`core/common/src/recover.rs`'s `RecoveredDsl`).
+ * The one DSL a read-back returns for a wallet, and which state it is in
+ * (`core/common/src/recover.rs`'s `RecoveredDsl`).
  *
  * One value rather than parallel nullable fields, mirroring the Rust struct for
  * its stated reason: the fields are not independent, and splitting them would
  * make "active *and* retired" and "a status with no document" representable.
  */
 export interface RecoveredDsl {
-  /** Running, or stopped. Never inferable from the other fields, so a consumer
-   * must read it. */
+  /** Which state the document is in — see {@link RecoveredDslStatus}. Never
+   * inferable from the other fields, so a consumer must read it. */
   status: RecoveredDslStatus;
   /** The document's YAML plaintext. */
   yaml: string;
@@ -53,8 +54,9 @@ export interface RecoveredDsl {
  * `null` in any half means exactly that — never that the read failed, which is
  * an error rather than an absence. For the DSL half it means one thing only:
  * **this wallet has never had a document committed on chain.** A wallet that
- * ever ran one always gets a {@link RecoveredDsl} back, so "nothing here" and
- * "stopped" are different answers rather than the same silence.
+ * ever ran one always gets a {@link RecoveredDsl} back, tagged with the state it
+ * is in, so "nothing here" and "stopped" are different answers rather than the
+ * same silence.
  */
 export interface RecoveredUserState {
   /** The wallet's DSL — running, paused, or retired — or `null` if it never
