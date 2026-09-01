@@ -2,18 +2,22 @@ import { keccak256, recoverAddress, stringToHex } from "viem";
 import type { Hex } from "./types";
 
 /**
- * Whether the returned document is the one the engine is **running** or the
- * last one it ran before stopping (`core/common/src/recover.rs`'s
- * `RecoveredDslStatus`).
+ * Whether the returned document is the one the engine is **running**, one the
+ * owner **paused**, or the last one the engine ran before it stopped
+ * (`core/common/src/recover.rs`'s `RecoveredDslStatus`).
  *
- * A caller owes its user two different screens here, which is why the engine
+ * A caller owes its user three different screens here, which is why the engine
  * returns one tagged value rather than a plaintext field that can be taken at
- * face value: `"active"` is "your automation is running, here it is",
- * `"retired"` is "your automation has stopped and nothing is running — here is
- * what was". Rendering the second as the first tells someone their rules are
- * live when nothing will fire.
+ * face value: `"active"` is "your automation is running, here it is";
+ * `"paused"` is "you switched everything off and your grant is intact —
+ * commit rules to resume" (the wallet committed the explicitly empty
+ * `rules: {}` document); `"retired"` is "your automation has stopped and
+ * nothing is running — here is what was". Rendering either of the last two as
+ * the first tells someone their rules are live when nothing will fire, and
+ * rendering `"paused"` as `"retired"` alarms an owner about a state they
+ * chose.
  */
-export type RecoveredDslStatus = "active" | "retired";
+export type RecoveredDslStatus = "active" | "paused" | "retired";
 
 /**
  * The one DSL a read-back returns for a wallet, and which of the two states it
@@ -53,7 +57,8 @@ export interface RecoveredDsl {
  * "stopped" are different answers rather than the same silence.
  */
 export interface RecoveredUserState {
-  /** The wallet's DSL — running or retired — or `null` if it never had one. */
+  /** The wallet's DSL — running, paused, or retired — or `null` if it never
+   * had one. */
   dsl: RecoveredDsl | null;
   /** The active delegation grant's on-chain hash, `0x` hex. */
   grant_hash: string | null;
