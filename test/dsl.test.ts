@@ -405,11 +405,14 @@ describe("parseRoutingDsl", () => {
     // only for that payer; a form with no sender control cannot say so.
     expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`, "ETH")).toBeNull();
     // `enabled: false` — a legal rule field (`build_rule` admits
-    // `["trigger", "actions", "enabled", "expiry"]`), and the one whose loss
-    // is worst: the form would re-commit the rule as enabled.
+    // `["trigger", "actions", "enabled", "start", "expiry"]`), and the one
+    // whose loss is worst: the form would re-commit the rule as enabled.
     expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // `expiry:` — likewise legal, and likewise silently dropped.
     expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
+    // `start:` — the same lifecycle pair's lower bound, and the newest of
+    // these fields: dropping it would re-commit a deferred rule as live now.
+    expect(parseRoutingDsl(`rules:\n  r:\n    start: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // A document-level field, which this reader never looked at at all.
     expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
   });

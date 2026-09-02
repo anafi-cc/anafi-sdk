@@ -259,9 +259,12 @@ export const DCA_QUOTE_TOKEN: RoutingToken = SWAP_PIVOT_TOKEN;
  * fixed deployment origin (`PERIODIC_ANCHOR`, 02:00 UTC —
  * `core/engine/src/triggers/time_periodic.rs`), and its only field is the
  * interval: there is no start offset, and no lifecycle event can move a
- * boundary. So "start on the 1st at 09:00" is not a `periodic` rule at any
- * interval, and {@link buildDcaDsl} emits an `at_fixed_time` list spaced by
- * one of these instead. See that builder for the whole trade.
+ * boundary. The rule-level `start` bound does not change that — it gates
+ * *which* grid boundaries fire, deferring the first one to a boundary that
+ * already exists, rather than anchoring the grid on a chosen instant. So
+ * "start on the 1st at 09:00" is not a `periodic` rule at any interval, and
+ * {@link buildDcaDsl} emits an `at_fixed_time` list spaced by one of these
+ * instead. See that builder for the whole trade.
  *
  * `parseDcaDsl` reads back exactly this set: a hand-authored list at any other
  * spacing is a document the form declines rather than approximates (its card
