@@ -2,9 +2,11 @@ import { decodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { MULTISIG_DELEGATOR_ABI } from "../src/abi";
 import { ACTIVITY_REQUEST_TIMEOUT_MS } from "../src/activity";
-import { createAnafiClient } from "../src/client";
+import { sealRequest } from "../src/channel";
+import { createAnafiClient, openDslRefusal } from "../src/client";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash } from "../src/grant";
+import { dslSealInfo, suite } from "../src/seal";
 import type { UserOpV07 } from "../src/userop";
 
 const AA = `0x${"aa".repeat(20)}` as `0x${string}`;
@@ -732,5 +734,63 @@ describe("readEngineEncKey", () => {
 
     await anafi.readEngineEncKey();
     expect(publicClient.readContract).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * The sealed refusal leg, with this file standing in for the engine the way
+ * `channel.test.ts` does: it holds the recipient's X25519 key, so it can
+ * rebuild the HPKE context from the sealed push, export the same response
+ * key, and seal the refusal exactly as `Responder::seal_response` would.
+ */
+describe("openDslRefusal", () => {
+  const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
+  const RESPONSE_KEY_LEN = 32;
+
+  /** A sealed push and its secret, plus the engine-side response key derived
+   * from that exact envelope. */
+  async function pushAndEngineKey() {
+    const keyPair = await suite.kem.generateKeyPair();
+    const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
+    const info = dslSealInfo(AA);
+    const { sealed, secret } = await sealRequest(enginePubkey, info, new TextEncoder().encode("salt‖yaml"));
+    const recipient = await suite.createRecipientContext({
+      recipientKey: keyPair.privateKey,
+      enc: new Uint8Array(sealed.kem_pk),
+      info,
+    });
+    await recipient.open(new Uint8Array(sealed.ct));
+    const responseKey = await recipient.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LEN);
+    return { secret, responseKey };
+  }
+
+  /** Seal `refusal` the way the engine's `seal_dsl_refusal` does, and wrap it
+   * in the `invalid_dsl` error body the stage `422` carries. */
+  async function invalidDslBody(responseKey: ArrayBuffer, refusal: unknown): Promise<string> {
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const aead = suite.aead.createEncryptionContext(responseKey);
+    const ct = new Uint8Array(await aead.seal(nonce, new TextEncoder().encode(JSON.stringify(refusal)), new Uint8Array()));
+    return JSON.stringify({ error: "invalid_dsl", sealed_error: { nonce: Array.from(nonce), ct: Array.from(ct) } });
+  }
+
+  it("opens the sealed invalid_dsl body into the engine's own words", async () => {
+    const { secret, responseKey } = await pushAndEngineKey();
+    const message = "rule 'daily': calendar requires at least one of day_of_month or day_of_week";
+    const body = await invalidDslBody(responseKey, { message });
+    expect(await openDslRefusal(secret, body)).toBe(message);
+  });
+
+  it("answers null for a legacy static body, so the caller keeps its generic error", async () => {
+    const { secret } = await pushAndEngineKey();
+    expect(await openDslRefusal(secret, "could not open or validate the sealed DSL")).toBeNull();
+  });
+
+  it("answers null when the reply does not open under this push's secret", async () => {
+    // A body sealed for a DIFFERENT push: the secret in hand exports a
+    // different key, so the open fails and the caller falls back.
+    const { responseKey } = await pushAndEngineKey();
+    const { secret: otherSecret } = await pushAndEngineKey();
+    const body = await invalidDslBody(responseKey, { message: "not for you" });
+    expect(await openDslRefusal(otherSecret, body)).toBeNull();
   });
 });

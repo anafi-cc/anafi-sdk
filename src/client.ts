@@ -383,10 +383,54 @@ function safeOnStep<Step>(onStep: ((step: Step) => void) | undefined, step: Step
   }
 }
 
+/**
+ * The engine's sealed refusal out of a failed stage call, opened under the
+ * push's own response secret — `openDslWarnings`' twin on the failure path.
+ *
+ * A document that opened at the engine but failed validation answers `422`
+ * with `{"error": "invalid_dsl", "sealed_error": …}`: the engine's exact
+ * words, sealed because they quote document content the relaying backend must
+ * not read. Only the client that sealed the push holds the key, and it also
+ * holds the document, so it learns nothing it did not write.
+ *
+ * Returns `null` for any other body — an older engine's static line, a
+ * staging-cap `429`, a backend error, a reply that will not open — and the
+ * caller keeps its generic status + text error. Never throws: a broken
+ * refusal reply must not mask the failure it describes.
+ */
+export async function openDslRefusal(secret: ResponseSecret, errorBody: string): Promise<string | null> {
+  let sealedError: SealedResponse;
+  try {
+    const body = JSON.parse(errorBody) as { error?: string; sealed_error?: SealedResponse };
+    if (body.error !== "invalid_dsl" || body.sealed_error === undefined) return null;
+    sealedError = body.sealed_error;
+  } catch {
+    // Not JSON at all — an older engine's static line, a backend error. The
+    // expected non-refusal case, so no console noise.
+    return null;
+  }
+  try {
+    const opened = await openResponse(secret, sealedError);
+    const message = (JSON.parse(new TextDecoder().decode(opened)) as { message?: string }).message;
+    return message ? message : null;
+  } catch (err) {
+    // The body claimed to carry a refusal and it did not open — that IS an
+    // anomaly worth a console line, unlike the legacy body above.
+    console.error("anafi-sdk: could not open the engine's sealed DSL refusal", err);
+    return null;
+  }
+}
+
 export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   const fetchImpl = cfg.fetchImpl ?? fetch;
 
-  async function postJson(path: string, body: unknown): Promise<unknown> {
+  /**
+   * `pushResponseSecret` belongs to the two stage calls: the response secret
+   * of the sealed push this call relays. When the engine refuses the document
+   * with a sealed `invalid_dsl` body, it opens the refusal so the thrown
+   * error carries the engine's own words instead of the opaque status line.
+   */
+  async function postJson(path: string, body: unknown, pushResponseSecret?: ResponseSecret): Promise<unknown> {
     const url = `${cfg.backendUrl}${path}`;
     const res = await fetchImpl(url, {
       method: "POST",
@@ -401,7 +445,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) {
-      throw new Error(`POST ${url} failed: ${res.status} ${await res.text()}`);
+      const text = await res.text();
+      if (pushResponseSecret) {
+        const refusal = await openDslRefusal(pushResponseSecret, text);
+        if (refusal) throw new Error(`the engine refused the document: ${refusal}`);
+      }
+      throw new Error(`POST ${url} failed: ${res.status} ${text}`);
     }
     return res.json();
   }
@@ -885,7 +934,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const delegation = await signGrant(aa, perTxMax, grantSalt);
 
     const { sealed, secret } = await sealDsl(aa, yaml, salt);
-    const staged = (await postJson(`/api/wallets/${aa}/onboard/stage`, { sealed })) as {
+    const staged = (await postJson(`/api/wallets/${aa}/onboard/stage`, { sealed }, secret)) as {
       commitment: Hex;
       engineSig: Hex;
       dslVersion: number;
@@ -923,7 +972,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const { aa, eoa, yaml, salt, onStep } = params;
 
     const { sealed, secret } = await sealDsl(aa, yaml, salt);
-    const staged = (await postJson(`/api/wallets/${aa}/dsl/commit/stage`, { sealed })) as {
+    const staged = (await postJson(`/api/wallets/${aa}/dsl/commit/stage`, { sealed }, secret)) as {
       commitment: Hex;
       engineSig: Hex;
       dslVersion: number;
