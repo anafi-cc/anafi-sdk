@@ -36,10 +36,10 @@ const DCA: DcaForm = {
   side: "buy",
   token: "ETH",
   amount: "25",
-  intervalSeconds: 86400,
+  cadence: "daily",
   startAt: "2027-01-01T10:00:00.000Z",
-  boundedRounds: true,
-  rounds: "3",
+  timezone: "UTC",
+  expiresAt: "",
 };
 
 /** The three builders' outputs concatenated under one header — the exact

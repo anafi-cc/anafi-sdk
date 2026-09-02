@@ -251,60 +251,19 @@ export const SWAP_PIVOT_TOKEN: RoutingToken = "USDT";
  * one routing this form can describe without knowing the other token. */
 export const DCA_QUOTE_TOKEN: RoutingToken = SWAP_PIVOT_TOKEN;
 
-/** The four cadences the DCA form offers, as the **spacing between the
- * instants it enumerates**.
- *
- * Spacings rather than `periodic.interval_seconds`, because a DCA names its
- * own first execution and `periodic` cannot carry one: that trigger fires on an absolute grid anchored at a
- * fixed deployment origin (`PERIODIC_ANCHOR`, 02:00 UTC —
- * `core/engine/src/triggers/time_periodic.rs`), and its only field is the
- * interval: there is no start offset, and no lifecycle event can move a
- * boundary. The rule-level `start` bound does not change that — it gates
- * *which* grid boundaries fire, deferring the first one to a boundary that
- * already exists, rather than anchoring the grid on a chosen instant. So
- * "start on the 1st at 09:00" is not a `periodic` rule at any interval, and
- * {@link buildDcaDsl} emits an `at_fixed_time` list spaced by one of these
- * instead. See that builder for the whole trade.
- *
- * `parseDcaDsl` reads back exactly this set: a hand-authored list at any other
- * spacing is a document the form declines rather than approximates (its card
- * shows the same "not one this form can show" note the Routing form uses). */
-export const DCA_INTERVALS_SECONDS = [3600, 86400, 604800, 2592000] as const;
+/** How often a DCA fires. `hourly` is the one `periodic` cadence — the engine
+ * has no sub-day `calendar` form yet — and the other three are `calendar`
+ * schedules anchored on the first execution's own wall clock. See
+ * {@link buildDcaDsl} for what each cadence emits. */
+export type DcaCadence = "hourly" | "daily" | "weekly" | "monthly";
 
-/**
- * The fewest executions a DCA can schedule.
- *
- * Two, not one, and the reason is a round trip rather than a product opinion:
- * a one-instant list carries no *spacing*, so nothing in the document says
- * which of {@link DCA_INTERVALS_SECONDS} produced it. `parseDcaDsl` would have
- * to guess an interval, and every guess re-emits byte-identical YAML — so the
- * re-emission check could not catch a wrong one, and the card would show a
- * cadence the committed rule never named.
- *
- * Nothing is lost by refusing it: a single dated trade is exactly what the
- * **Swap** tab's `at_fixed_time` one-shot already commits, and
- * {@link dcaIncompleteReason} says so by name.
- */
-export const DCA_MIN_ROUNDS = 2;
-
-/**
- * The most executions a DCA can schedule — two years of daily trades.
- *
- * Every instant is a line in the committed document, so this is really a
- * length bound. The engine refuses an opened payload over
- * `MAX_OPENED_DSL_PAYLOAD_BYTES` (64 KiB,
- * `core/engine/src/constants.rs`), and one emitted timestamp line costs 37
- * bytes — eight of indent, `- "`, a 24-character ISO instant, the closing
- * quote and a newline. 730 of them is ~27 KiB, leaving the rest of the
- * document better than a 2× margin against the cap.
- */
-export const DCA_MAX_ROUNDS = 730;
+/** The cadences in the order the card's chip row offers them. */
+export const DCA_CADENCES: readonly DcaCadence[] = ["hourly", "daily", "weekly", "monthly"];
 
 /**
  * Everything the DCA form collects: trade `amount` against
- * {@link DCA_QUOTE_TOKEN} `rounds` times, starting at `startAt` and repeating
- * every `intervalSeconds` — emitted as one `at_fixed_time`-triggered
- * `exchange` rule whose timestamp list is those instants written out.
+ * {@link DCA_QUOTE_TOKEN} on `cadence`, from `startAt` until `expiresAt` — or
+ * until revoked, when no end is set.
  */
 export interface DcaForm {
   ruleName: string;
@@ -320,36 +279,26 @@ export interface DcaForm {
   /** The number as typed, counted in the units of whatever each fire *spends*:
    * the quote token when buying, {@link token} when selling. */
   amount: string;
-  /** One of {@link DCA_INTERVALS_SECONDS} — the gap between consecutive
-   * executions, not a `periodic` interval. */
-  intervalSeconds: number;
+  /** How often the rule fires — see {@link DcaCadence}. */
+  cadence: DcaCadence;
   /** The first execution, as an RFC-3339 instant; `""` while unpicked, which
    * is the state the opening draft is un-committable in.
    *
-   * Spelled UTC (`new Date(...).toISOString()`) so the committed document
-   * names the same instant wherever it is read back. An instant already in the
-   * past is refused before commit rather than emitted: the engine's
-   * `at_fixed_time` never fires a timestamp that has already gone by, so such
-   * a rule would land cleanly on chain and then silently do nothing. */
+   * Emitted as the rule-level `start:` bound (spelled UTC via
+   * `new Date(...).toISOString()`), and — for the calendar cadences — also as
+   * the anchor the schedule is read off: its wall-clock reading in
+   * {@link timezone} names the `time_of_day` and, per cadence, the weekday or
+   * day of month. */
   startAt: string;
-  /** Whether the user set an end at all.
-   *
-   * `false` — the default — does not mean "forever": this form enumerates
-   * every fire, so there is no finite list for an open-ended run and a DCA
-   * that repeats until revoked is not expressible here (see
-   * {@link buildDcaDsl}). It means *no end the user chose*, and the run takes
-   * the longest one the document can carry, {@link DCA_MAX_ROUNDS}. That is
-   * only honest because the surface states the resulting last fire as a date
-   * — an unbounded-looking toggle hiding a real end nobody was shown would
-   * not be. See {@link dcaEffectiveRounds}. */
-  boundedRounds: boolean;
-  /** How many executions to schedule, as typed — between
-   * {@link DCA_MIN_ROUNDS} and {@link DCA_MAX_ROUNDS}.
-   *
-   * Read only while {@link boundedRounds} is `true`; kept across a toggle off
-   * and back on so the count the user typed survives, the way
-   * `RoutingCard`'s remembered bounds do. */
-  rounds: string;
+  /** The IANA timezone the calendar cadences keep time in — the browser's own
+   * at draft time, read back verbatim from a committed document. `hourly`
+   * ignores it: `periodic` fires on the engine's UTC grid. */
+  timezone: string;
+  /** When the run stops, as an RFC-3339 instant emitted as the rule's
+   * `expiry:`; `""` means no end was chosen — the rule runs until revoked or
+   * removed, which the calendar and periodic triggers, unlike the old
+   * enumerated-instant encoding, genuinely support. */
+  expiresAt: string;
 }
 
 /**

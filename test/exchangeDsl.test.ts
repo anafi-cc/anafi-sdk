@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRoutingDsl } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
-import { DCA_MAX_ROUNDS } from "../src/types";
 import type { DcaForm, SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
@@ -70,7 +69,7 @@ describe("parseSwapDsl", () => {
     expect(parseSwapDsl(routing)).toBeNull();
   });
 
-  it("declines a DCA document — periodic is not one of this form's triggers", () => {
+  it("declines a DCA document — calendar is not one of this form's triggers", () => {
     expect(parseSwapDsl(buildDcaDsl(DAILY_DCA))).toBeNull();
   });
 
@@ -104,40 +103,64 @@ describe("parseSwapDsl", () => {
   });
 });
 
+/** 2026-09-01 is a Tuesday, and `startAt` is spelled with milliseconds because
+ * that is what the builder's `start:` bound emits (re-spelled through
+ * `toISOString()`) — a fixture in any other spelling would not round-trip to a
+ * form equal to itself. */
 const DAILY_DCA: DcaForm = {
   ruleName: "dca",
   side: "buy",
   token: "ETH",
   amount: "100",
-  intervalSeconds: 86400,
-  // Spelled with milliseconds because that is what the builder emits: every
-  // instant is re-spelled through `toISOString()`, so a fixture in any other
-  // spelling would not round-trip to itself.
+  cadence: "daily",
   startAt: "2026-09-01T09:00:00.000Z",
-  boundedRounds: true,
-  rounds: "3",
+  timezone: "UTC",
+  expiresAt: "",
 };
 
 describe("buildDcaDsl", () => {
-  it("emits a buy as spending the quote token for the traded one, one instant per round", () => {
+  it("emits a daily buy as a calendar rule anchored on the first execution's wall clock", () => {
     expect(buildDcaDsl(DAILY_DCA)).toBe(
-      `rules:\n  dca:\n    trigger:\n      type: at_fixed_time\n      timestamps:\n        - "2026-09-01T09:00:00.000Z"\n        - "2026-09-02T09:00:00.000Z"\n        - "2026-09-03T09:00:00.000Z"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n`,
+      `rules:\n  dca:\n    trigger:\n      type: calendar\n      time_of_day: "09:00"\n      timezone: "UTC"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n    start: "2026-09-01T09:00:00.000Z"\n`,
     );
   });
 
-  it("emits an empty list for a draft whose schedule is not yet finite", () => {
+  it("reads the wall clock in the form's own timezone, not the runner's", () => {
+    const yaml = buildDcaDsl({ ...DAILY_DCA, timezone: "Europe/Berlin" });
+    expect(yaml).toContain(`      time_of_day: "11:00"`);
+    expect(yaml).toContain(`      timezone: "Europe/Berlin"`);
+  });
+
+  it("anchors weekly on the start's weekday and monthly on its day of month", () => {
+    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" })).toContain(`      day_of_week: ["tue"]\n      time_of_day: "09:00"`);
+    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "monthly" })).toContain(`      day_of_month: [1]\n      time_of_day: "09:00"`);
+  });
+
+  it("emits hourly as the one periodic cadence, with no timezone to anchor", () => {
+    const yaml = buildDcaDsl({ ...DAILY_DCA, cadence: "hourly", timezone: "" });
+    expect(yaml).toContain(`      type: periodic\n      interval_seconds: 3600\n    actions:`);
+    expect(yaml).not.toContain("timezone");
+  });
+
+  it("carries a chosen end as the rule-level expiry, and no end as no line at all", () => {
+    expect(buildDcaDsl({ ...DAILY_DCA, expiresAt: "2026-12-31T22:59:59.000Z" })).toContain(`    start: "2026-09-01T09:00:00.000Z"\n    expiry: "2026-12-31T22:59:59.000Z"\n`);
+    expect(buildDcaDsl(DAILY_DCA)).not.toContain("expiry");
+  });
+
+  it("emits empty schedule values for a draft with no readable start", () => {
     // The card renders a half-written form long before it is committable, so
     // the builder shows the document as far as it goes rather than refusing.
     // `dcaIncompleteReason` is what stops it being committed.
     const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "" });
-    expect(yaml).toContain(`      timestamps:\n    actions:`);
+    expect(yaml).toContain(`      time_of_day: ""`);
+    expect(yaml).toContain(`    start: ""`);
   });
 
-  it("re-spells the start as UTC, whatever spelling it arrived in", () => {
+  it("re-spells the start bound as UTC, whatever spelling it arrived in", () => {
     // What makes `parseDcaDsl`'s re-emission check a test of meaning rather
     // than of formatting.
     const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "2026-09-01T11:00:00+02:00" });
-    expect(yaml).toContain(`        - "2026-09-01T09:00:00.000Z"`);
+    expect(yaml).toContain(`    start: "2026-09-01T09:00:00.000Z"`);
   });
 
   it("emits a sell as spending the traded token for the quote one", () => {
@@ -148,78 +171,67 @@ describe("buildDcaDsl", () => {
 });
 
 describe("parseDcaDsl", () => {
-  it("round-trips both directions at every offered interval", () => {
-    for (const intervalSeconds of [3600, 86400, 604800, 2592000]) {
+  it("round-trips both directions at every cadence", () => {
+    for (const cadence of ["daily", "weekly", "monthly"] as const) {
       for (const side of ["buy", "sell"] as const) {
-        const form: DcaForm = { ...DAILY_DCA, side, intervalSeconds };
+        const form: DcaForm = { ...DAILY_DCA, side, cadence };
         expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
       }
     }
+    // Hourly carries no timezone in the document, so it reads back with the
+    // field empty — the card refills it on a cadence switch.
+    const hourly: DcaForm = { ...DAILY_DCA, cadence: "hourly", timezone: "" };
+    expect(parseDcaDsl(buildDcaDsl(hourly))).toEqual(hourly);
   });
 
-  it("declines a spacing outside the offered presets", () => {
-    // The form schedules through chips, not a number field, so a 2-hour DCA
-    // authored elsewhere is shown read-only rather than approximated by the
-    // nearest chip. Written out by hand rather than through the builder, which
-    // would emit no instants at all for an unoffered interval and so would
-    // exercise the empty-list path instead of this one.
-    const twoHourly = [
+  it("round-trips a foreign timezone and a chosen end", () => {
+    const form: DcaForm = { ...DAILY_DCA, cadence: "weekly", timezone: "Europe/Berlin", expiresAt: "2026-12-31T22:59:59.000Z" };
+    expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
+  });
+
+  it("declines a periodic interval other than the hourly one", () => {
+    // The form's one periodic cadence is hourly; a 2-hour rule authored
+    // elsewhere is shown read-only rather than approximated.
+    const twoHourly = buildDcaDsl({ ...DAILY_DCA, cadence: "hourly", timezone: "" }).replace("interval_seconds: 3600", "interval_seconds: 7200");
+    expect(parseDcaDsl(twoHourly)).toBeNull();
+  });
+
+  it("declines the enumerated at_fixed_time list an earlier build of this form emitted", () => {
+    const enumerated = [
       "rules:",
       "  dca:",
       "    trigger:",
       "      type: at_fixed_time",
       "      timestamps:",
       '        - "2026-09-01T09:00:00.000Z"',
-      '        - "2026-09-01T11:00:00.000Z"',
+      '        - "2026-09-02T09:00:00.000Z"',
       "    actions:",
       "      - type: exchange",
       '        in: "100 USDT"',
       "        out: ETH",
       "",
     ].join("\n");
-    expect(parseDcaDsl(twoHourly)).toBeNull();
+    expect(parseDcaDsl(enumerated)).toBeNull();
   });
 
-  it("reads a maximum-length list back as *unbounded*, the reading the form defaults to", () => {
-    // Both readings emit the same bytes — an unbounded run and a bounded one
-    // of exactly `DCA_MAX_ROUNDS` — so the reader has to pick, and it picks
-    // the one that leaves the typed field empty. Re-emission is unaffected.
-    const unbounded: DcaForm = { ...DAILY_DCA, boundedRounds: false, rounds: "" };
-    const yaml = buildDcaDsl(unbounded);
-    expect(yaml.match(/^ {8}- ".*"$/gm)).toHaveLength(DCA_MAX_ROUNDS);
-    expect(parseDcaDsl(yaml)).toEqual(unbounded);
-    // And the bounded spelling of the same count collapses onto it.
-    expect(parseDcaDsl(buildDcaDsl({ ...DAILY_DCA, rounds: String(DCA_MAX_ROUNDS) }))).toEqual(unbounded);
+  it("declines a hand-edited time_of_day that disagrees with the start bound", () => {
+    // The reader recovers the schedule from `start:` in the document's own
+    // timezone and re-emits; a wall clock the start does not name cannot
+    // reproduce the bytes. Coherence enforced by the byte compare alone.
+    const yaml = buildDcaDsl(DAILY_DCA).replace(`time_of_day: "09:00"`, `time_of_day: "10:00"`);
+    expect(parseDcaDsl(yaml)).toBeNull();
   });
 
-  it("declines a one-instant list — it names no spacing to read back", () => {
-    // See `DCA_MIN_ROUNDS`: any interval would re-emit these same bytes, so
-    // the re-emission check could not catch a wrong guess.
-    const once = buildDcaDsl(DAILY_DCA)
-      .replace('        - "2026-09-02T09:00:00.000Z"\n', "")
-      .replace('        - "2026-09-03T09:00:00.000Z"\n', "");
-    expect(parseDcaDsl(once)).toBeNull();
+  it("declines a start bound in a spelling the builder would not re-emit", () => {
+    const yaml = buildDcaDsl(DAILY_DCA).replace(`start: "2026-09-01T09:00:00.000Z"`, `start: "2026-09-01T11:00:00+02:00"`);
+    expect(parseDcaDsl(yaml)).toBeNull();
   });
 
-  it("declines the `periodic` document an earlier build of this form emitted", () => {
-    const periodic = [
-      "rules:",
-      "  dca:",
-      "    trigger:",
-      "      type: periodic",
-      "      interval_seconds: 86400",
-      "    actions:",
-      "      - type: exchange",
-      '        in: "100 USDT"',
-      "        out: ETH",
-      "",
-    ].join("\n");
-    expect(parseDcaDsl(periodic)).toBeNull();
-  });
-
-  it("declines an unevenly spaced list", () => {
-    const uneven = buildDcaDsl(DAILY_DCA).replace('- "2026-09-03T09:00:00.000Z"', '- "2026-09-04T09:00:00.000Z"');
-    expect(parseDcaDsl(uneven)).toBeNull();
+  it("declines a calendar rule carrying both day filters, and one with no timezone", () => {
+    const both = buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" }).replace(`      day_of_week: ["tue"]\n`, `      day_of_week: ["tue"]\n      day_of_month: [1]\n`);
+    expect(parseDcaDsl(both)).toBeNull();
+    const bare = buildDcaDsl(DAILY_DCA).replace(`      timezone: "UTC"\n`, "");
+    expect(parseDcaDsl(bare)).toBeNull();
   });
 
   it("declines a pair with the quote token on neither side, and on both", () => {
@@ -229,12 +241,12 @@ describe("parseDcaDsl", () => {
     expect(parseDcaDsl(both)).toBeNull();
   });
 
-  it("declines a Swap document — an incoming_tx trigger is not a schedule", () => {
+  it("declines a Swap document — an at_fixed_time one-shot is not a schedule", () => {
     expect(parseDcaDsl(buildSwapDsl(AT_TIME_SWAP))).toBeNull();
   });
 
   it("declines a document carrying a field the form has no control for", () => {
-    const yaml = buildDcaDsl(DAILY_DCA).replace(`    trigger:`, `    expiry: "2027-01-01T00:00:00Z"\n    trigger:`);
+    const yaml = buildDcaDsl(DAILY_DCA).replace(`    trigger:`, `    enabled: false\n    trigger:`);
     expect(parseDcaDsl(yaml)).toBeNull();
   });
 });
