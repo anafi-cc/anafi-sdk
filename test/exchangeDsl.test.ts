@@ -121,7 +121,7 @@ const DAILY_DCA: DcaForm = {
 describe("buildDcaDsl", () => {
   it("emits a daily buy as a calendar rule anchored on the first execution's wall clock", () => {
     expect(buildDcaDsl(DAILY_DCA)).toBe(
-      `rules:\n  dca:\n    trigger:\n      type: calendar\n      time_of_day: "09:00"\n      timezone: "UTC"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n    start: "2026-09-01T09:00:00.000Z"\n`,
+      `rules:\n  dca:\n    trigger:\n      type: calendar\n      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]\n      time_of_day: "09:00"\n      timezone: "UTC"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n    start: "2026-09-01T09:00:00.000Z"\n`,
     );
   });
 
