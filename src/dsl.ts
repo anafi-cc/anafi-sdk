@@ -31,9 +31,7 @@ const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
  * (minimum 0, no maximum) — `ValueRange::OpenHi` in the DSL
  * (`core/dsl/src/ast.rs`), confirmed against the parser
  * (`core/dsl/src/build.rs`'s `parse_value_range_text`, which accepts a
- * literal `0` magnitude) and the `roundup_savings` rule in
- * `core/dsl/examples/09_value_expr_showcase.yaml`, which uses this exact
- * `"0.. USDC"` spelling.
+ * literal `0` magnitude).
  *
  * `anyTx` is the deliberate exception, and the way to express "any incoming
  * transaction": omitting `value` drops the token filter along with the amount
@@ -83,7 +81,7 @@ function sendAction(form: RoutingForm): string[] {
  *
  * A token unit is the literal `"<n> <TOKEN>"` the engine parses against that
  * token's decimals. `"percent"` is `"trigger.value * <n>%"` — the spelling
- * `core/dsl/examples/07_send_forms.yaml` uses, which
+ * `core/dsl/examples/04_send_forms.yaml` uses, which
  * `core/engine/src/redeem/resolve.rs` resolves by multiplying the firing's own
  * `trigger.value` by the ratio. The percentage names no token because it
  * inherits the trigger's: the transfer that fired the rule is the thing being

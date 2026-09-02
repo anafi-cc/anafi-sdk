@@ -176,7 +176,7 @@ export type SwapAmountUnit = "fromToken" | "percent";
 /**
  * Everything the Swap form collects: sell `amount` of `fromToken` for
  * `toToken` when `trigger` fires — emitted as one rule whose action is the
- * DSL's `exchange` (`core/dsl/examples/08_exchange.yaml`).
+ * DSL's `exchange` (`core/dsl/examples/05_exchange.yaml`).
  *
  * For the incoming-transfer triggers the watched asset **is** `fromToken` —
  * the transfer that arrives is the thing being sold, and the form offers no

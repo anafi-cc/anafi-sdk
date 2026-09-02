@@ -185,7 +185,7 @@ describe("buildRoutingDsl — a percent payee is a trigger.value expression", ()
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
   const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
 
-  // The spelling `core/dsl/examples/07_send_forms.yaml` uses, and one the
+  // The spelling `core/dsl/examples/04_send_forms.yaml` uses, and one the
   // engine genuinely resolves: `core/engine/src/redeem/resolve.rs` evaluates
   // every payee's value through `eval_amount` against the firing's own
   // `trigger.value`. The percentage names no token on purpose — `eval_amount`

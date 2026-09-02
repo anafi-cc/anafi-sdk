@@ -12,7 +12,7 @@ import {
 
 /**
  * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
- * `exchange` action (`core/dsl/examples/08_exchange.yaml`), which the engine
+ * `exchange` action (`core/dsl/examples/05_exchange.yaml`), which the engine
  * lowers to a real router swap (`core/engine/src/redeem/resolve.rs`'s
  * `resolve_swap`: an exact-amount `approve` plus the Uniswap SwapRouter02
  * call, settled atomically in one redeem).

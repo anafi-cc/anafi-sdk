@@ -13,7 +13,7 @@ const AT_TIME_SWAP: SwapForm = {
 };
 
 describe("buildSwapDsl", () => {
-  it("emits a one-shot at_fixed_time exchange, the shape 08_exchange.yaml's action takes", () => {
+  it("emits a one-shot at_fixed_time exchange, the shape 05_exchange.yaml's action takes", () => {
     expect(buildSwapDsl(AT_TIME_SWAP)).toBe(
       `rules:\n  swap:\n    trigger:\n      type: at_fixed_time\n      timestamps: ["2026-08-12T14:30:00Z"]\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n`,
     );
