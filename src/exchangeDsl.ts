@@ -226,9 +226,11 @@ export function dcaInstants(form: DcaForm): string[] | null {
  * (`core/engine/src/triggers/time_periodic.rs`). A daily rule therefore fires
  * at 02:00 UTC because that is where the grid falls, not because anyone chose
  * it, and there is no field that would move it. The rule lifecycle offers no
- * way back either: it carries only `enabled` and `expiry`
- * (`core/dsl/examples/11_lifecycle.yaml`, "No max_executions"), and `expiry`
- * is an upper bound — it can end a schedule early but cannot delay its start.
+ * way back either: it carries `enabled`, `start` and `expiry`
+ * (`core/dsl/examples/11_lifecycle.yaml`), and both bounds only gate which
+ * grid boundaries fire — `expiry` ends a schedule early, `start` defers its
+ * first fire to a later boundary, and neither moves the boundary itself. This
+ * builder emits no rule-level `start` today.
  *
  * Writing the instants out is the one encoding that expresses both halves of
  * what the form now asks for, and it is ordinary DSL the engine executes
