@@ -780,17 +780,35 @@ describe("openDslRefusal", () => {
     expect(await openDslRefusal(secret, body)).toBe(message);
   });
 
-  it("answers null for a legacy static body, so the caller keeps its generic error", async () => {
+  /** Runs `body` with `console.error` spied out, and hands back how many
+   * lines it logged — the two cases below differ on exactly that count. */
+  async function countConsoleErrors(body: () => Promise<void>): Promise<number> {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await body();
+      return spy.mock.calls.length;
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("answers null for a legacy static body, without a console line", async () => {
     const { secret } = await pushAndEngineKey();
-    expect(await openDslRefusal(secret, "could not open or validate the sealed DSL")).toBeNull();
+    const logged = await countConsoleErrors(async () => {
+      expect(await openDslRefusal(secret, "could not open or validate the sealed DSL")).toBeNull();
+    });
+    expect(logged, "an older engine's static line is the expected case, not an anomaly").toBe(0);
   });
 
-  it("answers null when the reply does not open under this push's secret", async () => {
+  it("answers null and logs once when the reply does not open under this push's secret", async () => {
     // A body sealed for a DIFFERENT push: the secret in hand exports a
     // different key, so the open fails and the caller falls back.
     const { responseKey } = await pushAndEngineKey();
     const { secret: otherSecret } = await pushAndEngineKey();
     const body = await invalidDslBody(responseKey, { message: "not for you" });
-    expect(await openDslRefusal(otherSecret, body)).toBeNull();
+    const logged = await countConsoleErrors(async () => {
+      expect(await openDslRefusal(otherSecret, body)).toBeNull();
+    });
+    expect(logged, "a body that claimed a refusal and did not open is the one anomaly").toBe(1);
   });
 });
