@@ -74,6 +74,19 @@ export interface GenerateDslRequest {
    * what turns "write me a rule" into "change this rule", with no mode switch
    * on either side. */
   currentYaml?: string;
+  /** The caller's own clock, RFC 3339 with their offset
+   * (`2026-09-03T20:15:00+01:00`). Required rather than optional: a
+   * description saying "for a day" or "until the end of the month" has no
+   * answer without it, and a caller who forgets it gets a rule dated from
+   * whatever the model guessed. The backend accepts a request without it —
+   * an older bundle in a browser someone left open — and the model then
+   * refuses such a description rather than choosing a date. */
+  now: string;
+  /** The caller's IANA timezone, e.g. `Europe/Berlin`. Travels with
+   * {@link now} and is refused without it: the offset says what the clock
+   * reads, and only the zone name says which rule a `calendar` rule must
+   * follow when that offset changes under it. */
+  timezone: string;
   /** The EIP-4361 message the caller signed, verbatim — see
    * {@link siweSessionMessage}. The backend verifies these exact bytes and
    * never re-renders them from fields, so a message that differs by one
