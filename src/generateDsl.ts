@@ -1,5 +1,5 @@
 /**
- * Natural-language rule generation against `POST /api/ai/generate`, and the
+ * Natural-language rule generation against `POST /api/dsl/generate`, and the
  * EIP-4361 sign-in that gates it.
  *
  * The route keys every quota on the address it recovers from that signature,
@@ -118,7 +118,7 @@ export interface GenerateDslResponse {
 }
 
 /**
- * `POST /api/ai/generate` — turn a description into a DSL document.
+ * `POST /api/dsl/generate` — turn a description into a DSL document.
  *
  * Returns text only. It deliberately cannot commit, sign or stage anything:
  * generation produces a draft, and every path to the chain still runs through
@@ -130,7 +130,7 @@ export async function generateDsl(
   request: GenerateDslRequest,
   fetchImpl: typeof fetch,
 ): Promise<string> {
-  const res = await fetchImpl(`${backendUrl}/api/ai/generate`, {
+  const res = await fetchImpl(`${backendUrl}/api/dsl/generate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(request),
