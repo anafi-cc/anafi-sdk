@@ -252,9 +252,9 @@ export const SWAP_PIVOT_TOKEN: RoutingToken = "USDT";
  * one routing this form can describe without knowing the other token. */
 export const DCA_QUOTE_TOKEN: RoutingToken = SWAP_PIVOT_TOKEN;
 
-/** How often a DCA fires. `hourly` is the one `periodic` cadence — the engine
- * has no sub-day `calendar` form yet — and the other three are `calendar`
- * schedules anchored on the first execution's own wall clock. See
+/** How often a DCA fires. All four are `calendar` schedules anchored on the
+ * first execution's own wall clock: `hourly` on the DSL's wildcard hour
+ * (`"*:MM"`), the other three on a plain `"HH:MM"` under a day filter. See
  * {@link buildDcaDsl} for what each cadence emits. */
 export type DcaCadence = "hourly" | "daily" | "weekly" | "monthly";
 
@@ -286,19 +286,18 @@ export interface DcaForm {
    * is the state the opening draft is un-committable in.
    *
    * Emitted as the rule-level `start:` bound (spelled UTC via
-   * `new Date(...).toISOString()`), and — for the calendar cadences — also as
-   * the anchor the schedule is read off: its wall-clock reading in
-   * {@link timezone} names the `time_of_day` and, per cadence, the weekday or
-   * day of month. */
+   * `new Date(...).toISOString()`), and also as the anchor every cadence is
+   * read off: its wall-clock reading in {@link timezone} names the
+   * `time_of_day` — the minute alone under `hourly` — and, per cadence, the
+   * weekday or the day of month. */
   startAt: string;
-  /** The IANA timezone the calendar cadences keep time in — the browser's own
-   * at draft time, read back verbatim from a committed document. `hourly`
-   * ignores it: `periodic` fires on the engine's UTC grid. */
+  /** The IANA timezone every cadence keeps time in — the browser's own at
+   * draft time, read back verbatim from a committed document. */
   timezone: string;
   /** When the run stops, as an RFC-3339 instant emitted as the rule's
    * `expiry:`; `""` means no end was chosen — the rule runs until revoked or
-   * removed, which the calendar and periodic triggers, unlike the old
-   * enumerated-instant encoding, genuinely support. */
+   * removed, which the calendar trigger, unlike the old enumerated-instant
+   * encoding, genuinely supports. */
   expiresAt: string;
 }
 

@@ -206,27 +206,45 @@ export function dcaScheduleParts(form: Pick<DcaForm, "startAt" | "timezone">): {
   return { weekday, dayOfMonth, timeOfDay: `${part("hour")}:${part("minute")}` };
 }
 
-/** How this builder spells "every day": the full week, Monday-first, in the
- * example file's own list style. The DSL refuses a `calendar` with *no* day
- * list ("calendar requires at least one of day_of_month or day_of_week",
- * `core/dsl/src/build.rs`), so daily cannot be spelled by omission. */
-const DCA_DAILY_DAY_LINE = `      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]`;
+/**
+ * The `time_of_day` one cadence anchors on: the first execution's own
+ * `"HH:MM"` for daily, weekly and monthly, and the wildcard `"*:MM"` for
+ * hourly — the same minute past every local hour, which is the second of the
+ * three forms the DSL's `TimeOfDay` grammar accepts (`core/dsl/src/ast.rs`).
+ *
+ * Hourly reads its minute off the chosen first execution: a run starting at
+ * 12:45 fires at :45 of every hour. `null` while the start is not readable in
+ * the form's timezone — {@link dcaScheduleParts}'s own draft answer, passed
+ * straight through.
+ */
+export function dcaTimeOfDay(form: Pick<DcaForm, "cadence" | "startAt" | "timezone">): string | null {
+  const parts = dcaScheduleParts(form);
+  if (parts === null) return null;
+  return form.cadence === "hourly" ? `*:${parts.timeOfDay.split(":")[1]}` : parts.timeOfDay;
+}
 
-/** The trigger block for one cadence — `periodic` for hourly, `calendar` for
- * the rest, with the day filter and `time_of_day` read off the first
- * execution's own wall clock. Empty values stand in while the schedule is not
- * yet readable, so a half-written draft still previews (commit is gated by the
- * card's incomplete check, not here). */
+/** How this builder spells "on every day of the week": the full week,
+ * Monday-first, in the example file's own list style. Both the hourly and the
+ * daily cadence emit it — they differ in `time_of_day`, not in the day filter.
+ * The DSL refuses a `calendar` with *no* day list ("calendar requires at least
+ * one of day_of_month or day_of_week", `core/dsl/src/build.rs`), so neither
+ * can be spelled by omission. */
+const DCA_EVERY_DAY_LINE = `      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]`;
+
+/** The trigger block for one cadence — a `calendar` for all four, with the day
+ * filter and `time_of_day` read off the first execution's own wall clock.
+ * Empty values stand in while the schedule is not yet readable, so a
+ * half-written draft still previews (commit is gated by the card's incomplete
+ * check, not here). */
 function dcaTriggerLines(form: DcaForm): string[] {
-  if (form.cadence === "hourly") return [`      type: periodic`, `      interval_seconds: 3600`];
   const parts = dcaScheduleParts(form);
   const dayLine =
     form.cadence === "weekly"
       ? [`      day_of_week: ["${parts?.weekday ?? ""}"]`]
       : form.cadence === "monthly"
         ? [`      day_of_month: [${parts?.dayOfMonth ?? ""}]`]
-        : [DCA_DAILY_DAY_LINE];
-  return [`      type: calendar`, ...dayLine, `      time_of_day: "${parts?.timeOfDay ?? ""}"`, `      timezone: "${form.timezone}"`];
+        : [DCA_EVERY_DAY_LINE];
+  return [`      type: calendar`, ...dayLine, `      time_of_day: "${dcaTimeOfDay(form) ?? ""}"`, `      timezone: "${form.timezone}"`];
 }
 
 /** `at`'s instant re-spelled through `toISOString()` — normalised UTC whatever
@@ -243,24 +261,21 @@ function normalisedInstant(at: string): string {
  * selling — from `start:` until `expiry:`, or until revoked when no end is
  * set.
  *
- * The schedule rides the engine's own recurring triggers. The three calendar
- * cadences anchor on the first execution's wall clock in the form's timezone
- * (`time_of_day`, plus the weekday or day of month), and the rule-level
- * `start:` is what defers the first fire to the chosen instant — a weekly rule
- * picked to start next month would otherwise fire this week. Hourly is
- * `periodic`: the engine's grid owns the minute (`PERIODIC_ANCHOR + k·3600`,
- * `core/engine/src/triggers/time_periodic.rs`), so the chosen minute only
- * gates the first boundary, through the same `start:`.
+ * Every cadence rides the engine's `calendar` trigger, anchored on the first
+ * execution's wall clock in the form's timezone: {@link dcaTimeOfDay} plus,
+ * per cadence, the weekday, the day of month or the whole week. The
+ * rule-level `start:` is what defers the first fire to the chosen instant — a
+ * weekly rule picked to start next month would otherwise fire this week.
  *
- * A rule committed by an *earlier* build of this form is an `at_fixed_time`
- * list of enumerated instants, which {@link parseDcaDsl} no longer reads — the
- * card falls back to its "not one this form can show" note, and the DSL editor
+ * A rule committed by an *earlier* build of this form is either an
+ * `at_fixed_time` list of enumerated instants or a `periodic` hourly rule on
+ * the engine's own grid, neither of which {@link parseDcaDsl} reads — the card
+ * falls back to its "not one this form can show" note, and the DSL editor
  * still shows the text. A monthly rule anchored on day 29–31 skips the months
  * with no such day: the engine's day filter matches, never clamps.
  *
- * The amount is always a literal in the spent token's units: neither a
- * calendar nor a periodic fire has a `trigger.value` for a share to be a
- * share of.
+ * The amount is always a literal in the spent token's units: a calendar fire
+ * has no `trigger.value` for a share to be a share of.
  */
 export function buildDcaDsl(form: DcaForm): string {
   const spent = form.side === "buy" ? DCA_QUOTE_TOKEN : form.token;
@@ -282,24 +297,29 @@ export function buildDcaDsl(form: DcaForm): string {
  * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
  * under the same `null`-means-unrepresentable contract as the readers above.
  *
- * The cadence is the trigger's shape: `periodic` at 3600 is hourly; `calendar`
- * with the full seven-day list ({@link DCA_DAILY_DAY_LINE}) is daily, with any
- * other `day_of_week` list weekly, with a `day_of_month` list monthly. A
- * dayless calendar is not read — the DSL itself refuses one, so this builder
- * never emitted it. `startAt` is the `start:` bound, `expiresAt` the
- * `expiry:` one (absent means no end), and the timezone rides back verbatim.
- * The re-emission check then re-derives the calendar fields from that start in
- * that timezone, so a hand-edited `time_of_day` that disagrees with `start:`
- * fails the byte compare — coherence enforced without a rule of its own.
+ * The cadence is the `calendar` trigger's own shape. The day filter separates
+ * three of the four: any other `day_of_week` list is weekly, a `day_of_month`
+ * list is monthly, the full seven-day list ({@link DCA_EVERY_DAY_LINE}) is
+ * hourly or daily. `time_of_day` then separates those two — a wildcard hour
+ * (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless calendar is not
+ * read: the DSL itself refuses one, so this builder never emitted it.
+ *
+ * `startAt` is the `start:` bound, `expiresAt` the `expiry:` one (absent means
+ * no end), and the timezone rides back verbatim. The re-emission check then
+ * re-derives the calendar fields from that start in that timezone, so a
+ * hand-edited `time_of_day` that disagrees with `start:` fails the byte
+ * compare — coherence enforced without a rule of its own. That same check is
+ * what declines the stepped wildcard hour the DSL also accepts (a `*` with an
+ * `N`-hour step): this form offers no cadence to read it back as, so it reads
+ * as daily and then fails the byte compare.
  *
  * The direction is read off which side is the quote token: spent means `buy`,
- * received means `sell`. Declined without a reading: a `periodic` interval
- * other than 3600 (the form's one periodic cadence), an `at_fixed_time` list
- * (an earlier build of this form emitted those — see {@link buildDcaDsl}), a
- * calendar rule carrying both day filters, a pair with the quote token on
- * neither side (a swap, not a DCA — the Swap form's territory) or on both
- * (names no pool; the engine refuses it), and a percent amount (no
- * `trigger.value` to be a share of).
+ * received means `sell`. Declined without a reading: any `periodic` rule and
+ * any `at_fixed_time` list (earlier builds of this form emitted both — see
+ * {@link buildDcaDsl}), a calendar rule carrying both day filters, a pair with
+ * the quote token on neither side (a swap, not a DCA — the Swap form's
+ * territory) or on both (names no pool; the engine refuses it), and a percent
+ * amount (no `trigger.value` to be a share of).
  */
 export function parseDcaDsl(yaml: string): DcaForm | null {
   const lines = yaml.split("\n");
@@ -310,27 +330,22 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const triggerLines = lines.slice(0, split);
   const tailLines = lines.slice(split + 1);
 
-  let cadence: DcaCadence;
-  let timezone = "";
-  if (triggerLines.some((l) => /^\s*type:\s*periodic\s*$/.test(l))) {
-    if (!triggerLines.some((l) => /^\s*interval_seconds:\s*3600\s*$/.test(l))) return null;
-    cadence = "hourly";
-  } else if (triggerLines.some((l) => /^\s*type:\s*calendar\s*$/.test(l))) {
-    const tz = triggerLines.map((l) => l.match(/^\s*timezone:\s*"([^"]*)"\s*$/)).find((m) => m);
-    if (!tz) return null;
-    timezone = tz[1];
-    const daily = triggerLines.includes(DCA_DAILY_DAY_LINE);
-    const weekly = !daily && triggerLines.some((l) => /^\s*day_of_week:/.test(l));
-    const monthly = triggerLines.some((l) => /^\s*day_of_month:/.test(l));
-    if ((weekly || daily) && monthly) return null;
-    // A calendar with no day list at all is not this builder's (the DSL
-    // refuses one); the re-emission check would decline it anyway, but the
-    // explicit gate keeps the cadence honest rather than defaulting.
-    if (!daily && !weekly && !monthly) return null;
-    cadence = daily ? "daily" : weekly ? "weekly" : "monthly";
-  } else {
-    return null;
-  }
+  if (!triggerLines.some((l) => /^\s*type:\s*calendar\s*$/.test(l))) return null;
+  const tz = triggerLines.map((l) => l.match(/^\s*timezone:\s*"([^"]*)"\s*$/)).find((m) => m);
+  if (!tz) return null;
+  const timezone = tz[1];
+  const everyDay = triggerLines.includes(DCA_EVERY_DAY_LINE);
+  const weekly = !everyDay && triggerLines.some((l) => /^\s*day_of_week:/.test(l));
+  const monthly = triggerLines.some((l) => /^\s*day_of_month:/.test(l));
+  if ((weekly || everyDay) && monthly) return null;
+  // A calendar with no day list at all is not this builder's (the DSL
+  // refuses one); the re-emission check would decline it anyway, but the
+  // explicit gate keeps the cadence honest rather than defaulting.
+  if (!everyDay && !weekly && !monthly) return null;
+  // Hourly and daily share the every-day filter, so the wildcard hour is what
+  // tells them apart — `"*:MM"` fires every hour, `"HH:MM"` once a day.
+  const hourly = everyDay && triggerLines.some((l) => /^\s*time_of_day:\s*"\*:\d\d"\s*$/.test(l));
+  const cadence: DcaCadence = hourly ? "hourly" : everyDay ? "daily" : weekly ? "weekly" : "monthly";
 
   // The two lifecycle bounds, at the rule-level indent the builder emits them
   // at. No `start:` is no reading: every document this builder emits carries

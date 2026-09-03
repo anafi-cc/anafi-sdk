@@ -118,6 +118,11 @@ const DAILY_DCA: DcaForm = {
   expiresAt: "",
 };
 
+/** The hourly counterpart of {@link DAILY_DCA}, started at a minute no hour
+ * grid would have chosen — which is what the wildcard `time_of_day` has to
+ * carry, and what a `:00` fixture could not tell apart from a default. */
+const HOURLY_DCA: DcaForm = { ...DAILY_DCA, cadence: "hourly", startAt: "2026-09-01T12:45:00.000Z" };
+
 describe("buildDcaDsl", () => {
   it("emits a daily buy as a calendar rule anchored on the first execution's wall clock", () => {
     expect(buildDcaDsl(DAILY_DCA)).toBe(
@@ -136,10 +141,18 @@ describe("buildDcaDsl", () => {
     expect(buildDcaDsl({ ...DAILY_DCA, cadence: "monthly" })).toContain(`      day_of_month: [1]\n      time_of_day: "09:00"`);
   });
 
-  it("emits hourly as the one periodic cadence, with no timezone to anchor", () => {
-    const yaml = buildDcaDsl({ ...DAILY_DCA, cadence: "hourly", timezone: "" });
-    expect(yaml).toContain(`      type: periodic\n      interval_seconds: 3600\n    actions:`);
-    expect(yaml).not.toContain("timezone");
+  it("emits hourly as a calendar rule on the wildcard hour, at the start's own minute", () => {
+    expect(buildDcaDsl(HOURLY_DCA)).toContain(
+      `      type: calendar\n      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]\n      time_of_day: "*:45"\n      timezone: "UTC"\n`,
+    );
+  });
+
+  it("reads the hourly minute in the form's own timezone too", () => {
+    // A half-hour offset moves the minute itself, not only the hour, so the
+    // wildcard minute has to come through `Intl` like every other calendar
+    // field rather than off the UTC instant.
+    const yaml = buildDcaDsl({ ...HOURLY_DCA, timezone: "Asia/Kolkata" });
+    expect(yaml).toContain(`      time_of_day: "*:15"`);
   });
 
   it("carries a chosen end as the rule-level expiry, and no end as no line at all", () => {
@@ -178,10 +191,12 @@ describe("parseDcaDsl", () => {
         expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
       }
     }
-    // Hourly carries no timezone in the document, so it reads back with the
-    // field empty — the card refills it on a cadence switch.
-    const hourly: DcaForm = { ...DAILY_DCA, cadence: "hourly", timezone: "" };
-    expect(parseDcaDsl(buildDcaDsl(hourly))).toEqual(hourly);
+    // Hourly shares the daily cadence's day list, so its round trip is the one
+    // that proves the wildcard hour alone tells the two apart.
+    for (const side of ["buy", "sell"] as const) {
+      const form: DcaForm = { ...HOURLY_DCA, side };
+      expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
+    }
   });
 
   it("round-trips a foreign timezone and a chosen end", () => {
@@ -189,11 +204,29 @@ describe("parseDcaDsl", () => {
     expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
   });
 
-  it("declines a periodic interval other than the hourly one", () => {
-    // The form's one periodic cadence is hourly; a 2-hour rule authored
-    // elsewhere is shown read-only rather than approximated.
-    const twoHourly = buildDcaDsl({ ...DAILY_DCA, cadence: "hourly", timezone: "" }).replace("interval_seconds: 3600", "interval_seconds: 7200");
-    expect(parseDcaDsl(twoHourly)).toBeNull();
+  it("declines the periodic hourly rule an earlier build of this form emitted", () => {
+    // Real DSL and a real hourly exchange, but on the engine's own grid
+    // minute rather than the start's — shown read-only rather than re-read as
+    // a schedule this form would now emit differently.
+    const periodic = [
+      "rules:",
+      "  dca:",
+      "    trigger:",
+      "      type: periodic",
+      "      interval_seconds: 3600",
+      "    actions:",
+      "      - type: exchange",
+      '        in: "100 USDT"',
+      "        out: ETH",
+      '    start: "2026-09-01T09:00:00.000Z"',
+      "",
+    ].join("\n");
+    expect(parseDcaDsl(periodic)).toBeNull();
+  });
+
+  it("declines the stepped wildcard hour the DSL also accepts — no cadence here reads it back", () => {
+    const stepped = buildDcaDsl(HOURLY_DCA).replace(`time_of_day: "*:45"`, `time_of_day: "*/6:45"`);
+    expect(parseDcaDsl(stepped)).toBeNull();
   });
 
   it("declines the enumerated at_fixed_time list an earlier build of this form emitted", () => {
