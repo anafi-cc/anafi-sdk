@@ -1,12 +1,12 @@
-import { decodeFunctionData } from "viem";
+import { bytesToHex, decodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { MULTISIG_DELEGATOR_ABI } from "../src/abi";
 import { ACTIVITY_REQUEST_TIMEOUT_MS } from "../src/activity";
 import { sealRequest } from "../src/channel";
-import { createAnafiClient, openDslRefusal } from "../src/client";
+import { createAnafiClient } from "../src/client";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash } from "../src/grant";
-import { dslSealInfo, suite } from "../src/seal";
+import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import type { UserOpV07 } from "../src/userop";
 
 const AA = `0x${"aa".repeat(20)}` as `0x${string}`;
@@ -742,26 +742,25 @@ describe("readEngineEncKey", () => {
  * `channel.test.ts` does: it holds the recipient's X25519 key, so it can
  * rebuild the HPKE context from the sealed push, export the same response
  * key, and seal the refusal exactly as `Responder::seal_response` would.
+ *
+ * Driven through `commitDsl` rather than through the opener: the engine's
+ * words reach a user only if the stage call is handed that push's own response
+ * secret, and an opener test passes whether or not it is.
  */
-describe("openDslRefusal", () => {
+describe("a stage push the engine refuses", () => {
   const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
   const RESPONSE_KEY_LEN = 32;
 
-  /** A sealed push and its secret, plus the engine-side response key derived
-   * from that exact envelope. */
-  async function pushAndEngineKey() {
-    const keyPair = await suite.kem.generateKeyPair();
-    const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const info = dslSealInfo(AA);
-    const { sealed, secret } = await sealRequest(enginePubkey, info, new TextEncoder().encode("salt‖yaml"));
+  /** The response key the engine exports while opening `sealed` — the same key
+   * `sealRequest` left with the pusher. */
+  async function engineResponseKey(engine: CryptoKeyPair, sealed: SealedEnvelope): Promise<ArrayBuffer> {
     const recipient = await suite.createRecipientContext({
-      recipientKey: keyPair.privateKey,
+      recipientKey: engine.privateKey,
       enc: new Uint8Array(sealed.kem_pk),
-      info,
+      info: dslSealInfo(AA),
     });
     await recipient.open(new Uint8Array(sealed.ct));
-    const responseKey = await recipient.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LEN);
-    return { secret, responseKey };
+    return recipient.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LEN);
   }
 
   /** Seal `refusal` the way the engine's `seal_dsl_refusal` does, and wrap it
@@ -773,15 +772,23 @@ describe("openDslRefusal", () => {
     return JSON.stringify({ error: "invalid_dsl", sealed_error: { nonce: Array.from(nonce), ct: Array.from(ct) } });
   }
 
-  it("opens the sealed invalid_dsl body into the engine's own words", async () => {
-    const { secret, responseKey } = await pushAndEngineKey();
-    const message = "rule 'daily': calendar requires at least one of day_of_month or day_of_week";
-    const body = await invalidDslBody(responseKey, { message });
-    expect(await openDslRefusal(secret, body)).toBe(message);
-  });
+  /** One `commitDsl` whose stage call is answered `422` with `refusalBody`,
+   * built from the very envelope the client sealed to the engine key it read
+   * on chain — this test's own. */
+  async function commitAgainstRefusal(refusalBody: (engine: CryptoKeyPair, sealed: SealedEnvelope) => Promise<string>): Promise<void> {
+    const engine = await suite.kem.generateKeyPair();
+    const enginePubkey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(engine.publicKey)));
+    const publicClient = { readContract: vi.fn(async () => enginePubkey) };
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { sealed } = JSON.parse(init?.body as string) as { sealed: SealedEnvelope };
+      return new Response(await refusalBody(engine, sealed), { status: 422 });
+    });
+    const anafi = makeClient(fetchMock, recordingWallet(), publicClient);
+    await anafi.commitDsl({ aa: AA, eoa: EOA, yaml: YAML, salt: SALT });
+  }
 
   /** Runs `body` with `console.error` spied out, and hands back how many
-   * lines it logged — the two cases below differ on exactly that count. */
+   * lines it logged — the two fallback cases differ on exactly that count. */
   async function countConsoleErrors(body: () => Promise<void>): Promise<number> {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -792,22 +799,33 @@ describe("openDslRefusal", () => {
     }
   }
 
-  it("answers null for a legacy static body, without a console line", async () => {
-    const { secret } = await pushAndEngineKey();
+  it("throws the engine's own words out of the sealed invalid_dsl body", async () => {
+    const message = "rule 'daily': calendar requires at least one of day_of_month or day_of_week";
+    await expect(
+      commitAgainstRefusal(async (engine, sealed) => invalidDslBody(await engineResponseKey(engine, sealed), { message })),
+    ).rejects.toThrow(`the engine refused the document: ${message}`);
+  });
+
+  it("keeps the status line for a legacy static body, without a console line", async () => {
     const logged = await countConsoleErrors(async () => {
-      expect(await openDslRefusal(secret, "could not open or validate the sealed DSL")).toBeNull();
+      await expect(commitAgainstRefusal(async () => "could not open or validate the sealed DSL")).rejects.toThrow(
+        /failed: 422 could not open or validate the sealed DSL/,
+      );
     });
     expect(logged, "an older engine's static line is the expected case, not an anomaly").toBe(0);
   });
 
-  it("answers null and logs once when the reply does not open under this push's secret", async () => {
-    // A body sealed for a DIFFERENT push: the secret in hand exports a
-    // different key, so the open fails and the caller falls back.
-    const { responseKey } = await pushAndEngineKey();
-    const { secret: otherSecret } = await pushAndEngineKey();
-    const body = await invalidDslBody(responseKey, { message: "not for you" });
+  it("keeps the status line and logs once when the reply does not open under this push's secret", async () => {
+    // A body sealed for a DIFFERENT push: the secret the client kept exports a
+    // different key, so the open fails and it falls back.
     const logged = await countConsoleErrors(async () => {
-      expect(await openDslRefusal(otherSecret, body)).toBeNull();
+      await expect(
+        commitAgainstRefusal(async (engine) => {
+          const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(engine.publicKey));
+          const other = await sealRequest(enginePubkey, dslSealInfo(AA), new TextEncoder().encode("a different push"));
+          return invalidDslBody(await engineResponseKey(engine, other.sealed), { message: "not for you" });
+        }),
+      ).rejects.toThrow(/failed: 422/);
     });
     expect(logged, "a body that claimed a refusal and did not open is the one anomaly").toBe(1);
   });

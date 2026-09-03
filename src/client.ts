@@ -398,7 +398,7 @@ function safeOnStep<Step>(onStep: ((step: Step) => void) | undefined, step: Step
  * caller keeps its generic status + text error. Never throws: a broken
  * refusal reply must not mask the failure it describes.
  */
-export async function openDslRefusal(secret: ResponseSecret, errorBody: string): Promise<string | null> {
+async function openDslRefusal(secret: ResponseSecret, errorBody: string): Promise<string | null> {
   let sealedError: SealedResponse;
   try {
     const body = JSON.parse(errorBody) as { error?: string; sealed_error?: SealedResponse };
