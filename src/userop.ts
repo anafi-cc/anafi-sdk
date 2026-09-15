@@ -168,12 +168,13 @@ function delegationArg(d: DelegationWire) {
   };
 }
 
-/** `activateGrant(delegation, predecessorGrantHash)` calldata. */
-export function activateGrantCalldata(delegation: DelegationWire, predecessorGrantHash: Hex): Hex {
+/** `activateGrant(delegation)` calldata. The grant it supersedes is not named
+ * here: the registry reads that out of its own record of the wallet. */
+export function activateGrantCalldata(delegation: DelegationWire): Hex {
   return encodeFunctionData({
     abi: ANAFI_REGISTRY_ABI,
     functionName: "activateGrant",
-    args: [delegationArg(delegation), predecessorGrantHash],
+    args: [delegationArg(delegation)],
   });
 }
 
@@ -199,17 +200,18 @@ export function commitOp(params: { aa: Hex; nonce: bigint; dslRegistry: Hex; pay
 }
 
 /**
- * Unsigned `execute(activateGrant(delegation, predecessor))` op.
+ * Unsigned `execute(activateGrant(delegation))` op — the shape for a wallet
+ * holding no live grant (a first grant, or one resumed after a revoke).
  *
- * `predecessorGrantHash` is `0x00…00` for a first grant (or one resumed after a
- * revoke) and the outgoing grant's hash for a handover; the registry enforces
- * that the named predecessor is already disabled.
+ * A wallet whose recorded grant is still enabled needs {@link switchGrantOp}
+ * instead: this op carries no disable leg, and the registry refuses to record a
+ * successor over a live predecessor.
  */
-export function activateGrantOp(params: { aa: Hex; nonce: bigint; anafiRegistry: Hex; paymaster: Hex; delegation: DelegationWire; predecessorGrantHash: Hex }): UserOpV07 {
+export function activateGrantOp(params: { aa: Hex; nonce: bigint; anafiRegistry: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
   return baseOp({
     sender: params.aa,
     nonce: params.nonce,
-    callData: executeSingle(params.anafiRegistry, 0n, activateGrantCalldata(params.delegation, params.predecessorGrantHash)),
+    callData: executeSingle(params.anafiRegistry, 0n, activateGrantCalldata(params.delegation)),
     paymaster: params.paymaster,
     callGasLimit: GAS_PROFILE.callGasLimit,
   });
@@ -217,16 +219,17 @@ export function activateGrantOp(params: { aa: Hex; nonce: bigint; anafiRegistry:
 
 /**
  * Unsigned batched grant-**switch** op:
- * `executeBatch([disableDelegation(old), activateGrant(new, oldHash)])`.
+ * `executeBatch([disableDelegation(old), activateGrant(new)])`.
  *
  * This is what makes rotating a grant a single atomic transaction rather than
- * a revoke followed by an activation: `activateGrant` refuses a successor
- * whose named predecessor is still enabled, so the disable has to land first —
- * and doing it in the same operation leaves no window in which the wallet has
- * no grant at all. Both legs go through the wallet: `disableDelegation` targets
- * the wallet itself (its own `onlyEntryPointOrSelf` entry point), the
- * activation targets the registry, and the order is what the backend's
- * `validate_switch_batch` expects.
+ * a revoke followed by an activation: `activateGrant` refuses a successor while
+ * the grant the registry recorded is still enabled, so the disable has to land
+ * first — and doing it in the same operation leaves no window in which the
+ * wallet has no grant at all. `oldDelegation` must therefore be the grant the
+ * registry recorded, or the activation reverts with it still enabled. Both legs
+ * go through the wallet: `disableDelegation` targets the wallet itself (its own
+ * `onlyEntryPointOrSelf` entry point), the activation targets the registry, and
+ * the order is what the backend's `validate_switch_batch` expects.
  */
 export function switchGrantOp(params: {
   aa: Hex;
@@ -235,7 +238,6 @@ export function switchGrantOp(params: {
   paymaster: Hex;
   oldDelegation: DelegationWire;
   newDelegation: DelegationWire;
-  predecessorGrantHash: Hex;
 }): UserOpV07 {
   const callData = executeBatch([
     {
@@ -243,7 +245,7 @@ export function switchGrantOp(params: {
       value: 0n,
       callData: encodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, functionName: "disableDelegation", args: [delegationArg(params.oldDelegation)] }),
     },
-    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.newDelegation, params.predecessorGrantHash) },
+    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.newDelegation) },
   ]);
   return baseOp({ sender: params.aa, nonce: params.nonce, callData, paymaster: params.paymaster, callGasLimit: GAS_PROFILE.batchCallGasLimit });
 }
@@ -318,7 +320,7 @@ export function onboardOp(params: {
   dslEngineSig: Hex;
 }): UserOpV07 {
   const callData = executeBatch([
-    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.delegation, pad("0x00", { size: 32 })) },
+    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.delegation) },
     { target: params.dslRegistry, value: 0n, callData: commitDslCalldata(params.dslCommitment, params.dslValidUntil, params.dslEngineSig) },
   ]);
   const op = baseOp({

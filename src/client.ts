@@ -1,8 +1,8 @@
-import { bytesToHex, getAbiItem, hexToBytes, zeroHash, type AbiEvent } from "viem";
+import { bytesToHex, getAbiItem, hexToBytes, type AbiEvent } from "viem";
 import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, ANAFI_WALLET_FACTORY_ABI, DELEGATION_MANAGER_ABI, EIP712_DOMAIN_ABI, ENTRY_POINT_ABI } from "./abi";
 import { getActivity, type ActivityItem } from "./activity";
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
-import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
+import { buildDelegation, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
 import { dslSealInfo, seal, type SealedEnvelope } from "./seal";
@@ -238,9 +238,9 @@ export interface ActivateGrantParams {
    * The whole signed struct, not its hash: rotating means *disabling* that
    * grant, and `disableDelegation` takes the struct. Given it, this becomes the
    * atomic handover — one operation that disables the old grant and activates
-   * the new one — because the registry refuses a successor whose predecessor is
-   * still enabled. Omitted (a first grant, or one resumed after a revoke), the
-   * operation is a plain single-call activation naming no predecessor.
+   * the new one — because the registry refuses a successor while the grant it
+   * recorded is still enabled. Omitted (a first grant, or one resumed after a
+   * revoke), the operation is a plain single-call activation.
    */
   predecessor?: DelegationWire;
   onStep?: (step: ActivateStep) => void;
@@ -649,12 +649,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * The grant this wallet currently holds, read from chain rather than
    * remembered.
    *
-   * `activateGrant` writes no storage — it only emits — so there is no
-   * getter to ask, and no way to enumerate a wallet's grants at all except by
-   * scanning `GrantActivated` for it. Newest first, returning the first
-   * one the `DelegationManager` does not report as disabled; the event carries
-   * the whole signed struct, which is exactly what revoking and rotating need
-   * (both take the `Delegation`, not its hash).
+   * The registry records only the *hash* of a wallet's latest activation
+   * (`latestActivatedGrantHash`), and revoking or rotating needs the whole
+   * signed struct, so the struct has to come from the `GrantActivated` logs.
+   * Newest first, returning the first one the `DelegationManager` does not
+   * report as disabled — which is the grant a rotation must disable, since the
+   * registry refuses a successor while it is enabled.
    *
    * Without {@link AnafiClientConfig.logScan} this is one full-range request —
    * fine on a dev chain, refused by real providers' range caps. With it, the
@@ -917,10 +917,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    *
    * The one flow that costs more is a wallet that already holds a **live**
    * grant — reachable only as the recovery from this flow's own residual
-   * failure (see below). There a zero-predecessor `activateGrant` would leave
-   * two grants enabled at once — the registry skips the handover check
-   * outright for a zero predecessor — so the flow rotates the live grant
-   * through the atomic `switchGrantOp` handover instead, then commits the rule
+   * failure (see below). There a single-call `activateGrant` would be refused
+   * on chain, because the registry will not record a successor while the grant
+   * it recorded is still enabled — so the flow rotates the live grant through
+   * the atomic `switchGrantOp` handover instead, then commits the rule
    * separately: three prompts (the extra one reported as the `"commit"` step)
    * and two transactions. That pair gives up the batch's atomicity by
    * construction: a commit that fails after the handover landed leaves the new
@@ -1063,7 +1063,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
           paymaster: cfg.addresses.paymaster,
           oldDelegation: predecessor,
           newDelegation: delegation,
-          predecessorGrantHash: delegationGrantHash(predecessor),
         })
       : activateGrantOp({
           aa,
@@ -1071,7 +1070,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
           anafiRegistry: cfg.addresses.anafiRegistry,
           paymaster: cfg.addresses.paymaster,
           delegation,
-          predecessorGrantHash: zeroHash,
         });
 
     const result = (await sponsorSignSubmit(`/api/wallets/${aa}/grant/activate`, eoa, unsignedOp, await readWalletDomain(aa), () =>

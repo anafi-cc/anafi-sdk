@@ -1,15 +1,16 @@
-import { bytesToHex, decodeFunctionData } from "viem";
+import { bytesToHex, decodeAbiParameters, decodeFunctionData, parseAbiParameters } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import vectors from "./vectors.json";
-import { MULTISIG_DELEGATOR_ABI } from "../src/abi";
+import { ANAFI_REGISTRY_ABI, MULTISIG_DELEGATOR_ABI } from "../src/abi";
 import { ACTIVITY_REQUEST_TIMEOUT_MS } from "../src/activity";
 import { sealRequest } from "../src/channel";
 import { createAnafiClient } from "../src/client";
 import { dslCommitment } from "../src/dsl";
-import { buildDelegation, delegationGrantHash } from "../src/grant";
+import { buildDelegation, delegationGrantHash, type DelegationWire } from "../src/grant";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { NETWORK_CHAIN_IDS, type Network } from "../src/types";
 import type { UserOpV07 } from "../src/userop";
+import type { Hex } from "../src/types";
 
 const AA = `0x${"aa".repeat(20)}` as `0x${string}`;
 const EOA = `0x${"ee".repeat(20)}` as `0x${string}`;
@@ -34,6 +35,19 @@ const FAKE_SIG = `0x${"ab".repeat(65)}` as `0x${string}`;
 /** Likewise for the engine's attestation, which rides inside `commitDsl`'s own
  * calldata. */
 const FAKE_ENGINE_SIG = `0x${"ef".repeat(65)}` as `0x${string}`;
+
+/** The grant each leg of a switch batch carries, by hash: `[disabled,
+ * activated]`. The activation no longer names the grant it supersedes — the
+ * registry reads that out of its own record — so what a handover has to prove
+ * is that the batch disables the grant that record holds. */
+function switchBatchGrantHashes(executionCalldata: `0x${string}`): [Hex, Hex] {
+  const [legs] = decodeAbiParameters(parseAbiParameters("(address target, uint256 value, bytes callData)[]"), executionCalldata);
+  const disable = decodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, data: legs[0].callData });
+  const activate = decodeFunctionData({ abi: ANAFI_REGISTRY_ABI, data: legs[1].callData });
+  expect(disable.functionName).toBe("disableDelegation");
+  expect(activate.functionName).toBe("activateGrant");
+  return [delegationGrantHash(disable.args[0] as DelegationWire), delegationGrantHash(activate.args[0] as DelegationWire)];
+}
 
 const SALT = `0x${"11".repeat(32)}` as `0x${string}`;
 const YAML = "rules: {}";
@@ -337,13 +351,16 @@ describe("onboard", () => {
   it("rotates a live grant as the predecessor, so retrying a half-landed re-arm is a handover", async () => {
     // A wallet holding a live grant is only reachable here as the recovery
     // from the rotation pair's own failure: the commit reverting after the
-    // handover landed. Activating with no predecessor there would leave the
-    // wallet holding a *second* enabled grant, since
-    // `AnafiRegistry.activateGrant` skips the handover check entirely for a
-    // zero predecessor. Revoking then disables only the newest, and
-    // `readActiveGrant` resurfaces the older one as live.
+    // handover landed. A single-call activation there would be refused on
+    // chain, because the registry will not record a successor while the grant
+    // it recorded is still enabled — so the flow has to rotate rather than
+    // re-activate, and this is what proves it does. The live grant's salt
+    // differs from the one this onboard passes, as a real re-arm's does: the
+    // webapp draws a fresh salt per attempt, and a handover to the very same
+    // grant would disable and then re-activate one hash, which the registry
+    // refuses as already disabled.
     const predecessor = {
-      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 1n }),
+      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 2n }),
       signature: FAKE_SIG,
     };
     const publicClient = makeDispatchingPublicClient({
@@ -366,12 +383,14 @@ describe("onboard", () => {
     // ERC-7579 batch mode: disable-then-activate in one operation, rather than
     // the bare single call a first grant takes.
     expect(mode).toBe(`0x01${"00".repeat(31)}`);
-    expect(executionCalldata.toLowerCase()).toContain(delegationGrantHash(predecessor).slice(2).toLowerCase());
+    const [disabled, activated] = switchBatchGrantHashes(executionCalldata);
+    expect(disabled).toBe(delegationGrantHash(predecessor));
+    expect(activated).not.toBe(delegationGrantHash(predecessor));
   });
 
   it("stops the live-grant rotation at a failed handover — the rule commit is never staged", async () => {
     const predecessor = {
-      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 1n }),
+      ...buildDelegation({ delegate: ANAFI_REGISTRY, delegator: AA, authority: ROOT_AUTHORITY, caveatEnforcer: CAVEAT_ENFORCER, perTxMax: 1n, salt: 2n }),
       signature: FAKE_SIG,
     };
     const publicClient = makeDispatchingPublicClient({
@@ -487,7 +506,7 @@ describe("activateGrant", () => {
     expect(publicClient.readContract).not.toHaveBeenCalledWith(expect.objectContaining({ functionName: "engineEncKey" }));
   });
 
-  it("is a single-call activation naming no predecessor when there is no live grant", async () => {
+  it("is a single-call activation with no disable leg when there is no live grant", async () => {
     const publicClient = makeDispatchingPublicClient({ deployed: true });
     const fetchMock = makeRoutedFetch(activateRoutes());
     const anafi = makeClient(fetchMock, recordingWallet(), publicClient);
@@ -514,10 +533,12 @@ describe("activateGrant", () => {
     const op = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body).unsignedOp as UserOpV07;
     const [mode, executionCalldata] = decodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, data: op.callData }).args as [`0x${string}`, `0x${string}`];
     expect(mode).toBe(`0x01${"00".repeat(31)}`);
-    // The successor must name the outgoing grant's own struct hash: the
-    // registry refuses a successor whose predecessor is still enabled, and the
-    // disable leg in this same batch is what satisfies it.
-    expect(executionCalldata.toLowerCase().includes(delegationGrantHash(predecessor).slice(2).toLowerCase())).toBe(true);
+    // The batch must disable the outgoing grant itself: the registry refuses a
+    // successor while the grant it recorded is still enabled, and this leg is
+    // what satisfies that check in the same transaction.
+    const [disabled, activated] = switchBatchGrantHashes(executionCalldata);
+    expect(disabled).toBe(delegationGrantHash(predecessor));
+    expect(activated).not.toBe(delegationGrantHash(predecessor));
   });
 
   it("a throwing onStep does not discard the grant signature the user already approved", async () => {

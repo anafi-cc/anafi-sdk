@@ -32,7 +32,7 @@ const DELEGATION_STRUCTS = [
  */
 export const ANAFI_REGISTRY_ABI = parseAbi([
   ...DELEGATION_STRUCTS,
-  "function activateGrant(Delegation delegation, bytes32 predecessorGrantHash)",
+  "function activateGrant(Delegation delegation)",
   // The grant's only readable trace: `activateGrant` writes no storage, so
   // the event is the record. It carries the whole struct precisely so a caller
   // holding nothing but its EOA can reconstruct a grant it needs to revoke or
