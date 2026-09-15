@@ -1,6 +1,6 @@
 # @anafi/sdk
 
-The shared TypeScript client for talking to an Anafi backend + engine from a browser. It is the wire layer `frontend/webapp` builds on (`frontend/AGENTS.md`'s "Shared code"), constructing the same delegation-grant hash, enforcer terms, DSL commitment and wallet-bound seal tag the Rust side does, byte-for-byte against generated vectors — and the same HPKE envelope, whose ciphertext is checked for shape rather than against a vector (see "Cross-language test vectors").
+The shared TypeScript client for talking to an Anafi backend + engine from a browser. It is the wire layer `frontend/webapp` builds on (`frontend/AGENTS.md`'s "Shared code"), constructing the same delegation-grant hash, enforcer terms, DSL commitment and chain-scoped seal tag the Rust side does, byte-for-byte against generated vectors — and the same HPKE envelope, whose ciphertext is checked for shape rather than against a vector (see "Cross-language test vectors").
 
 ## The client surface
 
@@ -24,7 +24,7 @@ Each flow reports its prompts through an optional `onStep` callback (`"grant"` f
 Lower-level modules, each independently exported and independently tested, for a caller that needs less than the full orchestration:
 
 - `dsl.ts` — `buildRoutingDsl(form)` generates the Routing rule's YAML; `dslUploadPayload`/`dslCommitment` build the sealed-upload preimage and the on-chain commitment.
-- `seal.ts` — HPKE-seals a payload to the engine's X25519 key, under `dslSealInfo(aa)`'s wallet-bound domain tag; `channel.ts` — the request/response variant `/user/recover` rides on, which also exports the key its reply is sealed under.
+- `seal.ts` — HPKE-seals a payload to the engine's X25519 key, under `dslSealInfo(network, aa)`'s account- and chain-bound domain tag; `channel.ts` — the request/response variant `/user/recover` rides on, which also exports the key its reply is sealed under.
 - `recover.ts` — the read-back's wire types, plus `recoverResponseDigest` and `assertRecoverResponseSignedByEngine`: the engine's signature over its own reply, rebuilt and checked off-chain.
 - `grant.ts` — `buildDelegation`, `delegationGrantHash`, `delegationTypedData`: constructs and hashes a delegation grant per the vendored Delegation Framework's EIP-712 layout.
 - `abi.ts` — the contract fragments the operation builders encode against, transcribed from `core/contracts/src/`.
@@ -44,7 +44,7 @@ Never hand-edit `test/vectors.json` — the Rust test (`core/client/tests/vector
 
 The `/user/recover` reply's digest is frozen the same way but outside that file, since its authority is `core/engine/src/sign.rs`: Rust pins the canonical JSON and the digest over a fixed state, and `test/recover.test.ts` pins the same digest.
 
-**The HPKE ciphertext has no vector, and is not claimed to.** `seal.ts` is checked for the envelope's shape and for being randomised per call; a known-answer test over the ciphertext would need a fixed ephemeral key that the sealing API deliberately does not accept. The `info` the seal runs under does have one (`dslSealInfo`), because it is a derivation the two sides must agree on byte for byte: the tag prefix followed by the owning wallet's 20 address bytes.
+**The HPKE ciphertext is pinned on the opening leg only.** Sealing is checked for the envelope's shape and for being randomised per call, since a known-answer test over a ciphertext this package produced would need a fixed ephemeral key the sealing API deliberately does not accept. Opening needs none, so `test/seal.test.ts` decrypts the envelope the `dslSealEnvelope` entry carries — its recipient secret, its `xlayer-mainnet` tag — and the two implementations have to agree on the HPKE suite and on the envelope's exact bytes. `SealedEnvelope::to_bytes`'s length-prefixed framing is not pinned here, because nothing on this side parses it. The `info` the seal runs under has a vector of its own (`dslSealInfo`), because it is a derivation the two sides must agree on byte for byte: the tag prefix, the chain's canonical token, a `/`, and the owning account's 20 address bytes. It is pinned per network, since the token is inside the tag.
 
 ## Scripts
 

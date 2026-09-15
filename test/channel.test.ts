@@ -9,7 +9,7 @@ import { dslSealInfo, seal, suite } from "../src/seal";
  * recipient's own X25519 key, so it can do what `channel::open_request` does —
  * rebuild the HPKE context from the envelope and export the same response key.
  * What that proves is that this SDK's half of the exchange is self-consistent
- * under any `info` tag, including a DSL push's wallet-bound one.
+ * under any `info` tag, including a DSL push's account- and chain-bound one.
  *
  * What it deliberately does NOT prove is that TypeScript and Rust export the
  * same key from the same context. HPKE seals are randomised, so no fixture can
@@ -19,6 +19,7 @@ import { dslSealInfo, seal, suite } from "../src/seal";
 const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
 const RESPONSE_KEY_LEN = 32;
 const AA = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
+const NETWORK = "anvil";
 
 /** Stand in for the engine: open `env` under `info` and export the reply key. */
 async function engineResponseKey(recipientKey: CryptoKey | CryptoKeyPair, env: { kem_pk: number[]; ct: number[] }, info: Uint8Array) {
@@ -42,10 +43,10 @@ async function sealReply(responseKey: ArrayBuffer, body: Uint8Array) {
 }
 
 describe("sealRequest", () => {
-  it("carries the payload and yields a key that opens the reply, under a DSL push's wallet-bound tag", async () => {
+  it("carries the payload and yields a key that opens the reply, under a DSL push's account-bound tag", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const info = dslSealInfo(AA);
+    const info = dslSealInfo(NETWORK, AA);
     const body = new TextEncoder().encode("salt‖yaml");
 
     const { sealed, secret } = await sealRequest(enginePubkey, info, body);
@@ -64,7 +65,7 @@ describe("sealRequest", () => {
     // client-only change.
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const info = dslSealInfo(AA);
+    const info = dslSealInfo(NETWORK, AA);
     const body = new TextEncoder().encode("same payload");
 
     const oneWay = await seal(enginePubkey, info, body);
@@ -80,7 +81,7 @@ describe("sealRequest", () => {
   it("binds the reply to one request — another push's secret opens nothing", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const info = dslSealInfo(AA);
+    const info = dslSealInfo(NETWORK, AA);
 
     const first = await sealRequest(enginePubkey, info, new TextEncoder().encode("push A"));
     const second = await sealRequest(enginePubkey, info, new TextEncoder().encode("push B"));
@@ -92,21 +93,30 @@ describe("sealRequest", () => {
   });
 
   it("separates the two request tags — a recover context does not open a DSL push", async () => {
-    // The whole reason the tag is a parameter: a DSL push stays wallet-bound
-    // while sharing this channel with `/user/recover`.
+    // The whole reason the tag is a parameter: a DSL push stays bound to its
+    // account and chain while sharing this channel with `/user/recover`.
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
 
-    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(AA), new TextEncoder().encode("a document"));
+    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
     await expect(engineResponseKey(keyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO)).rejects.toThrow();
   });
 
-  it("binds the wallet — a push sealed for one wallet does not open as another's", async () => {
+  it("binds the account — a push sealed for one account does not open as another's", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
 
-    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(AA), new TextEncoder().encode("a document"));
-    const other = dslSealInfo("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
+    const other = dslSealInfo(NETWORK, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     await expect(engineResponseKey(keyPair.privateKey, sealed, other)).rejects.toThrow();
+  });
+
+  it("binds the chain — a push sealed for one network does not open at another's engine", async () => {
+    const keyPair = await suite.kem.generateKeyPair();
+    const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
+
+    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
+    const elsewhere = dslSealInfo("xlayer-mainnet", AA);
+    await expect(engineResponseKey(keyPair.privateKey, sealed, elsewhere)).rejects.toThrow();
   });
 });

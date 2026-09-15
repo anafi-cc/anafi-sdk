@@ -1,5 +1,6 @@
 import { bytesToHex, decodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
+import vectors from "./vectors.json";
 import { MULTISIG_DELEGATOR_ABI } from "../src/abi";
 import { ACTIVITY_REQUEST_TIMEOUT_MS } from "../src/activity";
 import { sealRequest } from "../src/channel";
@@ -7,6 +8,7 @@ import { createAnafiClient } from "../src/client";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash } from "../src/grant";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
+import { NETWORK_CHAIN_IDS, type Network } from "../src/types";
 import type { UserOpV07 } from "../src/userop";
 
 const AA = `0x${"aa".repeat(20)}` as `0x${string}`;
@@ -112,6 +114,7 @@ function makeClient(fetchMock: ReturnType<typeof vi.fn>, walletClient: unknown, 
   return createAnafiClient({
     backendUrl: "http://backend",
     chainId: 31337,
+    network: "anvil",
     logScan,
     addresses: {
       anafiRegistry: ANAFI_REGISTRY,
@@ -614,6 +617,70 @@ describe("wallet address", () => {
   });
 });
 
+describe("the config's chain", () => {
+  it("is refused when the token and the chain id name different chains", () => {
+    // The pair type-checks: both fields are well-formed, they just disagree.
+    // Unchecked, this client would sign under X Layer's EIP-712 domains and
+    // seal its documents under anvil's tag, and the first thing to notice
+    // would be the engine refusing an envelope it cannot open.
+    expect(() =>
+      createAnafiClient({
+        backendUrl: "http://backend",
+        chainId: 196,
+        network: "anvil",
+        addresses: {
+          anafiRegistry: ANAFI_REGISTRY,
+          dslRegistry: DSL_REGISTRY,
+          walletFactory: WALLET_FACTORY,
+          caveatEnforcer: CAVEAT_ENFORCER,
+          entryPoint: ENTRY_POINT,
+          paymaster: PAYMASTER,
+        },
+        publicClient: makeDispatchingPublicClient() as never,
+        walletClient: recordingWallet() as never,
+        fetchImpl: vi.fn() as never,
+      }),
+    ).toThrow(/network anvil is chain 31337, not the configured chainId 196/);
+  });
+
+  it("is refused as an unknown token when the network is outside the union, not as a mismatch against no chain", () => {
+    // The cast is the point: TypeScript refuses this token at the call site, so
+    // the guard is what a plain-JS consumer of the published package hits. A
+    // near miss is the dangerous one, and the chain-id compare cannot report it
+    // honestly — there is no table entry to compare against, so it would call
+    // the token a chain of `undefined` instead of a token no deployment knows.
+    const build = () =>
+      createAnafiClient({
+        backendUrl: "http://backend",
+        chainId: 196,
+        network: "xlayermainnet" as unknown as Network,
+        addresses: {
+          anafiRegistry: ANAFI_REGISTRY,
+          dslRegistry: DSL_REGISTRY,
+          walletFactory: WALLET_FACTORY,
+          caveatEnforcer: CAVEAT_ENFORCER,
+          entryPoint: ENTRY_POINT,
+          paymaster: PAYMASTER,
+        },
+        publicClient: makeDispatchingPublicClient() as never,
+        walletClient: recordingWallet() as never,
+        fetchImpl: vi.fn() as never,
+      });
+    expect(build).toThrow(/network must be one of .*xlayer-mainnet.*, got "xlayermainnet"/);
+    expect(build).not.toThrow(/is chain undefined/);
+  });
+
+  it("pairs every token with the chain id Rust gives it", () => {
+    // `NETWORK_CHAIN_IDS` is this package's copy of `Network::chain_id()`, and
+    // the check above is only as good as that copy: a wrong id here refuses
+    // the honest config and accepts the mismatched one. The vector map is
+    // generated from the enum, so a chain added or renumbered in Rust reds
+    // this test rather than reaching a browser.
+    const expected = Object.fromEntries(Object.entries(vectors.networkChainIds).map(([network, chainId]) => [network, Number(chainId)]));
+    expect(NETWORK_CHAIN_IDS).toEqual(expected);
+  });
+});
+
 describe("readActiveGrant", () => {
   const grantA = { hash: `0x${"a1".repeat(32)}` as `0x${string}`, delegation: { delegator: AA, salt: "1" } };
   const grantB = { hash: `0x${"b2".repeat(32)}` as `0x${string}`, delegation: { delegator: AA, salt: "2" } };
@@ -757,7 +824,7 @@ describe("a stage push the engine refuses", () => {
     const recipient = await suite.createRecipientContext({
       recipientKey: engine.privateKey,
       enc: new Uint8Array(sealed.kem_pk),
-      info: dslSealInfo(AA),
+      info: dslSealInfo("anvil", AA),
     });
     await recipient.open(new Uint8Array(sealed.ct));
     return recipient.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LEN);
@@ -822,7 +889,7 @@ describe("a stage push the engine refuses", () => {
       await expect(
         commitAgainstRefusal(async (engine) => {
           const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(engine.publicKey));
-          const other = await sealRequest(enginePubkey, dslSealInfo(AA), new TextEncoder().encode("a different push"));
+          const other = await sealRequest(enginePubkey, dslSealInfo("anvil", AA), new TextEncoder().encode("a different push"));
           return invalidDslBody(await engineResponseKey(engine, other.sealed), { message: "not for you" });
         }),
       ).rejects.toThrow(/failed: 422/);

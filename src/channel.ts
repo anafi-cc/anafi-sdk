@@ -19,10 +19,11 @@ import { suite, type SealedEnvelope } from "./seal";
  *
  * The request tag is the caller's to choose, because two routes ride this
  * channel under two different tags. `POST /user/recover` uses the constant
- * below. A DSL push passes `dslSealInfo(aa)` from `seal.ts` instead, so that its
- * envelope stays bound to one wallet while still earning a reply leg — see
- * `core/common/src/channel.rs`. The export tag stays a single constant across
- * both: it labels an export from a context the request tag already separated.
+ * below. A DSL push passes `dslSealInfo(network, aa)` from `seal.ts` instead, so
+ * that its envelope stays bound to one account on one chain while still earning
+ * a reply leg — see `core/common/src/channel.rs`. The export tag stays a single
+ * constant across both: it labels an export from a context the request tag
+ * already separated.
  */
 export const CONFIDENTIAL_CALL_REQUEST_INFO = new TextEncoder().encode("anafi/confidential-call/req/v1");
 const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
@@ -50,8 +51,8 @@ export interface ResponseSecret {
  *
  * Mirrors `channel::seal_request`: one HPKE seal under `info`, then an export
  * from the resulting context. Pass {@link CONFIDENTIAL_CALL_REQUEST_INFO} for
- * `/user/recover`, or `dslSealInfo(aa)` for a DSL push; the opening end must use
- * the same bytes, and a mismatch fails silently until it gets there.
+ * `/user/recover`, or `dslSealInfo(network, aa)` for a DSL push; the opening end
+ * must use the same bytes, and a mismatch fails silently until it gets there.
  *
  * The envelope this produces is byte-identical to what `seal()` produces for the
  * same `(key, info, payload)` — the export reads the HPKE context rather than

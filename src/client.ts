@@ -6,7 +6,7 @@ import { buildDelegation, delegationGrantHash, delegationTypedData, type Delegat
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
 import { dslSealInfo, seal, type SealedEnvelope } from "./seal";
-import type { Hex } from "./types";
+import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network } from "./types";
 import {
   activateGrantOp,
   assertSponsoredUnchanged,
@@ -111,6 +111,18 @@ export interface AnafiClientConfig {
    * only source for the domain's `chainId`.
    */
   chainId: number;
+  /**
+   * The chain this client talks to, as its canonical token ({@link Network}).
+   *
+   * Required, because every rule commit seals its document under a tag that
+   * carries the token ({@link dslSealInfo}): a client without one could not
+   * produce an envelope the engine opens, and a client naming another chain
+   * seals for a deployment that refuses it. It must name the same chain as
+   * {@link AnafiClientConfig.chainId} — {@link createAnafiClient} refuses the
+   * pair otherwise, since the two are one fact and only one of them reaches
+   * the seal.
+   */
+  network: Network;
   /**
    * The domain a SIWE `/recover` message must carry, which must equal the
    * engine's configured `siwe_client_domain`. EIP-4361's `domain` is the
@@ -421,7 +433,34 @@ async function openDslRefusal(secret: ResponseSecret, errorBody: string): Promis
   }
 }
 
+/**
+ * Rejects a config whose `network` is not a known token, or whose `network`
+ * and `chainId` name different chains.
+ *
+ * The two are one fact spelled twice — the token goes into the DSL seal's
+ * domain tag, the chain id into every EIP-712 domain the client signs under and
+ * cross-checks against chain — so a mismatched pair type-checks and then
+ * produces envelopes the engine on `chainId`'s chain cannot open, with nothing
+ * failing until a `422` reaches the browser. Checked at construction, where
+ * both values are in hand, rather than at the first seal.
+ *
+ * Membership comes first, so a token from outside the union — reachable only
+ * from JavaScript, which the union cannot constrain — is refused as an unknown
+ * network rather than as a mismatch against the `undefined` its table lookup
+ * returns.
+ */
+function assertNetworkMatchesChainId(network: Network, chainId: number): void {
+  if (!(NETWORKS as readonly string[]).includes(network)) {
+    throw new Error(`network must be one of ${NETWORKS.join(", ")}, got ${JSON.stringify(network)}`);
+  }
+  const expected = NETWORK_CHAIN_IDS[network];
+  if (expected !== chainId) {
+    throw new Error(`network ${network} is chain ${expected}, not the configured chainId ${chainId}`);
+  }
+}
+
 export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
+  assertNetworkMatchesChainId(cfg.network, cfg.chainId);
   const fetchImpl = cfg.fetchImpl ?? fetch;
 
   /**
@@ -751,12 +790,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /** Seal a staged push — the bare lane's `0x00 ‖ salt ‖ yaml` frame — to the
-   * engine's on-chain key, under `aa`'s seal tag.
+   * engine's on-chain key, under this client's `(network, aa)` seal tag.
    *
-   * `aa` is the wallet the document is being staged for. It goes into the HPKE
-   * `info` ({@link dslSealInfo}), so the engine opens this envelope only when
-   * the request it arrives in names that same wallet — a captured push cannot
-   * be re-filed under anyone else's.
+   * `aa` is the account the document is being staged for. It goes into the HPKE
+   * `info` ({@link dslSealInfo}) beside this client's chain, so the engine opens
+   * this envelope only when the request it arrives in names that same account,
+   * and only at a deployment on that chain — a captured push cannot be re-filed
+   * under anyone else's, nor replayed at another chain's engine.
    *
    * No signature wrapper: the push is unauthenticated by design (§9.1 step 2).
    * The owner's authority over this document arrives later, as the account
@@ -773,7 +813,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * cannot be recovered once dropped. */
   async function sealDsl(aa: Hex, yaml: string, salt: Hex): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
     const enginePubkey = await readEngineEncKey();
-    return sealRequest(enginePubkey, dslSealInfo(aa), dslStagePayload(salt, yaml));
+    return sealRequest(enginePubkey, dslSealInfo(cfg.network, aa), dslStagePayload(salt, yaml));
   }
 
   /**

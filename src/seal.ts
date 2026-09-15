@@ -1,7 +1,7 @@
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 import { getAddress, hexToBytes } from "viem";
-import type { Hex } from "./types";
+import { NETWORKS, type Hex, type Network } from "./types";
 
 /**
  * The HPKE suite the engine opens with — exported because `channel.ts`'s
@@ -26,32 +26,43 @@ export const suite = new CipherSuite({
  *
  * A DSL is the only thing this SDK ever seals. A delegation grant is public
  * chain state — the wallet publishes the whole signed struct in `activateGrant`
- * calldata — so the old `anafi/delegation-seal/v1` tag has no payload left to
- * protect and is gone from both sides.
+ * calldata — so there is no grant-seal tag.
+ *
+ * The prefix carries no version. The tag already changes shape whenever what it
+ * names changes, which is what puts the account-only tag that preceded this one
+ * permanently out of reach.
  */
-const DSL_SEAL_INFO_PREFIX = new TextEncoder().encode("anafi/dsl-seal/v1");
+const DSL_SEAL_INFO_PREFIX = "anafi/dsl-seal/";
 
 /**
- * The HPKE `info` a DSL sealed for `aa` is sealed under: the prefix above
- * followed by the wallet's 20 raw address bytes. Mirrors
- * `core/common/src/seal.rs`'s `dsl_seal_info`, and the two are pinned against
- * each other by `test/vectors.json`'s `dslSealInfo` entry.
+ * The HPKE `info` a DSL sealed for `aa` on `network` is sealed under: the prefix
+ * above, the network's token, a `/`, and the account's 20 raw address bytes.
+ * Mirrors `core/common/src/seal.rs`'s `dsl_seal_info`, and the two are pinned
+ * against each other by `test/vectors.json`'s `dslSealInfo` entry, which carries
+ * one tag per network.
  *
- * Binding the wallet into the tag is what makes a sealed document openable
- * under one wallet only: the engine derives the same `info` from the `aa` a
+ * Binding the account into the tag is what makes a sealed document openable
+ * under one account only: the engine derives the same `info` from the `aa` a
  * request names, which travels outside the envelope, so a document re-posted
- * under someone else's wallet does not decrypt at all. Pass the wallet the
- * document is being staged or committed for — a wrong `aa` produces a
- * ciphertext the engine refuses rather than one it files elsewhere.
+ * under someone else's account does not decrypt at all. The network is bound for
+ * the same reason one step out — the same 20 bytes are a different account on a
+ * different chain, so a push meant for one deployment must not open at another.
+ * Pass the pair the document is being staged or committed for; a wrong one
+ * produces a ciphertext the engine refuses rather than one it files elsewhere.
  *
- * `getAddress` is the pre-decode shape guard here, the address-shaped
- * counterpart of `dsl.ts`'s `assertBytes32Hex`: it rejects anything that is not
- * 40 hex characters before viem's `hexToBytes` gets a chance to left-pad an
- * odd-length string into a plausible-looking 20 bytes.
+ * Both arguments get a pre-decode guard, the counterpart of `dsl.ts`'s
+ * `assertBytes32Hex`: `getAddress` rejects anything that is not 40 hex
+ * characters before viem's `hexToBytes` can left-pad an odd-length string into
+ * a plausible-looking 20 bytes, and `network` is checked against
+ * {@link NETWORKS} so a caller reaching this from outside TypeScript cannot
+ * seal under a token no deployment answers to.
  */
-export function dslSealInfo(aa: Hex): Uint8Array {
-  const addressBytes = hexToBytes(getAddress(aa));
-  return new Uint8Array([...DSL_SEAL_INFO_PREFIX, ...addressBytes]);
+export function dslSealInfo(network: Network, aa: Hex): Uint8Array {
+  if (!(NETWORKS as readonly string[]).includes(network)) {
+    throw new Error(`network must be one of ${NETWORKS.join(", ")}, got ${JSON.stringify(network)}`);
+  }
+  const tag = new TextEncoder().encode(`${DSL_SEAL_INFO_PREFIX}${network}/`);
+  return new Uint8Array([...tag, ...hexToBytes(getAddress(aa))]);
 }
 
 /**

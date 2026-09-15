@@ -1,6 +1,45 @@
 export type Hex = `0x${string}`;
 
 /**
+ * Every chain Anafi names — the values behind {@link Network}, for a caller
+ * that enumerates the set or tests a runtime string against it. Rust's
+ * `Network::ALL` (`core/common/src/network.rs`) owns the set, and
+ * `test/vectors.json` is what pins this copy equal to it.
+ */
+export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum-mainnet", "xlayer-mainnet", "xlayer-testnet"] as const;
+
+/**
+ * A chain's canonical token, spelled exactly as `anafi_common::Network` writes
+ * it — the one string clap, serde and `Display` all encode a variant to.
+ *
+ * The set is closed, and Rust owns it: a spelling outside `Network::ALL` names
+ * no deployment. The DSL seal's domain tag carries this token (`seal.ts`'s
+ * `dslSealInfo`), so a near miss like `xlayermainnet` produces an envelope no
+ * engine can open; the union is what makes that a type error here rather than
+ * an opaque `422` in a browser.
+ */
+export type Network = (typeof NETWORKS)[number];
+
+/**
+ * Each chain's EVM chain id, mirroring `Network::chain_id()`
+ * (`core/common/src/network.rs`) and pinned against it by `test/vectors.json`'s
+ * `networkChainIds` entry.
+ *
+ * A client config names its chain twice — a chain id, for the EIP-712 domains
+ * it cross-checks, and a token, for the seal tag — and this table is what
+ * `client.ts`'s `createAnafiClient` pairs the two against. Without it a
+ * mismatched pair type-checks and yields envelopes sealed for one chain under
+ * signatures valid on another.
+ */
+export const NETWORK_CHAIN_IDS: Record<Network, number> = {
+  anvil: 31337,
+  "ethereum-sepolia": 11155111,
+  "ethereum-mainnet": 1,
+  "xlayer-mainnet": 196,
+  "xlayer-testnet": 1952,
+};
+
+/**
  * The incoming-amount filter the Routing form exposes.
  *
  * - `anyTx` emits **no** `trigger.value` at all, and an `incoming_tx` names its
