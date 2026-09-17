@@ -96,3 +96,38 @@ export const ENTRY_POINT_ABI = parseAbi(["function getNonce(address sender, uint
 
 /** The one ERC-20 call the send flow wraps. */
 export const ERC20_ABI = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
+
+/**
+ * A Safe account, in the entry points the Safe leg reaches for — every one of
+ * them shared by v1.3.0 and later.
+ *
+ * `execTransaction` is the whole of the owner door: it carries the owners'
+ * signatures and the Safe checks them itself, so this SDK builds its arguments
+ * and never holds authority over the account. The module calls travel *inside*
+ * it, as records of a batch, which is why they are declared here rather than
+ * called directly.
+ */
+export const SAFE_ABI = parseAbi([
+  "function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool success)",
+  "function enableModule(address module)",
+  "function disableModule(address prevModule, address module)",
+  "function isModuleEnabled(address module) view returns (bool)",
+  // Newest-first from `start`, plus the cursor to continue from. Read to find
+  // the predecessor `disableModule` takes, which is a position in this list
+  // rather than a property of the module.
+  "function getModulesPaginated(address start, uint256 pageSize) view returns (address[] array, address next)",
+  "function isOwner(address owner) view returns (bool)",
+  "function nonce() view returns (uint256)",
+]);
+
+/** `AnafiSafeModule` — the grant an account records at the module, and the
+ * grant record itself, which is the whole of the Safe leg's delegation state. */
+export const ANAFI_SAFE_MODULE_ABI = parseAbi([
+  "function enable(address avatar)",
+  "function disable()",
+  "function grants(address account) view returns (bool enabled, address avatar)",
+]);
+
+/** Safe's `MultiSend` batcher: the one call that carries several owner-door
+ * records under a single owner signature. */
+export const SAFE_MULTI_SEND_ABI = parseAbi(["function multiSend(bytes transactions) payable"]);

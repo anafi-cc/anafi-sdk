@@ -1,10 +1,31 @@
-import { bytesToHex, getAbiItem, hexToBytes, type AbiEvent } from "viem";
-import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, ANAFI_WALLET_FACTORY_ABI, DELEGATION_MANAGER_ABI, EIP712_DOMAIN_ABI, ENTRY_POINT_ABI } from "./abi";
+import { bytesToHex, encodeFunctionData, getAbiItem, hexToBytes, zeroAddress, type AbiEvent } from "viem";
+import {
+  ANAFI_DSL_REGISTRY_ABI,
+  ANAFI_REGISTRY_ABI,
+  ANAFI_SAFE_MODULE_ABI,
+  ANAFI_WALLET_FACTORY_ABI,
+  DELEGATION_MANAGER_ABI,
+  EIP712_DOMAIN_ABI,
+  ENTRY_POINT_ABI,
+  SAFE_ABI,
+} from "./abi";
+import { discoverAccounts as fetchAccountSuggestions, type DiscoverAccountsResponse } from "./accounts";
 import { getActivity, type ActivityItem } from "./activity";
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertRecoverResponseSignedByEngine, type RecoveredUserState, type RecoverResponsePayload } from "./recover";
+import {
+  buildSafeBatchTransaction,
+  buildSafeCallTransaction,
+  execTransactionCalldata,
+  previousSafeModule,
+  safeModuleGrantLegs,
+  safeModuleRevocationLegs,
+  safeTxTypedData,
+  SAFE_MODULE_LIST_SENTINEL,
+  type SafeTransaction,
+} from "./safe";
 import { dslSealInfo, seal, type SealedEnvelope } from "./seal";
 import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network } from "./types";
 import {
@@ -42,15 +63,38 @@ export interface AnafiClientAddresses {
   /** The verifying paymaster every sponsored op names, and the address the
    * sponsor's response is checked against (see `assertSponsoredUnchanged`). */
   paymaster: Hex;
+  /**
+   * The Safe leg's contracts, where the deployment serves that leg.
+   *
+   * Absent is a first-class state, not a misconfiguration: the module is
+   * Anafi's to deploy and `MultiSend` is the chain's own, so a live deployment
+   * can predate either. Every Safe call refuses with a named error when it is
+   * absent rather than reaching for a zero address.
+   */
+  safe?: SafeLegAddresses;
+}
+
+/** The contracts the Safe leg's owner-door calls target. */
+export interface SafeLegAddresses {
+  /** `AnafiSafeModule` — the module an account enables at its Safe door. */
+  anafiSafeModule: Hex;
+  /** Safe's `MultiSend`, which the grant and revocation batches delegatecall.
+   * A public chain carries the canonical v1.3.0+ deployment; a local chain
+   * carries whatever the stack deployed. */
+  multiSend: Hex;
 }
 
 /**
- * The one viem `PublicClient` method this SDK calls. Kept minimal (rather than
- * importing viem's full `PublicClient` type) so a test can stub it with a bare
- * `{ readContract }` object instead of standing up a real client.
+ * The viem `PublicClient` methods this SDK calls. Kept to those, rather than
+ * importing viem's full `PublicClient` type, so a test can stub it with a bare
+ * object instead of standing up a real client.
  */
 export interface AnafiPublicClient {
   readContract(args: { address: Hex; abi: readonly unknown[]; functionName: string; args?: readonly unknown[] }): Promise<unknown>;
+  /** The code at an address, `undefined` where the node reported none — the
+   * read behind {@link AnafiClient.isWalletDeployed}. Typed as viem's own
+   * `getCode` answers it. */
+  getCode(args: { address: Hex }): Promise<Hex | undefined>;
   /**
    * Needed by {@link AnafiClient.readActiveGrant}: `activateGrant` writes
    * no storage, so a wallet's grants are readable only as logs.
@@ -333,12 +377,53 @@ export interface OnChainDsl {
   version: number;
 }
 
+/** `POST /api/safe/sponsor_exec`'s response — `core/client/src/api.rs`'s
+ * `SponsorSafeExecResp`. `success` is the inner call's outcome under a Safe
+ * that chose not to revert for it. */
+export interface SponsoredSafeExecResult {
+  txHash: Hex;
+  success: boolean;
+}
+
+/** The Safe leg's grant, as the module records it. `enabled` false is the
+ * whole of "this Safe has not granted Anafi", since the module's own state is
+ * the grant — there is no struct anywhere else. */
+export interface SafeModuleGrant {
+  enabled: boolean;
+  /** What each redemption leg executes against: the Safe itself, or a
+   * Zodiac-style modifier in front of it. */
+  avatar: Hex;
+}
+
+/**
+ * Submits one owner-door transaction from the Safe owner's own account, and
+ * resolves once it has landed successfully.
+ *
+ * Supplied by the caller rather than driven through this SDK's wallet client,
+ * because sending a transaction — unlike signing one — is the wallet library's
+ * own surface, and the caller already holds it. A submitter must reject rather
+ * than resolve when the transaction reverts: the flows here report success on
+ * resolution.
+ */
+export type SafeOwnerSubmitter = (call: { to: Hex; data: Hex }) => Promise<Hex>;
+
+/** The rule commit a Safe makes through its own owner door — self-funded,
+ * because committing is not a call the deployment's payment policy funds. */
+export interface CommitDslFromSafeParams {
+  safe: Hex;
+  yaml: string;
+  salt: Hex;
+  /** How the owner-signed `execTransaction` reaches the chain. */
+  submit: SafeOwnerSubmitter;
+}
+
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
   /** The deterministic CREATE2 address of `eoa`'s wallet, whether or not it is
    * deployed — the address onboarding names as `sender` before deploying it. */
   predictWallet(eoa: Hex): Promise<Hex>;
-  /** Whether that wallet already has code. */
+  /** Whether that wallet already has code. Throws where the read failed
+   * rather than answering `false`, which is a claim about the account. */
   isWalletDeployed(aa: Hex): Promise<boolean>;
   /** The wallet's committed DSL commitment and version, or `null` if it has
    * never committed one. The hash alone — the plaintext is confidential and
@@ -358,6 +443,21 @@ export interface AnafiClient {
   revokeGrant(params: RevokeGrantParams): Promise<GrantRevocationSubmitResult>;
   send(params: SendParams): Promise<SendSubmitResult>;
   getActivity(aa: Hex): Promise<ActivityItem[]>;
+  /** The accounts this EOA might want to use, from every source the backend
+   * has. Advisory: nothing here authorizes anything, and every action on one
+   * of these addresses is authorized by that account's own signers. */
+  discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
+  /** The grant `safe` has recorded at Anafi's module — the Safe leg's
+   * counterpart of {@link AnafiClient.readActiveGrant}. */
+  readSafeModuleGrant(safe: Hex): Promise<SafeModuleGrant>;
+  /** Grant Anafi over `safe`: one owner signature over the enable batch, which
+   * the backend relays and pays for. */
+  enableSafeModule(params: { safe: Hex; avatar?: Hex }): Promise<SponsoredSafeExecResult>;
+  /** End that grant, through the same door and the same sponsored relay. */
+  disableSafeModule(params: { safe: Hex }): Promise<SponsoredSafeExecResult>;
+  /** Commit a rule for `safe` through its owner door — the Safe leg's
+   * {@link AnafiClient.commitDsl}. */
+  commitDslFromSafe(params: CommitDslFromSafeParams): Promise<DslCommitSubmitResult>;
 }
 
 type Eip712DomainResult = readonly [Hex, string, string, bigint, Hex, Hex, readonly bigint[]];
@@ -374,6 +474,15 @@ const REASONABLE_ATTESTATION_WINDOW_SECS = 3600;
 
 /** Liveness backstop for every backend call — see `postJson`. */
 const REQUEST_TIMEOUT_MS = 180_000;
+
+/** How many modules one `getModulesPaginated` read asks for. Comfortably past
+ * what any Safe a person operates carries, so the walk below is one call in
+ * every ordinary case. */
+const SAFE_MODULE_PAGE_SIZE = 50n;
+
+/** How many pages that walk will read before it answers with what it has —
+ * the bound that keeps a malformed list from looping forever. */
+const SAFE_MODULE_PAGE_LIMIT = 20;
 
 /**
  * Calls `onStep` and never lets it derail the flow it is only meant to observe.
@@ -632,17 +741,17 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * Whether the wallet exists yet, probed through a call the wallet only
-   * answers once deployed (`AnafiDslRegistry.commitments` would answer for any
-   * address, so it cannot serve here). A revert means no code.
+   * Whether the wallet exists yet, read as the code at its address.
+   *
+   * **Answers `false` only for an address a node reported no code at, and
+   * throws for every read that did not answer.** The two are different facts:
+   * an RPC blip, a 429, a timeout or a hostile provider reported as "no code"
+   * reads to every caller as an account that can have granted nothing, which
+   * takes the controls over a live grant off the page.
    */
   async function isWalletDeployed(aa: Hex): Promise<boolean> {
-    try {
-      await cfg.publicClient.readContract({ address: aa, abi: EIP712_DOMAIN_ABI, functionName: "eip712Domain" });
-      return true;
-    } catch {
-      return false;
-    }
+    const code = await cfg.publicClient.getCode({ address: aa });
+    return code !== undefined && code !== "0x";
   }
 
   /**
@@ -1105,6 +1214,139 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return getActivity(cfg.backendUrl, aa, fetchImpl);
   }
 
+  /** The Safe leg's contracts, or a refusal naming what this deployment does
+   * not serve. */
+  function requireSafeAddresses(): SafeLegAddresses {
+    if (!cfg.addresses.safe) {
+      throw new Error("this deployment does not serve the Safe leg: `addresses.safe` names no AnafiSafeModule or MultiSend");
+    }
+    return cfg.addresses.safe;
+  }
+
+  async function discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse> {
+    return fetchAccountSuggestions(cfg.backendUrl, eoa, fetchImpl);
+  }
+
+  /** The Safe's own transaction counter, which every owner signature is bound
+   * to and which one landed transaction invalidates. */
+  async function readSafeNonce(safe: Hex): Promise<bigint> {
+    return (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "nonce" })) as bigint;
+  }
+
+  async function readSafeModuleGrant(safe: Hex): Promise<SafeModuleGrant> {
+    const { anafiSafeModule } = requireSafeAddresses();
+    const [enabled, avatar] = (await cfg.publicClient.readContract({
+      address: anafiSafeModule,
+      abi: ANAFI_SAFE_MODULE_ABI,
+      functionName: "grants",
+      args: [safe],
+    })) as [boolean, Hex];
+    return { enabled, avatar };
+  }
+
+  /**
+   * Sign `tx` as an owner and hand it to the backend's sponsored relay.
+   *
+   * The backend adds no authority and cannot: the Safe checks the owners'
+   * signatures itself. What it decides is whether it will *pay*, which is why
+   * only the module's own enable and disable calls travel this way.
+   */
+  async function sponsorSafeExec(safe: Hex, tx: SafeTransaction): Promise<SponsoredSafeExecResult> {
+    const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
+    return (await postJson("/api/safe/sponsor_exec", {
+      network: cfg.network,
+      account: safe,
+      execTransactionCalldata: execTransactionCalldata(tx, signature),
+    })) as SponsoredSafeExecResult;
+  }
+
+  async function enableSafeModule(params: { safe: Hex; avatar?: Hex }): Promise<SponsoredSafeExecResult> {
+    const { anafiSafeModule, multiSend } = requireSafeAddresses();
+    const legs = safeModuleGrantLegs(params.safe, anafiSafeModule, params.avatar ?? zeroAddress);
+    return sponsorSafeExec(params.safe, buildSafeBatchTransaction(multiSend, legs, await readSafeNonce(params.safe)));
+  }
+
+  /**
+   * End the grant, clearing it at the module and removing it from the Safe's
+   * module door in one owner-signed batch.
+   *
+   * `disableModule` takes the module's *predecessor* in the Safe's linked
+   * list, which is a position rather than a property, so the list is read
+   * rather than assumed. A module the list does not hold is refused here: the
+   * batch would revert on chain, and "already not enabled" is a state worth
+   * naming rather than a transaction worth spending.
+   */
+  async function disableSafeModule(params: { safe: Hex }): Promise<SponsoredSafeExecResult> {
+    const { anafiSafeModule, multiSend } = requireSafeAddresses();
+    const prevModule = previousSafeModule(await readSafeModules(params.safe), anafiSafeModule);
+    if (!prevModule) {
+      throw new Error(`${params.safe} does not have Anafi's module enabled, so there is nothing to disable`);
+    }
+    const legs = safeModuleRevocationLegs(params.safe, anafiSafeModule, prevModule);
+    return sponsorSafeExec(params.safe, buildSafeBatchTransaction(multiSend, legs, await readSafeNonce(params.safe)));
+  }
+
+  /**
+   * The Safe's enabled modules, newest first, walked to the end of its linked
+   * list.
+   *
+   * Paged because `getModulesPaginated` is, and accumulated across pages
+   * rather than judged page by page: the predecessor of a page's first entry
+   * is the previous page's last, so a per-page answer would name the list's
+   * sentinel for a module that is not first at all.
+   */
+  async function readSafeModules(safe: Hex): Promise<Hex[]> {
+    const modules: Hex[] = [];
+    let cursor: Hex = SAFE_MODULE_LIST_SENTINEL;
+    for (let page = 0; page < SAFE_MODULE_PAGE_LIMIT; page += 1) {
+      const [entries, next] = (await cfg.publicClient.readContract({
+        address: safe,
+        abi: SAFE_ABI,
+        functionName: "getModulesPaginated",
+        args: [cursor, SAFE_MODULE_PAGE_SIZE],
+      })) as [Hex[], Hex];
+      modules.push(...entries);
+      // Safe ends the walk at the list's sentinel, and at the zero address
+      // when the page ran out exactly.
+      if (entries.length === 0 || next === SAFE_MODULE_LIST_SENTINEL || next === zeroAddress) return modules;
+      cursor = next;
+    }
+    return modules;
+  }
+
+  /**
+   * Commit a rule for a Safe through its own owner door.
+   *
+   * Staging is the same relay every wallet uses — the document is sealed to
+   * the engine and the backend forwards it unopened — and the difference is
+   * only what carries the commitment on chain: an `execTransaction` the owner
+   * signs and submits, self-funded, because committing is not a call the
+   * deployment's payment policy funds.
+   */
+  async function commitDslFromSafe(params: CommitDslFromSafeParams): Promise<DslCommitSubmitResult> {
+    const { safe, yaml, salt, submit } = params;
+    const { sealed, secret } = await sealDsl(safe, yaml, salt);
+    const staged = (await postJson(`/api/wallets/${safe}/dsl/commit/stage`, { sealed })) as {
+      commitment: Hex;
+      engineSig: Hex;
+      dslVersion: number;
+      attestationValidUntil: number;
+      sealedWarnings?: SealedResponse;
+    };
+    verifyDslEcho("commitDslFromSafe", staged.commitment, staged.attestationValidUntil, salt, yaml);
+    const warnings = await openDslWarnings(secret, staged.sealedWarnings);
+
+    const commitCalldata = encodeFunctionData({
+      abi: ANAFI_DSL_REGISTRY_ABI,
+      functionName: "commitDsl",
+      args: [staged.commitment, BigInt(staged.attestationValidUntil), staged.engineSig],
+    });
+    const tx = buildSafeCallTransaction(cfg.addresses.dslRegistry, commitCalldata, await readSafeNonce(safe));
+    const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
+    const txHash = await submit({ to: safe, data: execTransactionCalldata(tx, signature) });
+    return { txHash, kind: "committed", warnings };
+  }
+
   return {
     readEngineEncKey,
     predictWallet,
@@ -1119,5 +1361,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     revokeGrant,
     send: sendFromWallet,
     getActivity: getActivityForWallet,
+    discoverAccounts,
+    readSafeModuleGrant,
+    enableSafeModule,
+    disableSafeModule,
+    commitDslFromSafe,
   };
 }

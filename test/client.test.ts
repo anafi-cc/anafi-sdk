@@ -62,15 +62,17 @@ const WALLET_DOMAIN_TUPLE = (verifyingContract: `0x${string}`) =>
   [`0x0f`, "MultiSigDeleGator", "1", 31337n, verifyingContract, `0x${"00".repeat(32)}`, []] as const;
 const DM_DOMAIN_TUPLE = [`0x0f`, "DelegationManager", "1", 31337n, DELEGATION_MANAGER, `0x${"00".repeat(32)}`, []] as const;
 
-/** A `readContract`/`getLogs` stub that dispatches on `functionName`/`address` —
- * every flow reads several distinct values (engine key, both domains, the root
- * authority, the EntryPoint nonce, the predicted wallet address), and the grant
- * lookup reads logs.
+/** A `readContract`/`getCode`/`getLogs` stub that dispatches on
+ * `functionName`/`address` — every flow reads several distinct values (engine
+ * key, both domains, the root authority, the EntryPoint nonce, the predicted
+ * wallet address), the deployment probe reads code, and the grant lookup reads
+ * logs.
  *
- * `deployed` decides whether the AA wallet answers `eip712Domain()` at all: an
- * undeployed address reverts, which is exactly how `isWalletDeployed` tells the
- * two apart, and getting it wrong here would silently test the other flow.
- * `activeGrantLogs` are returned newest-last, as a chain would.
+ * `deployed` decides both whether the AA wallet has code — which is how
+ * `isWalletDeployed` answers — and whether it answers `eip712Domain()` at all,
+ * since an undeployed address reverts that call; getting either wrong here
+ * would silently test the other flow. `activeGrantLogs` are returned
+ * newest-last, as a chain would.
  */
 function makeDispatchingPublicClient(
   opts: { deployed?: boolean; activeGrantLogs?: { hash: `0x${string}`; delegation: unknown }[]; disabled?: `0x${string}`[] } = {},
@@ -91,6 +93,9 @@ function makeDispatchingPublicClient(
       }
       throw new Error(`unexpected readContract call: ${address}.${functionName}`);
     }),
+    // viem reports an address with no code as `undefined` rather than `"0x"`,
+    // which is the shape the probe reads.
+    getCode: vi.fn(async () => (deployed ? (`0x${"60".repeat(8)}` as `0x${string}`) : undefined)),
     getLogs: vi.fn(async () => activeGrantLogs.map((l) => ({ args: { delegationGrantHash: l.hash, delegation: l.delegation } }))),
     getBlockNumber: vi.fn(async () => 100n),
   };
@@ -630,11 +635,31 @@ describe("wallet address", () => {
     expect(call).toMatchObject({ address: WALLET_FACTORY, functionName: "getAddress", args: [EOA] });
   });
 
-  it("reports an undeployed wallet as not deployed rather than throwing", async () => {
-    const publicClient = { readContract: vi.fn().mockRejectedValue(new Error("returned no data (0x)")) };
+  it("answers the code at the address, in both directions", async () => {
+    const empty = makeClient(vi.fn(), recordingWallet(), makeDispatchingPublicClient({ deployed: false }));
+    const withCode = makeClient(vi.fn(), recordingWallet(), makeDispatchingPublicClient({ deployed: true }));
+
+    expect(await empty.isWalletDeployed(AA)).toBe(false);
+    expect(await withCode.isWalletDeployed(AA)).toBe(true);
+  });
+
+  // The distinction this probe exists to make, and the one it used to
+  // collapse: a `try/catch` around a call the wallet answers only once
+  // deployed reported an RPC blip, a 429, a timeout and a hostile provider
+  // alike as "no code at this address". A caller reads that as an account
+  // that can have granted nothing — so the page records no grant, takes its
+  // Revoke control off an account whose delegation may be live and firing,
+  // and offers to onboard over it instead.
+  it("rejects a read that failed rather than reporting it as no code", async () => {
+    const publicClient = {
+      ...makeDispatchingPublicClient({ deployed: true }),
+      getCode: vi.fn(async () => {
+        throw new Error("HTTP request failed: 429 Too Many Requests");
+      }),
+    };
     const anafi = makeClient(vi.fn(), recordingWallet(), publicClient);
 
-    expect(await anafi.isWalletDeployed(AA)).toBe(false);
+    await expect(anafi.isWalletDeployed(AA)).rejects.toThrow(/429/);
   });
 });
 
