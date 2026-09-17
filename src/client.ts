@@ -9,7 +9,7 @@ import {
   ENTRY_POINT_ABI,
   SAFE_ABI,
 } from "./abi";
-import { discoverAccounts as fetchAccountSuggestions, type DiscoverAccountsResponse } from "./accounts";
+import { discoverAccounts as fetchAccountSuggestions, type AccountKind, type DiscoverAccountsResponse } from "./accounts";
 import { getActivity, type ActivityItem } from "./activity";
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
@@ -219,7 +219,7 @@ export interface ProvisionWalletResult {
    * created is the deployment's choice unless a request names one, so the
    * response says which lifecycle the caller now has to drive.
    */
-  accountKind: "df" | "safe_module" | "erc7579";
+  accountKind: AccountKind;
   kind: "deployed" | "already_deployed";
   txHash?: Hex;
 }
