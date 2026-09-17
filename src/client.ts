@@ -214,6 +214,12 @@ export interface AnafiClientConfig {
 /** `POST /api/wallets/provision`'s response — `core/client/src/api.rs`'s `ProvisionWalletResp`. */
 export interface ProvisionWalletResult {
   aa: Hex;
+  /**
+   * The delegation leg the provisioned account serves. Which shape the route
+   * created is the deployment's choice unless a request names one, so the
+   * response says which lifecycle the caller now has to drive.
+   */
+  accountKind: "df" | "safe_module" | "erc7579";
   kind: "deployed" | "already_deployed";
   txHash?: Hex;
 }
