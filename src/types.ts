@@ -6,7 +6,7 @@ export type Hex = `0x${string}`;
  * `Network::ALL` (`core/common/src/network.rs`) owns the set, and
  * `test/vectors.json` is what pins this copy equal to it.
  */
-export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum-mainnet", "xlayer-mainnet", "xlayer-testnet"] as const;
+export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum-mainnet", "xlayer-mainnet", "xlayer-testnet", "polygon-mainnet", "polygon-amoy"] as const;
 
 /**
  * A chain's canonical token, spelled exactly as `anafi_common::Network` writes
@@ -37,6 +37,8 @@ export const NETWORK_CHAIN_IDS: Record<Network, number> = {
   "ethereum-mainnet": 1,
   "xlayer-mainnet": 196,
   "xlayer-testnet": 1952,
+  "polygon-mainnet": 137,
+  "polygon-amoy": 80002,
 };
 
 /**

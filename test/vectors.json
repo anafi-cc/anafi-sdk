@@ -24,6 +24,8 @@
     "anvil": "0x616e6166692f64736c2d7365616c2f616e76696c2fdddddddddddddddddddddddddddddddddddddddd",
     "ethereum-mainnet": "0x616e6166692f64736c2d7365616c2f657468657265756d2d6d61696e6e65742fdddddddddddddddddddddddddddddddddddddddd",
     "ethereum-sepolia": "0x616e6166692f64736c2d7365616c2f657468657265756d2d7365706f6c69612fdddddddddddddddddddddddddddddddddddddddd",
+    "polygon-amoy": "0x616e6166692f64736c2d7365616c2f706f6c79676f6e2d616d6f792fdddddddddddddddddddddddddddddddddddddddd",
+    "polygon-mainnet": "0x616e6166692f64736c2d7365616c2f706f6c79676f6e2d6d61696e6e65742fdddddddddddddddddddddddddddddddddddddddd",
     "xlayer-mainnet": "0x616e6166692f64736c2d7365616c2f786c617965722d6d61696e6e65742fdddddddddddddddddddddddddddddddddddddddd",
     "xlayer-testnet": "0x616e6166692f64736c2d7365616c2f786c617965722d746573746e65742fdddddddddddddddddddddddddddddddddddddddd"
   },
@@ -44,6 +46,8 @@
     "anvil": "31337",
     "ethereum-mainnet": "1",
     "ethereum-sepolia": "11155111",
+    "polygon-amoy": "80002",
+    "polygon-mainnet": "137",
     "xlayer-mainnet": "196",
     "xlayer-testnet": "1952"
   },
