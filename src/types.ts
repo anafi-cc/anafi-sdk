@@ -72,7 +72,7 @@ export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "be
  * native coin — is a property of the *(token, network)* pair
  * (`Token::is_native_on`), not of the token: ETH is native on Anvil and the
  * Ethereum networks but an ordinary bridged ERC-20 on X Layer, whose native
- * coin is OKB. This package therefore carries no chain-wide "the native token"
+ * coin is OKB, and on Polygon PoS, whose native coin is POL. This package therefore carries no chain-wide "the native token"
  * constant; every reader that needs one takes it from the caller, and the
  * webapp's per-chain table (`frontend/webapp/src/config.ts`) is where each
  * chain names its own token set.
@@ -91,7 +91,8 @@ export type RoutingToken =
   | "SUSDE"
   | "RSETH"
   | "UNIBTC"
-  | "FRXUSD";
+  | "FRXUSD"
+  | "POL";
 
 /** What a trigger watching every token answers instead of naming one.
  *
@@ -126,6 +127,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "RSETH",
   "UNIBTC",
   "FRXUSD",
+  "POL",
 ];
 
 /** Decimals per token symbol, mirroring the engine's `Token::decimals`
@@ -138,6 +140,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
 export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   ETH: 18,
   OKB: 18,
+  POL: 18,
   WBTC: 8,
   UNIBTC: 8,
   SOL: 9,
