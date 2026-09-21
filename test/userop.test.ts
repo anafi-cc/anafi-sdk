@@ -8,11 +8,18 @@ import {
   buildDfGrantAndCommitCalls,
   buildDfRevokeCall,
   commitDslCalldata,
+  baseOp,
   commitOp,
+  GAS_PROFILE,
   revokeOp,
+  USER_OP_FEE_CAPS,
   type UserOpV07,
 } from "../src/userop";
-import type { Hex } from "../src/types";
+import { NETWORKS, type Hex } from "../src/types";
+
+/** The caps the ops built below carry; which network's is immaterial to what
+ * those tests assert. */
+const feeCaps = USER_OP_FEE_CAPS.anvil;
 
 const AA = `0x${"aa".repeat(20)}` as Hex;
 const ADAPTER = vectors.dslCommitCall.adapter as Hex;
@@ -22,6 +29,7 @@ const MANAGER = `0x${"44".repeat(20)}` as Hex;
 
 function unsignedOp(): UserOpV07 {
   return commitOp({
+    feeCaps,
     aa: AA,
     nonce: 2n,
     dslRegistry: DSL_REGISTRY,
@@ -82,7 +90,7 @@ describe("DF wallet call batches", () => {
   });
 
   it("routes sponsored revocation through the configured canonical manager", () => {
-    const op = revokeOp({ aa: AA, nonce: 4n, delegationManager: MANAGER, paymaster: PAYMASTER, delegation: grant(1n) });
+    const op = revokeOp({ feeCaps, aa: AA, nonce: 4n, delegationManager: MANAGER, paymaster: PAYMASTER, delegation: grant(1n) });
     const outer = decodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, data: op.callData });
     const packed = outer.args[1] as Hex;
     expect(sliceHex(packed, 0, 20)).toBe(MANAGER);
@@ -101,4 +109,28 @@ describe("sponsor mutation protection", () => {
     expect(() => assertSponsoredUnchanged(before, { ...before, callData: "0x1234", paymasterData: "0x12" }, PAYMASTER)).toThrow(/callData/);
     expect(() => assertSponsoredUnchanged(before, { ...before, paymaster: AA, paymasterData: "0x12" }, PAYMASTER)).toThrow(/expected paymaster/);
   });
+});
+
+describe("USER_OP_FEE_CAPS", () => {
+  // Both fee fields are inside what the user signs, so this package — a client
+  // seat — chooses them from its own table. The vectors are generated from
+  // Rust's `UserOpFeeCaps::for_network` over every network, so a row added or
+  // repriced there reds this test rather than signing ops priced for another
+  // chain.
+  it("agrees with Rust's fee caps on every network", () => {
+    for (const network of NETWORKS) {
+      expect(USER_OP_FEE_CAPS[network].maxFeePerGas, network).toBe(BigInt(vectors.userOpMaxFeePerGasWei[network]));
+      expect(USER_OP_FEE_CAPS[network].maxPriorityFeePerGas, network).toBe(BigInt(vectors.userOpMaxPriorityFeePerGasWei[network]));
+    }
+    expect(Object.keys(vectors.userOpMaxFeePerGasWei).sort()).toEqual([...NETWORKS].sort());
+  });
+
+  // Equal fields switch the EntryPoint to its legacy mode, which bills the
+  // ceiling flat whatever the base fee is.
+  it("keeps every network's tip strictly under its ceiling", () => {
+    for (const network of NETWORKS) {
+      expect(USER_OP_FEE_CAPS[network].maxPriorityFeePerGas, network).toBeLessThan(USER_OP_FEE_CAPS[network].maxFeePerGas);
+    }
+  });
+
 });

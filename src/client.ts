@@ -62,6 +62,7 @@ import {
   revokeOp,
   sendOp,
   switchGrantOp,
+  USER_OP_FEE_CAPS,
   userOpTypedData,
   type UserOpV07,
   type WalletDomain,
@@ -351,6 +352,9 @@ function assertNetworkMatchesChainId(network: Network, chainId: number): void {
 export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   assertNetworkMatchesChainId(cfg.network, cfg.chainId);
   const fetchImpl = cfg.fetchImpl ?? fetch;
+  // This chain's fee fields, chosen here because they are inside what the
+  // user signs: every op below carries them, and none asks the backend.
+  const feeCaps = USER_OP_FEE_CAPS[cfg.network];
 
   async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
     const url = `${cfg.backendUrl}${path}`;
@@ -737,6 +741,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!classified || !sameAddress(classified, params.adapter)) throw new Error(`${params.aa} is not served by DF adapter ${params.adapter}`);
     const { staged, warnings } = await stageDsl(params.aa, params.adapter, params.yaml, params.salt);
     const unsignedOp = commitOp({
+      feeCaps,
       aa: params.aa,
       nonce: await readNonce(params.aa),
       dslRegistry: cfg.addresses.dslRegistry,
@@ -763,6 +768,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const nonce = await readNonce(params.aa);
     const unsignedOp = params.predecessor
       ? switchGrantOp({
+          feeCaps,
           aa: params.aa,
           nonce,
           adapter: params.adapter,
@@ -771,7 +777,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
           oldDelegation: params.predecessor,
           newDelegation: delegation,
         })
-      : activateGrantOp({ aa: params.aa, nonce, adapter: params.adapter, paymaster: cfg.addresses.paymaster, delegation });
+      : activateGrantOp({ feeCaps, aa: params.aa, nonce, adapter: params.adapter, paymaster: cfg.addresses.paymaster, delegation });
     const result = (await sponsorSignSubmit(`/api/wallets/${params.aa}/grant/activate`, unsignedOp, () =>
       safeOnStep(params.onStep, "userop"))) as GrantActivationSubmitResult;
     return { delegation, result };
@@ -787,6 +793,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       );
     }
     const unsignedOp = revokeOp({
+      feeCaps,
       aa: params.aa,
       nonce: await readNonce(params.aa),
       delegationManager: row.delegationManager,
@@ -798,6 +805,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
   async function sendFromWallet(params: SendParams): Promise<SendSubmitResult> {
     const unsignedOp = sendOp({
+      feeCaps,
       aa: params.aa,
       nonce: await readNonce(params.aa),
       paymaster: cfg.addresses.paymaster,

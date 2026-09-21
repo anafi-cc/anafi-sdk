@@ -73,5 +73,19 @@
     "multiSend": "0x8888888888888888888888888888888888888888",
     "nonce": "3",
     "safe": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "userOpMaxFeePerGasWei": {
+    "anvil": "2000000000",
+    "ethereum-mainnet": "2000000000",
+    "ethereum-sepolia": "2000000000",
+    "xlayer-mainnet": "2000000000",
+    "xlayer-testnet": "2000000000"
+  },
+  "userOpMaxPriorityFeePerGasWei": {
+    "anvil": "1000000000",
+    "ethereum-mainnet": "1000000000",
+    "ethereum-sepolia": "1000000000",
+    "xlayer-mainnet": "1000000000",
+    "xlayer-testnet": "1000000000"
   }
 }

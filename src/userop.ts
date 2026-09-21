@@ -1,7 +1,7 @@
 import { concat, encodeAbiParameters, encodeFunctionData, pad, parseAbiParameters, toHex } from "viem";
 import { ANAFI_DF_ADAPTER_ABI, ANAFI_DSL_REGISTRY_ABI, DELEGATION_MANAGER_ABI, ERC20_ABI, MULTISIG_DELEGATOR_ABI } from "./abi";
 import type { DelegationWire } from "./grant";
-import type { Hex } from "./types";
+import type { Hex, Network } from "./types";
 
 /** Unpacked ERC-4337 v0.7 UserOperation wire shape. */
 export interface UserOpV07 {
@@ -41,14 +41,52 @@ export const GAS_PROFILE = {
   batchCallGasLimit: 800_000n,
   verificationGasLimit: 500_000n,
   preVerificationGas: 100_000n,
-  maxFeePerGas: 2_000_000_000n,
-  maxPriorityFeePerGas: 1_000_000_000n,
   paymasterVerificationGasLimit: 200_000n,
   paymasterPostOpGasLimit: 50_000n,
 } as const;
 
+/**
+ * The two EIP-1559 fee fields an op carries on one chain: a ceiling and a tip,
+ * in wei.
+ *
+ * The EntryPoint charges an op `min(maxFeePerGas, maxPriorityFeePerGas +
+ * block.basefee)` per gas, so a tip near what the chain's transactions really
+ * pay, under a ceiling well above its base fee, makes that charge track the
+ * real price with nothing to quote or refresh. The ceiling also sizes the
+ * prefund the EntryPoint holds during validation, which the paymaster must
+ * have on deposit. The two must differ: equal, the EntryPoint bills the
+ * ceiling flat.
+ */
+export interface UserOpFeeCaps {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+}
+
+const WEI_PER_GWEI = 1_000_000_000n;
+
+/** The caps every op has carried so far: sized for X Layer, whose base fee is
+ * a small fraction of a gwei, and inert on the local devnet. */
+const LOW_BASE_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: 2n * WEI_PER_GWEI, maxPriorityFeePerGas: WEI_PER_GWEI };
+
+/**
+ * Each chain's fee caps, mirroring `UserOpFeeCaps::for_network`
+ * (`core/client/src/userop.rs`) and pinned against it by `test/vectors.json`'s
+ * `userOpMaxFeePerGasWei` / `userOpMaxPriorityFeePerGasWei` entries.
+ *
+ * The client chooses these, never the backend: both fields are inside what the
+ * user signs, and {@link assertSponsoredUnchanged} refuses a sponsored op whose
+ * fees came back changed.
+ */
+export const USER_OP_FEE_CAPS: Record<Network, UserOpFeeCaps> = {
+  anvil: LOW_BASE_FEE_CAPS,
+  "ethereum-sepolia": LOW_BASE_FEE_CAPS,
+  "ethereum-mainnet": LOW_BASE_FEE_CAPS,
+  "xlayer-mainnet": LOW_BASE_FEE_CAPS,
+  "xlayer-testnet": LOW_BASE_FEE_CAPS,
+};
+
 /** Builds the unsigned operation skeleton a sponsor may only augment. */
-export function baseOp(params: { sender: Hex; nonce: bigint; callData: Hex; paymaster: Hex | null; callGasLimit: bigint }): UserOpV07 {
+export function baseOp(params: { feeCaps: UserOpFeeCaps; sender: Hex; nonce: bigint; callData: Hex; paymaster: Hex | null; callGasLimit: bigint }): UserOpV07 {
   const sponsored = params.paymaster !== null;
   return {
     sender: params.sender,
@@ -57,8 +95,8 @@ export function baseOp(params: { sender: Hex; nonce: bigint; callData: Hex; paym
     callGasLimit: toHex(params.callGasLimit),
     verificationGasLimit: toHex(GAS_PROFILE.verificationGasLimit),
     preVerificationGas: toHex(GAS_PROFILE.preVerificationGas),
-    maxFeePerGas: toHex(GAS_PROFILE.maxFeePerGas),
-    maxPriorityFeePerGas: toHex(GAS_PROFILE.maxPriorityFeePerGas),
+    maxFeePerGas: toHex(params.feeCaps.maxFeePerGas),
+    maxPriorityFeePerGas: toHex(params.feeCaps.maxPriorityFeePerGas),
     ...(sponsored
       ? {
           paymaster: params.paymaster as Hex,
@@ -129,6 +167,7 @@ export function disableDelegationCalldata(delegation: DelegationWire): Hex {
 
 /** Builds an adapter-bound sponsored DSL commit UserOp. */
 export function commitOp(params: {
+  feeCaps: UserOpFeeCaps;
   aa: Hex;
   nonce: bigint;
   dslRegistry: Hex;
@@ -139,6 +178,7 @@ export function commitOp(params: {
   engineSig: Hex;
 }): UserOpV07 {
   return baseOp({
+    feeCaps: params.feeCaps,
     sender: params.aa,
     nonce: params.nonce,
     callData: executeSingle(params.dslRegistry, 0n, commitDslCalldata(params.commitment, params.validUntil, params.engineSig, params.adapter)),
@@ -148,8 +188,9 @@ export function commitOp(params: {
 }
 
 /** Builds a sponsored DF adapter activation UserOp. */
-export function activateGrantOp(params: { aa: Hex; nonce: bigint; adapter: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
+export function activateGrantOp(params: { feeCaps: UserOpFeeCaps; aa: Hex; nonce: bigint; adapter: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
   return baseOp({
+    feeCaps: params.feeCaps,
     sender: params.aa,
     nonce: params.nonce,
     callData: executeSingle(params.adapter, 0n, activateGrantCalldata(params.delegation)),
@@ -160,6 +201,7 @@ export function activateGrantOp(params: { aa: Hex; nonce: bigint; adapter: Hex; 
 
 /** Builds an atomic canonical-manager disable and adapter activation UserOp. */
 export function switchGrantOp(params: {
+  feeCaps: UserOpFeeCaps;
   aa: Hex;
   nonce: bigint;
   adapter: Hex;
@@ -172,12 +214,13 @@ export function switchGrantOp(params: {
     { target: params.delegationManager, value: 0n, callData: disableDelegationCalldata(params.oldDelegation) },
     { target: params.adapter, value: 0n, callData: activateGrantCalldata(params.newDelegation) },
   ]);
-  return baseOp({ sender: params.aa, nonce: params.nonce, callData, paymaster: params.paymaster, callGasLimit: GAS_PROFILE.batchCallGasLimit });
+  return baseOp({ feeCaps: params.feeCaps, sender: params.aa, nonce: params.nonce, callData, paymaster: params.paymaster, callGasLimit: GAS_PROFILE.batchCallGasLimit });
 }
 
 /** Builds a sponsored canonical-manager revocation UserOp. */
-export function revokeOp(params: { aa: Hex; nonce: bigint; delegationManager: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
+export function revokeOp(params: { feeCaps: UserOpFeeCaps; aa: Hex; nonce: bigint; delegationManager: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
   return baseOp({
+    feeCaps: params.feeCaps,
     sender: params.aa,
     nonce: params.nonce,
     callData: executeSingle(params.delegationManager, 0n, disableDelegationCalldata(params.delegation)),
@@ -216,8 +259,9 @@ export function buildDfRevokeCall(delegationManager: Hex, delegation: Delegation
 }
 
 /** Builds a standalone transfer UserOp. */
-export function sendOp(params: { aa: Hex; nonce: bigint; paymaster: Hex; target: Hex; value: bigint; inner: Hex }): UserOpV07 {
+export function sendOp(params: { feeCaps: UserOpFeeCaps; aa: Hex; nonce: bigint; paymaster: Hex; target: Hex; value: bigint; inner: Hex }): UserOpV07 {
   return baseOp({
+    feeCaps: params.feeCaps,
     sender: params.aa,
     nonce: params.nonce,
     callData: executeSingle(params.target, params.value, params.inner),
