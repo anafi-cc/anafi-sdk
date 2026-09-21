@@ -94,7 +94,8 @@ export type RoutingToken =
   | "RSETH"
   | "UNIBTC"
   | "FRXUSD"
-  | "POL";
+  | "POL"
+  | "AAVE";
 
 /** What a trigger watching every token answers instead of naming one.
  *
@@ -130,6 +131,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "UNIBTC",
   "FRXUSD",
   "POL",
+  "AAVE",
 ];
 
 /** Decimals per token symbol, mirroring the engine's `Token::decimals`
@@ -155,6 +157,7 @@ export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   SUSDE: 18,
   RSETH: 18,
   FRXUSD: 18,
+  AAVE: 18,
 };
 
 /**
