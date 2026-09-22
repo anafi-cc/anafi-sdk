@@ -5,7 +5,7 @@ import type { Hex } from "./types";
  * `core/client/src/api.rs::ActivityItem`'s `camelCase` wire shape: the engine
  * outbox row as tracked through the backend's broadcast lifecycle.
  *
- * Identity and broadcast state only. The engine's `SignedEngineAction` behind
+ * Identity and broadcast state only. The engine's `OutboxAction` behind
  * the row is not served and must not be added here — the route is
  * unauthenticated, so anything on this type is readable by anyone who names a
  * wallet address (see that Rust type's own doc). The engine's own outbox
