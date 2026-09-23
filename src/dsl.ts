@@ -1,4 +1,4 @@
-import { concat, hexToBytes, keccak256, toHex } from "viem";
+import { concat, hexToBytes, isAddress, keccak256, toHex } from "viem";
 import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
 
 /**
@@ -390,20 +390,24 @@ export function dslUploadPayload(salt: Hex, yaml: string): Uint8Array {
 const DSL_STAGE_LANE_BARE = 0x00;
 
 /**
- * The sealed *staged-push* preimage: a one-byte lane tag ahead of
- * {@link dslUploadPayload}'s frame.
+ * The sealed bare staged-push preimage:
+ * `0x00 || adapter[20] || salt[32] || yaml_utf8`.
  *
- * A staged push declares which basket it is asking to be admitted to. `0x00` is
- * the bare lane — no owner sign-in — which is the only lane this SDK asks for;
- * `0x01` carries an EIP-4361 message and its signature ahead of the salt. The
- * tag sits outside the upload frame, so the commitment preimage is unchanged
- * and a document commits to the same value in either lane.
- *
- * A direct `commitDslDirect` push carries no tag: it has no staging basket to
- * be admitted to, so it seals {@link dslUploadPayload} as it stands.
+ * The adapter binds the staged attestation to the delegation leg that will
+ * carry the matching commit. It is framing only: {@link dslCommitment} remains
+ * `keccak256(salt || yaml)`.
  */
-export function dslStagePayload(salt: Hex, yaml: string): Uint8Array {
-  return new Uint8Array([DSL_STAGE_LANE_BARE, ...dslUploadPayload(salt, yaml)]);
+export function dslStagePayload(adapter: Hex, salt: Hex, yaml: string): Uint8Array {
+  if (!isAddress(adapter, { strict: false })) {
+    throw new Error(`adapter must be a 20-byte address, got "${adapter}"`);
+  }
+  const document = dslUploadPayload(salt, yaml);
+  const adapterBytes = hexToBytes(adapter);
+  const frame = new Uint8Array(1 + adapterBytes.length + document.length);
+  frame[0] = DSL_STAGE_LANE_BARE;
+  frame.set(adapterBytes, 1);
+  frame.set(document, 1 + adapterBytes.length);
+  return frame;
 }
 
 /** The on-chain commitment: `keccak256(salt ‖ yaml)`. */

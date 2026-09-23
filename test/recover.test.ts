@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount, sign } from "viem/accounts";
-import { assertRecoverResponseSignedByEngine, recoverResponseDigest, type RecoveredUserState } from "../src/recover";
+import { assertRecoveredTenantValid, assertRecoverResponseSignedByEngine, recoverResponseDigest, type RecoveredUserState } from "../src/recover";
 import type { Hex } from "../src/types";
 
 /**
@@ -129,5 +129,24 @@ describe("assertRecoverResponseSignedByEngine", () => {
     await expect(
       assertRecoverResponseSignedByEngine({ nonce: "nonce-b", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
     ).rejects.toThrow(/not the registry's engineSigKey/);
+  });
+});
+
+describe("assertRecoveredTenantValid", () => {
+  it("accepts an absent lifecycle only as an unknown observation", () => {
+    const { tenant: _tenant, ...olderState } = PINNED_STATE;
+    expect(() => assertRecoveredTenantValid(olderState)).not.toThrow();
+  });
+
+  it("rejects contradictory and malformed lifecycle fields", () => {
+    expect(() =>
+      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "none", adapter: PINNED_STATE.tenant!.adapter, since_block: null, reason: null } }),
+    ).toThrow(/state `none`/);
+    expect(() =>
+      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "active", adapter: "not-an-address", since_block: 1, reason: null } }),
+    ).toThrow(/tenant.adapter/);
+    expect(() =>
+      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "parked", adapter: PINNED_STATE.tenant!.adapter, since_block: 1, reason: null } }),
+    ).toThrow(/recognised reason/);
   });
 });

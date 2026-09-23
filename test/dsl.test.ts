@@ -79,29 +79,25 @@ describe("dslUploadPayload", () => {
 });
 
 describe("dslStagePayload", () => {
-  it("prefixes the upload frame with the bare lane's tag", () => {
-    const { saltHex, yaml } = vectors.dslCommitment;
-    const salt = saltHex as `0x${string}`;
-    const staged = dslStagePayload(salt, yaml);
+  it("matches the generated adapter-bound bare-frame vector", () => {
+    const { adapter, saltHex, yaml, expected } = vectors.dslStagePayload;
+    expect(bytesToHex(dslStagePayload(adapter as `0x${string}`, saltHex as `0x${string}`, yaml))).toBe(expected);
+  });
 
-    // The engine reads the first byte as the lane tag and refuses a frame
-    // whose tag it does not know, so an untagged upload frame is not merely
-    // mis-parsed here — it is rejected outright with a 422.
+  it("frames adapter, salt and YAML without changing the commitment preimage", () => {
+    const { adapter, saltHex, yaml } = vectors.dslStagePayload;
+    const staged = dslStagePayload(adapter as `0x${string}`, saltHex as `0x${string}`, yaml);
     expect(staged[0]).toBe(0x00);
-    expect(staged.slice(1)).toEqual(dslUploadPayload(salt, yaml));
+    expect(bytesToHex(staged.slice(1, 21))).toBe(adapter);
+    expect(bytesToHex(staged.slice(21, 53))).toBe(saltHex);
+    expect(new TextDecoder().decode(staged.slice(53))).toBe(yaml);
+    expect(dslCommitment(saltHex as `0x${string}`, yaml)).toBe(vectors.dslCommitment.expected);
   });
 
-  it("leaves the commitment preimage untouched, so a document commits to the same value in either lane", () => {
-    const { saltHex, yaml } = vectors.dslCommitment;
-    const salt = saltHex as `0x${string}`;
-    const staged = dslStagePayload(salt, yaml);
-
-    expect(bytesToHex(staged.slice(1, 33))).toBe(salt);
-    expect(new TextDecoder().decode(staged.slice(33))).toBe(yaml);
-  });
-
-  it("rejects a salt that is not exactly 32 bytes", () => {
-    expect(() => dslStagePayload("0x1111", "yaml")).toThrow();
+  it("rejects malformed adapter and salt before decoding", () => {
+    const { adapter, saltHex } = vectors.dslStagePayload;
+    expect(() => dslStagePayload("0x1111", saltHex as `0x${string}`, "yaml")).toThrow(/adapter/);
+    expect(() => dslStagePayload(adapter as `0x${string}`, "0x1111", "yaml")).toThrow(/salt/);
   });
 });
 

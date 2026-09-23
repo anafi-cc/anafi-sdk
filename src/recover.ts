@@ -1,4 +1,4 @@
-import { keccak256, recoverAddress, stringToHex } from "viem";
+import { isAddress, keccak256, recoverAddress, stringToHex } from "viem";
 import type { Hex } from "./types";
 
 /**
@@ -271,5 +271,40 @@ export async function assertRecoverResponseSignedByEngine(params: { nonce: strin
   const signer = await recoverAddress({ hash: digest, signature: params.engineSig });
   if (signer.toLowerCase() !== params.engineSigKey.toLowerCase()) {
     throw new Error(`recover: reply signed by ${signer}, not the registry's engineSigKey ${params.engineSigKey}`);
+  }
+}
+
+const TENANT_LIFECYCLES: readonly TenantLifecycle[] = ["none", "active", "parked"];
+const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "delegation_disabled", "grant_off_at_fire"];
+
+/**
+ * Validates lifecycle fields only after their enclosing recovery reply's
+ * engine signature has been verified. An absent tenant is an older engine's
+ * unknown observation, not the `"none"` state.
+ */
+export function assertRecoveredTenantValid(state: RecoveredUserState): void {
+  if (state.tenant === undefined) return;
+  const tenant = state.tenant as Partial<TenantStatus>;
+  if (!TENANT_LIFECYCLES.includes(tenant.state as TenantLifecycle)) {
+    throw new Error(`recover: tenant.state is not a recognised lifecycle: ${JSON.stringify(tenant.state)}`);
+  }
+  if (tenant.state === "none") {
+    if (tenant.adapter !== null || tenant.since_block !== null || tenant.reason !== null) {
+      throw new Error("recover: a tenant in state `none` must have null adapter, since_block and reason");
+    }
+    return;
+  }
+  if (typeof tenant.adapter !== "string" || !isAddress(tenant.adapter, { strict: false })) {
+    throw new Error(`recover: tenant.adapter must be an address for state ${tenant.state}`);
+  }
+  if (typeof tenant.since_block !== "number" || !Number.isSafeInteger(tenant.since_block) || tenant.since_block < 0) {
+    throw new Error(`recover: tenant.since_block must be a non-negative safe integer for state ${tenant.state}`);
+  }
+  if (tenant.state === "active") {
+    if (tenant.reason !== null) throw new Error("recover: an active tenant must have a null reason");
+    return;
+  }
+  if (!PARKED_REASONS.includes(tenant.reason as ParkedReason)) {
+    throw new Error(`recover: a parked tenant must carry a recognised reason, got ${JSON.stringify(tenant.reason)}`);
   }
 }

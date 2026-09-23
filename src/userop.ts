@@ -1,13 +1,9 @@
 import { concat, encodeAbiParameters, encodeFunctionData, pad, parseAbiParameters, toHex } from "viem";
-import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, ANAFI_WALLET_FACTORY_ABI, ERC20_ABI, MULTISIG_DELEGATOR_ABI } from "./abi";
+import { ANAFI_DF_ADAPTER_ABI, ANAFI_DSL_REGISTRY_ABI, DELEGATION_MANAGER_ABI, ERC20_ABI, MULTISIG_DELEGATOR_ABI } from "./abi";
 import type { DelegationWire } from "./grant";
 import type { Hex } from "./types";
 
-/**
- * Unpacked ERC-4337 v0.7 UserOperation, exactly the wire shape the routes
- * serve (`core/client/src/userop.rs`'s `UserOpV07`): camelCase keys, every
- * numeric and byte field a `0x` hex string.
- */
+/** Unpacked ERC-4337 v0.7 UserOperation wire shape. */
 export interface UserOpV07 {
   sender: Hex;
   nonce: Hex;
@@ -26,7 +22,7 @@ export interface UserOpV07 {
   signature: Hex;
 }
 
-/** The packed form the wallet's EIP-712 typehash is defined over. */
+/** Packed ERC-4337 operation used in the DeleGator EIP-712 message. */
 export interface PackedUserOp {
   sender: Hex;
   nonce: Hex;
@@ -39,58 +35,19 @@ export interface PackedUserOp {
   signature: Hex;
 }
 
-/**
- * The gas profile every op this SDK builds carries, mirroring the constants in
- * `core/client/src/userop.rs` one for one.
- *
- * Fixed rather than estimated, exactly as the Rust builders are — and the
- * numbers here are the ones the operation is executed under, not an opening
- * bid: `sponsor` fills the paymaster tail and touches nothing else, and
- * {@link assertSponsoredUnchanged} pins every number below against the op that
- * was sent. So a profile that is too tight is a failed operation rather than
- * something the backend quietly corrects.
- */
+/** Fixed gas profile shared with the Rust operation builders. */
 export const GAS_PROFILE = {
-  /** Account execution phase, one inner call. */
   callGasLimit: 500_000n,
-  /** Account execution phase for a batched op — two inner calls need more. */
   batchCallGasLimit: 800_000n,
-  /** The account's `validateUserOp`. */
   verificationGasLimit: 500_000n,
-  /**
-   * The validation phase of an **onboard** op, which is the only one whose
-   * validation also deploys its sender: in ERC-4337 v0.7 the `initCode`
-   * factory call is metered out of `verificationGasLimit` alongside
-   * `validateUserOp`, so the wallet's whole construction — proxy,
-   * implementation wiring and signer initialization — comes out of this
-   * number rather than out of `callGasLimit`. Kept apart from
-   * {@link GAS_PROFILE.verificationGasLimit} so the headroom onboarding needs
-   * never silently inflates what every other flow asks the paymaster to
-   * reserve.
-   */
-  onboardVerificationGasLimit: 1_000_000n,
-  /** Calldata + EntryPoint overhead it cannot meter on-chain. */
   preVerificationGas: 100_000n,
   maxFeePerGas: 2_000_000_000n,
   maxPriorityFeePerGas: 1_000_000_000n,
-  /** The paymaster's `validatePaymasterUserOp`. */
   paymasterVerificationGasLimit: 200_000n,
-  /** The paymaster's `postOp`. */
   paymasterPostOpGasLimit: 50_000n,
 } as const;
 
-/**
- * The shared op skeleton: sender + nonce + calldata + the gas profile, with a
- * paymaster (every API flow) or without one (`null` — the self-funded direct
- * calls). Leaves `paymasterData` and `signature` empty for the sponsor and
- * account-sign steps, which is precisely the shape `.../sponsor` expects
- * (`core/client/src/api.rs`'s `SponsorOpReq`).
- *
- * `paymaster` is a required parameter rather than an optional one so no call
- * site can forget it and silently produce an op the wallet cannot pay for: an
- * Anafi wallet holds no native coin by design, so an unsponsored API flow is a
- * dead end, not a fallback (`core/client/src/userop.rs`'s builder note).
- */
+/** Builds the unsigned operation skeleton a sponsor may only augment. */
 export function baseOp(params: { sender: Hex; nonce: bigint; callData: Hex; paymaster: Hex | null; callGasLimit: bigint }): UserOpV07 {
   const sponsored = params.paymaster !== null;
   return {
@@ -114,19 +71,10 @@ export function baseOp(params: { sender: Hex; nonce: bigint; callData: Hex; paym
   };
 }
 
-/** ERC-7579 `CALLTYPE_SINGLE`: an all-zero mode word. */
 const MODE_SINGLE: Hex = pad("0x00", { size: 32 });
-/** ERC-7579 `CALLTYPE_BATCH`: `0x01` in the most-significant byte. */
 const MODE_BATCH: Hex = pad("0x01", { size: 32, dir: "right" });
 
-/**
- * Wrap one call in the wallet's ERC-7579 `execute`: the execution calldata is
- * the *packed* `target(20) ‖ value(32 BE) ‖ inner`, not an ABI-encoded tuple.
- *
- * `value` is a parameter rather than a hardcoded zero because a native transfer
- * is exactly a call with value and no inner calldata; every other op shape this
- * SDK builds passes `0n`.
- */
+/** Wraps one call in DeleGator's packed single execution mode. */
 export function executeSingle(target: Hex, value: bigint, inner: Hex): Hex {
   return encodeFunctionData({
     abi: MULTISIG_DELEGATOR_ABI,
@@ -135,142 +83,139 @@ export function executeSingle(target: Hex, value: bigint, inner: Hex): Hex {
   });
 }
 
-/** One leg of a batched execution — the ERC-7579 `Execution` struct. */
+/** One wallet_sendCalls-compatible execution record. */
 export interface Execution {
   target: Hex;
   value: bigint;
   callData: Hex;
 }
 
-/**
- * Wrap several calls in the wallet's batch-mode `execute`. Unlike the single
- * form, the execution calldata here *is* ABI-encoded (`Execution[]`), which is
- * why the two cannot share an encoder.
- */
+/** Wraps execution records in DeleGator's atomic batch mode. */
 export function executeBatch(executions: readonly Execution[]): Hex {
-  const encoded = encodeAbiParameters(parseAbiParameters("(address target, uint256 value, bytes callData)[]"), [
-    executions.map((e) => ({ target: e.target, value: e.value, callData: e.callData })),
-  ]);
+  const encoded = encodeAbiParameters(parseAbiParameters("(address target, uint256 value, bytes callData)[]"), [executions]);
   return encodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, functionName: "execute", args: [MODE_BATCH, encoded] });
 }
 
-/** The `Delegation` struct as viem's ABI encoder wants it (a plain object with
- * the Solidity field names), dropping nothing — unlike the EIP-712 view in
- * `grant.ts`, the ABI form carries `args` and `signature`. */
-function delegationArg(d: DelegationWire) {
+/** Converts a wire grant to the complete Solidity ABI tuple. */
+function delegationArg(delegation: DelegationWire) {
   return {
-    delegate: d.delegate,
-    delegator: d.delegator,
-    authority: d.authority,
-    caveats: d.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: c.args })),
-    salt: d.salt,
-    signature: d.signature,
+    delegate: delegation.delegate,
+    delegator: delegation.delegator,
+    authority: delegation.authority,
+    caveats: delegation.caveats.map((caveat) => ({ enforcer: caveat.enforcer, terms: caveat.terms, args: caveat.args })),
+    salt: delegation.salt,
+    signature: delegation.signature,
   };
 }
 
-/** `activateGrant(delegation)` calldata. The grant it supersedes is not named
- * here: the registry reads that out of its own record of the wallet. */
+/** Encodes adapter.activateGrant(delegation). */
 export function activateGrantCalldata(delegation: DelegationWire): Hex {
+  return encodeFunctionData({ abi: ANAFI_DF_ADAPTER_ABI, functionName: "activateGrant", args: [delegationArg(delegation)] });
+}
+
+/** Encodes adapter-bound AnafiDslRegistry.commitDsl. */
+export function commitDslCalldata(commitment: Hex, validUntil: bigint, engineSig: Hex, adapter: Hex): Hex {
   return encodeFunctionData({
-    abi: ANAFI_REGISTRY_ABI,
-    functionName: "activateGrant",
-    args: [delegationArg(delegation)],
+    abi: ANAFI_DSL_REGISTRY_ABI,
+    functionName: "commitDsl",
+    args: [commitment, validUntil, engineSig, adapter],
   });
 }
 
-/** `commitDsl(hash, validUntil, engineSig)` calldata. `validUntil` must be the
- * exact deadline folded into `engineSig`'s digest — a different one fails the
- * on-chain signature check, not merely the time check. */
-export function commitDslCalldata(commitment: Hex, validUntil: bigint, engineSig: Hex): Hex {
-  return encodeFunctionData({ abi: ANAFI_DSL_REGISTRY_ABI, functionName: "commitDsl", args: [commitment, validUntil, engineSig] });
+/** Encodes DelegationManager.disableDelegation for independent revocation. */
+export function disableDelegationCalldata(delegation: DelegationWire): Hex {
+  return encodeFunctionData({ abi: DELEGATION_MANAGER_ABI, functionName: "disableDelegation", args: [delegationArg(delegation)] });
 }
 
-/**
- * Unsigned `execute(commitDsl(...))` op — the whole of the `update_dsl` flow's
- * on-chain half, and the one signature that flow asks for.
- */
-export function commitOp(params: { aa: Hex; nonce: bigint; dslRegistry: Hex; paymaster: Hex; commitment: Hex; validUntil: bigint; engineSig: Hex }): UserOpV07 {
+/** Builds an adapter-bound sponsored DSL commit UserOp. */
+export function commitOp(params: {
+  aa: Hex;
+  nonce: bigint;
+  dslRegistry: Hex;
+  adapter: Hex;
+  paymaster: Hex;
+  commitment: Hex;
+  validUntil: bigint;
+  engineSig: Hex;
+}): UserOpV07 {
   return baseOp({
     sender: params.aa,
     nonce: params.nonce,
-    callData: executeSingle(params.dslRegistry, 0n, commitDslCalldata(params.commitment, params.validUntil, params.engineSig)),
+    callData: executeSingle(params.dslRegistry, 0n, commitDslCalldata(params.commitment, params.validUntil, params.engineSig, params.adapter)),
     paymaster: params.paymaster,
     callGasLimit: GAS_PROFILE.callGasLimit,
   });
 }
 
-/**
- * Unsigned `execute(activateGrant(delegation))` op — the shape for a wallet
- * holding no live grant (a first grant, or one resumed after a revoke).
- *
- * A wallet whose recorded grant is still enabled needs {@link switchGrantOp}
- * instead: this op carries no disable leg, and the registry refuses to record a
- * successor over a live predecessor.
- */
-export function activateGrantOp(params: { aa: Hex; nonce: bigint; anafiRegistry: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
+/** Builds a sponsored DF adapter activation UserOp. */
+export function activateGrantOp(params: { aa: Hex; nonce: bigint; adapter: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
   return baseOp({
     sender: params.aa,
     nonce: params.nonce,
-    callData: executeSingle(params.anafiRegistry, 0n, activateGrantCalldata(params.delegation)),
+    callData: executeSingle(params.adapter, 0n, activateGrantCalldata(params.delegation)),
     paymaster: params.paymaster,
     callGasLimit: GAS_PROFILE.callGasLimit,
   });
 }
 
-/**
- * Unsigned batched grant-**switch** op:
- * `executeBatch([disableDelegation(old), activateGrant(new)])`.
- *
- * This is what makes rotating a grant a single atomic transaction rather than
- * a revoke followed by an activation: `activateGrant` refuses a successor while
- * the grant the registry recorded is still enabled, so the disable has to land
- * first — and doing it in the same operation leaves no window in which the
- * wallet has no grant at all. `oldDelegation` must therefore be the grant the
- * registry recorded, or the activation reverts with it still enabled. Both legs
- * go through the wallet: `disableDelegation` targets the wallet itself (its own
- * `onlyEntryPointOrSelf` entry point), the activation targets the registry, and
- * the order is what the backend's `validate_switch_batch` expects.
- */
+/** Builds an atomic canonical-manager disable and adapter activation UserOp. */
 export function switchGrantOp(params: {
   aa: Hex;
   nonce: bigint;
-  anafiRegistry: Hex;
+  adapter: Hex;
+  delegationManager: Hex;
   paymaster: Hex;
   oldDelegation: DelegationWire;
   newDelegation: DelegationWire;
 }): UserOpV07 {
   const callData = executeBatch([
-    {
-      target: params.aa,
-      value: 0n,
-      callData: encodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, functionName: "disableDelegation", args: [delegationArg(params.oldDelegation)] }),
-    },
-    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.newDelegation) },
+    { target: params.delegationManager, value: 0n, callData: disableDelegationCalldata(params.oldDelegation) },
+    { target: params.adapter, value: 0n, callData: activateGrantCalldata(params.newDelegation) },
   ]);
   return baseOp({ sender: params.aa, nonce: params.nonce, callData, paymaster: params.paymaster, callGasLimit: GAS_PROFILE.batchCallGasLimit });
 }
 
-/**
- * Unsigned bare `disableDelegation(delegation)` op — deliberately **not**
- * `execute`-wrapped: the wallet exposes `disableDelegation` as its own
- * `onlyEntryPointOrSelf` entry point (`DeleGatorCore.sol:364`), so the op calls
- * the wallet directly.
- */
-export function revokeOp(params: { aa: Hex; nonce: bigint; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
+/** Builds a sponsored canonical-manager revocation UserOp. */
+export function revokeOp(params: { aa: Hex; nonce: bigint; delegationManager: Hex; paymaster: Hex; delegation: DelegationWire }): UserOpV07 {
   return baseOp({
     sender: params.aa,
     nonce: params.nonce,
-    callData: encodeFunctionData({ abi: MULTISIG_DELEGATOR_ABI, functionName: "disableDelegation", args: [delegationArg(params.delegation)] }),
+    callData: executeSingle(params.delegationManager, 0n, disableDelegationCalldata(params.delegation)),
     paymaster: params.paymaster,
     callGasLimit: GAS_PROFILE.callGasLimit,
   });
 }
 
-/**
- * Unsigned single-recipient transfer op: `target` is the recipient itself for a
- * native send (empty `inner`, `value = amount`) or the token contract for an
- * ERC-20 one (`inner = transfer(...)`, `value = 0`).
- */
+/** Builds wallet_sendCalls records for activation/replacement plus DSL commit. */
+export function buildDfGrantAndCommitCalls(params: {
+  adapter: Hex;
+  delegationManager: Hex;
+  dslRegistry: Hex;
+  delegation: DelegationWire;
+  predecessor?: DelegationWire;
+  commitment: Hex;
+  validUntil: bigint;
+  engineSig: Hex;
+}): Execution[] {
+  return [
+    ...(params.predecessor
+      ? [{ target: params.delegationManager, value: 0n, callData: disableDelegationCalldata(params.predecessor) }]
+      : []),
+    { target: params.adapter, value: 0n, callData: activateGrantCalldata(params.delegation) },
+    {
+      target: params.dslRegistry,
+      value: 0n,
+      callData: commitDslCalldata(params.commitment, params.validUntil, params.engineSig, params.adapter),
+    },
+  ];
+}
+
+/** Builds the independently submittable manager revocation call. */
+export function buildDfRevokeCall(delegationManager: Hex, delegation: DelegationWire): Execution {
+  return { target: delegationManager, value: 0n, callData: disableDelegationCalldata(delegation) };
+}
+
+/** Builds a standalone transfer UserOp. */
 export function sendOp(params: { aa: Hex; nonce: bigint; paymaster: Hex; target: Hex; value: bigint; inner: Hex }): UserOpV07 {
   return baseOp({
     sender: params.aa,
@@ -281,86 +226,22 @@ export function sendOp(params: { aa: Hex; nonce: bigint; paymaster: Hex; target:
   });
 }
 
-/** `transfer(recipient, amount)` calldata, for {@link sendOp}'s ERC-20 form. */
+/** Encodes ERC-20 transfer calldata for sendOp. */
 export function erc20TransferCalldata(recipient: Hex, amount: bigint): Hex {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "transfer", args: [recipient, amount] });
 }
 
-/**
- * Unsigned onboard op: `initCode = walletFactory ‖ deploy(eoa)` batched with
- * `executeBatch([activateGrant(...), commitDsl(...)])` — deploy, first
- * grant, and first DSL commit under one account signature.
- *
- * The leg order is load-bearing: the backend's `validate_onboard_calldata`
- * expects activate-then-commit, and matching it here is what lets `.../sponsor`
- * recognise the op as an onboard rather than refusing it. Only the DSL leg
- * carries an attestation; the grant leg needs none, because the engine learns
- * that grant by folding the `GrantActivated` event this very op emits.
- *
- * The `initCode` is optional for the same reason the backend's gate makes it
- * optional: a wallet that was provisioned separately still has no grant and no
- * rule, and there is no reason to make it pay an extra transaction and an extra
- * signature to get them.
- */
-export function onboardOp(params: {
-  aa: Hex;
-  nonce: bigint;
-  /** The factory and the EOA to deploy for — omit both when the wallet already
-   * exists, which drops the `initCode` and leaves the batch untouched. An
-   * already-deployed wallet cannot deploy a second time, but it can still be
-   * onboarded: onboarding is the first grant plus the first rule, not the
-   * deploy. */
-  deploy?: { walletFactory: Hex; userEoa: Hex };
-  anafiRegistry: Hex;
-  dslRegistry: Hex;
-  paymaster: Hex;
-  delegation: DelegationWire;
-  dslCommitment: Hex;
-  dslValidUntil: bigint;
-  dslEngineSig: Hex;
-}): UserOpV07 {
-  const callData = executeBatch([
-    { target: params.anafiRegistry, value: 0n, callData: activateGrantCalldata(params.delegation) },
-    { target: params.dslRegistry, value: 0n, callData: commitDslCalldata(params.dslCommitment, params.dslValidUntil, params.dslEngineSig) },
-  ]);
-  const op = baseOp({
-    sender: params.aa,
-    nonce: params.nonce,
-    callData,
-    paymaster: params.paymaster,
-    callGasLimit: GAS_PROFILE.batchCallGasLimit,
-  });
-  if (params.deploy) {
-    op.factory = params.deploy.walletFactory;
-    op.factoryData = encodeFunctionData({ abi: ANAFI_WALLET_FACTORY_ABI, functionName: "deploy", args: [params.deploy.userEoa] });
-    // The deploy is metered inside the validation phase, not the execution one
-    // — see `GAS_PROFILE.onboardVerificationGasLimit`. Raised only on the
-    // branch that actually deploys: an already-deployed wallet's onboard batch
-    // constructs nothing.
-    op.verificationGasLimit = toHex(GAS_PROFILE.onboardVerificationGasLimit);
-  }
-  return op;
-}
-
-/** Two uint128s into one bytes32: `high ‖ low`. */
+/** Packs two uint128 values into one bytes32. */
 function packPair(high: Hex, low: Hex): Hex {
   return concat([pad(high, { size: 16 }), pad(low, { size: 16 })]);
 }
 
-/**
- * Pack a v0.7 op, mirroring `core/client/src/userop.rs`'s `pack_user_op` field
- * for field.
- *
- * The two orderings are the easy things to invert: `accountGasLimits` is
- * verification-then-call, and `gasFees` is priority-then-max.
- */
+/** Packs an ERC-4337 v0.7 operation for DeleGator EIP-712 signing. */
 export function packUserOp(op: UserOpV07): PackedUserOp {
   const initCode: Hex = op.factory ? concat([op.factory, op.factoryData ?? "0x"]) : "0x";
-
   const paymasterAndData: Hex = op.paymaster
     ? concat([op.paymaster, pad(op.paymasterVerificationGasLimit ?? "0x0", { size: 16 }), pad(op.paymasterPostOpGasLimit ?? "0x0", { size: 16 }), op.paymasterData ?? "0x"])
     : "0x";
-
   return {
     sender: op.sender,
     nonce: op.nonce,
@@ -374,10 +255,7 @@ export function packUserOp(op: UserOpV07): PackedUserOp {
   };
 }
 
-/**
- * The wallet's own EIP-712 type, verbatim from `DeleGatorCore.sol:53`. Field
- * order is part of the typehash — do not reorder.
- */
+/** DeleGator packed UserOp EIP-712 type. */
 export const PACKED_USER_OP_TYPES = {
   PackedUserOperation: [
     { name: "sender", type: "address" },
@@ -392,6 +270,7 @@ export const PACKED_USER_OP_TYPES = {
   ],
 } as const;
 
+/** On-chain DeleGator EIP-712 domain. */
 export interface WalletDomain {
   name: string;
   version: string;
@@ -399,40 +278,7 @@ export interface WalletDomain {
   verifyingContract: Hex;
 }
 
-/**
- * The wallet's EIP-712 domain, constructed rather than read from chain.
- *
- * Needed for exactly one flow: onboarding signs an op whose `sender` does not
- * exist yet, so `eip712Domain()` cannot be called on it. The values come from
- * `MultiSigDeleGator`'s own `EIP712("MultiSigDeleGator", "1")` constructor, and
- * `verifyingContract` is the wallet's predicted CREATE2 address — which is what
- * the wallet will report once the op's own `initCode` has deployed it.
- *
- * Every other flow reads the domain off the deployed wallet instead
- * (`client.ts`'s `readWalletDomain`); a hardcoded domain is only safe here
- * because there is nothing on-chain to read and the op deploys the very
- * contract whose domain it names.
- */
-export function predeployWalletDomain(aa: Hex, chainId: number): WalletDomain {
-  return { name: "MultiSigDeleGator", version: "1", chainId, verifyingContract: aa };
-}
-
-/**
- * The typed data the user signs for a UserOp.
- *
- * The Rust testkit reads `getPackedUserOperationTypedDataHash` and signs the
- * returned hash directly; MetaMask and WalletConnect both refuse a raw hash, so
- * the struct is rebuilt here and the wallet derives the digest itself. The two
- * agree because that view function is just
- * `keccak256(0x1901 ‖ domainSeparator ‖ structHash)` (`DeleGatorCore.sol:466`).
- *
- * `entryPoint` is a required argument, not a defaulted one: it is part of the
- * signed struct (`DeleGatorCore.sol:53`), and the EntryPoint address varies
- * across chains and mock deployments used in tests. A default of the zero
- * address would silently produce a well-formed signature the contract rejects
- * — exactly the failure mode this whole module exists to avoid. Callers must
- * pass the address of the `EntryPoint` the wallet was deployed against.
- */
+/** Builds the typed data a deployed DeleGator signs for a UserOp. */
 export function userOpTypedData(op: UserOpV07, domain: WalletDomain, entryPoint: Hex) {
   const packed = packUserOp(op);
   return {
@@ -453,34 +299,7 @@ export function userOpTypedData(op: UserOpV07, domain: WalletDomain, entryPoint:
   };
 }
 
-/**
- * How {@link assertSponsoredUnchanged} compares one {@link UserOpV07} field.
- *
- * - `bytes` — a hex-encoded byte string (an address, calldata, a signature),
- *   compared case-insensitively, because case carries no meaning in a hex
- *   string and the round trip really does change it: an address in packed calldata
- *   keeps whatever case the caller's config spelled it in (viem's `concat` does
- *   not normalise), while the backend hands the same bytes back through Rust's
- *   lowercase hex. A literal string comparison rejects that as a substituted
- *   call.
- * - `quantity` — a number, compared by value rather than by spelling, because
- *   the round trip re-renders it: viem writes a minimal hex quantity, Rust's
- *   `U256` writes its own, and a leading zero nibble surviving one encoder and
- *   not the other is the same number. A byte comparison would reject an honest
- *   sponsor over an encoding difference that carries no meaning.
- * - `sponsorFills` — the one field a sponsor is entitled to write. It is left
- *   out of the sweep and checked directionally instead.
- */
 type SponsoredOpFieldComparison = "bytes" | "quantity" | "sponsorFills";
-
-/**
- * How every field of a returned op is compared against the op that was sent.
- *
- * Keyed on `keyof UserOpV07`, so a field added to the wire type without an
- * entry here is a compile error and cannot be silently exempt from
- * {@link assertSponsoredUnchanged}. Every key is classified, and the compiler
- * is what holds that property.
- */
 const SPONSORED_OP_FIELD_COMPARISONS: Record<keyof UserOpV07, SponsoredOpFieldComparison> = {
   sender: "bytes",
   nonce: "quantity",
@@ -499,14 +318,8 @@ const SPONSORED_OP_FIELD_COMPARISONS: Record<keyof UserOpV07, SponsoredOpFieldCo
   signature: "bytes",
 };
 
-/**
- * Whether `field` differs between the op that was sent and the one that came
- * back, under the comparison that field is declared with.
- */
 function sponsoredOpFieldChanged(before: UserOpV07, after: UserOpV07, field: keyof UserOpV07, comparison: SponsoredOpFieldComparison): boolean {
   switch (comparison) {
-    // The sponsor's own field: never a change here, and checked directionally
-    // in `assertSponsoredUnchanged` instead.
     case "sponsorFills":
       return false;
     case "bytes":
@@ -516,41 +329,8 @@ function sponsoredOpFieldChanged(before: UserOpV07, after: UserOpV07, field: key
   }
 }
 
-/**
- * Assert the sponsor returned the op the client built, changed only where a
- * sponsor legitimately may change it: it fills `paymasterData` and nothing
- * else.
- *
- * The client is about to sign whatever comes back, so anything the backend can
- * alter is an effect the user never chose — this check is what keeps the
- * backend a co-signer rather than a party that can substitute a call.
- *
- * **What is pinned is every field {@link UserOpV07} has except `paymasterData`,
- * and it must stay that way.** The comparison is driven by
- * {@link SPONSORED_OP_FIELD_COMPARISONS}, whose exhaustiveness the compiler
- * checks, so a field added to the wire type is pinned as soon as it is declared
- * and there is nothing here to extend. The Rust reference client pins the same
- * property in `check_sponsor_changed_only_paymaster_data`
- * (`core/client/src/validate.rs`).
- *
- * Two conditions the sweep cannot express are checked alongside it.
- * `paymasterData` must go from empty to non-empty — a sponsor that filled
- * nothing has sponsored nothing, and the op the client would sign is one the
- * paymaster never agreed to fund. And the payer is checked against the
- * paymaster the client *expected*, not merely against the one it sent, so a
- * backend cannot route sponsorship through a contract of its own choosing.
- *
- * **`callGasLimit` is pinned, and must stay pinned.** A lowered one is not a
- * refusal: validation still passes, so the operation lands, the account's
- * execution runs out of gas, the EntryPoint records the operation as failed,
- * the nonce is consumed, and the only thing a client can report is an inner
- * revert — indistinguishable from a call the contract genuinely rejected.
- * Applied to every operation it is a silent censor of commits, activations and
- * revocations alike, wearing the chain's own answer.
- */
+/** Rejects every sponsor mutation except filling paymasterData. */
 export function assertSponsoredUnchanged(before: UserOpV07, after: UserOpV07, expectedPaymaster: Hex): void {
-  // Ahead of the sweep, so a substituted payer is reported as the wrong
-  // paymaster rather than as a field that merely moved.
   if ((after.paymaster ?? "").toLowerCase() !== expectedPaymaster.toLowerCase()) {
     throw new Error(`sponsor returned an op payable by ${String(after.paymaster)}, not the expected paymaster ${expectedPaymaster}`);
   }

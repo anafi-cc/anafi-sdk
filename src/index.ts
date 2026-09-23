@@ -24,6 +24,7 @@ export * from "./seal";
 export * from "./channel";
 export * from "./recover";
 export * from "./grant";
+export * from "./adapters";
 export * from "./accounts";
 export * from "./safe";
 export * from "./abi";

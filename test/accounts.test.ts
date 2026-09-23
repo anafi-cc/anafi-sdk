@@ -9,7 +9,7 @@ const SUGGESTION: AccountSuggestion = {
   network: "anvil",
   address: `0x${"11".repeat(20)}`,
   kind: "df",
-  source: "predicted_wallet",
+  source: "connected_account",
   deployed: true,
 };
 
