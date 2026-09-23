@@ -22,8 +22,12 @@
  * recognise — a comment between two rules, a body line under two spaces of
  * indent, a missing final newline — answers `null` rather than a lossy split.
  * The caller then treats the document as unsplittable and edits it only as
- * whole text (the DSL editor), which loses capability, never content.
+ * whole text (the DSL editor), which loses capability, never content. So
+ * whether a document has any rules is {@link documentHasNoRules}'s question,
+ * never a split's.
  */
+
+import { isMap, parseDocument } from "yaml";
 
 /** One rule's slice: its name, and its lines — the `  <name>:` line included —
  * as verbatim `\n`-terminated text. */
@@ -104,13 +108,36 @@ export function splitDocument(yaml: string): SplitDocument | null {
  * The inverse of {@link splitDocument}: preamble, then the rules block, then
  * the trailer. Bodies are already `\n`-terminated, so they join with NO
  * separator — a `"\n"` join would insert a blank line the readers' re-emission
- * check refuses. Zero rules emit `rules: {}` — the deliberate
- * park-the-wallet document — never a bare `rules:`, which is a YAML null the
+ * check refuses. Zero rules emit `rules: {}` — a valid document with
+ * nothing to run — never a bare `rules:`, which is a YAML null the
  * DSL refuses.
  */
 export function assembleDocument(doc: SplitDocument): string {
   const rulesBlock = doc.rules.length === 0 ? "rules: {}\n" : `rules:\n${doc.rules.map((r) => r.body).join("")}`;
   return `${doc.preamble}${rulesBlock}${doc.trailer}`;
+}
+
+/**
+ * Whether a document defines zero rules, read off its parsed YAML structure
+ * rather than its bytes — so every spelling the DSL accepts counts (`rules: {}`
+ * with or without a final newline, with a trailing comment, followed by blank
+ * lines), including those {@link splitDocument} declines to take apart.
+ *
+ * It follows `core/dsl/src/build.rs`: the top level must be a mapping; a
+ * `rules` key must hold a mapping, and an empty one means zero rules; a missing
+ * `rules` means zero rules only beside an `agent_envelope`, the one other key
+ * that makes a document valid. Anything else — text that does not parse, a
+ * bare `rules:` (a YAML null the DSL refuses), a document with neither key —
+ * answers `false`. It is not a validator: the other top-level keys are not
+ * checked, and they cannot add a rule.
+ */
+export function documentHasNoRules(yaml: string): boolean {
+  const doc = parseDocument(yaml);
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return false;
+  const top = doc.contents;
+  if (!top.has("rules")) return top.has("agent_envelope");
+  const rules = top.get("rules", true);
+  return isMap(rules) && rules.items.length === 0;
 }
 
 /**

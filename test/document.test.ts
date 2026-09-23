@@ -4,6 +4,7 @@ import {
   buildDcaDsl,
   buildRoutingDsl,
   buildSwapDsl,
+  documentHasNoRules,
   parseDcaDsl,
   parseRoutingDsl,
   parseSwapDsl,
@@ -106,5 +107,38 @@ describe("splitDocument / assembleDocument", () => {
     // Duplicate rule names cannot assemble into a valid document.
     const body = ruleBodyOfBuilt(buildRoutingDsl(ROUTING));
     expect(splitDocument(`rules:\n${body}${body}`)).toBeNull();
+  });
+});
+
+describe("documentHasNoRules", () => {
+  it("reads every spelling of an empty rules mapping as no rules", () => {
+    expect(documentHasNoRules("rules: {}\n")).toBe(true);
+    // The spellings `splitDocument` declines are still the empty document.
+    for (const yaml of ["rules: {}", "rules: {} # no automations\n", "rules: {}\n\n"]) {
+      expect(splitDocument(yaml)).toBeNull();
+      expect(documentHasNoRules(yaml)).toBe(true);
+    }
+    // Keys that run nothing do not add a rule.
+    expect(documentHasNoRules('variables:\n  a: "1"\nrules: {}\n')).toBe(true);
+  });
+
+  it("reads a document with a rule as having rules", () => {
+    expect(documentHasNoRules(buildRoutingDsl(ROUTING))).toBe(false);
+  });
+
+  it("answers false for what the DSL refuses", () => {
+    // Text that does not parse as YAML.
+    expect(documentHasNoRules("rules: {\n")).toBe(false);
+    // A bare `rules:` is a YAML null, not an empty mapping.
+    expect(documentHasNoRules("rules:\n")).toBe(false);
+    // Neither `rules` nor `agent_envelope`.
+    expect(documentHasNoRules('variables:\n  a: "1"\n')).toBe(false);
+    // A top level that is not a mapping.
+    expect(documentHasNoRules("- rules: {}\n")).toBe(false);
+  });
+
+  it("follows the DSL on an agent envelope: a missing `rules` beside it is zero rules", () => {
+    expect(documentHasNoRules("agent_envelope:\n  x: 1\n")).toBe(true);
+    expect(documentHasNoRules("rules: {}\nagent_envelope:\n  x: 1\n")).toBe(true);
   });
 });
