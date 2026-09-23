@@ -104,8 +104,8 @@ export function splitDocument(yaml: string): SplitDocument | null {
  * The inverse of {@link splitDocument}: preamble, then the rules block, then
  * the trailer. Bodies are already `\n`-terminated, so they join with NO
  * separator — a `"\n"` join would insert a blank line the readers' re-emission
- * check refuses. Zero rules emit `rules: {}` — the deliberate
- * park-the-wallet document — never a bare `rules:`, which is a YAML null the
+ * check refuses. Zero rules emit `rules: {}` — a valid document with
+ * nothing to run — never a bare `rules:`, which is a YAML null the
  * DSL refuses.
  */
 export function assembleDocument(doc: SplitDocument): string {

@@ -2,23 +2,20 @@ import { keccak256, recoverAddress, stringToHex } from "viem";
 import type { Hex } from "./types";
 
 /**
- * Whether the returned document is the one the engine is **running**, one the
- * owner **paused**, or the last one the engine ran before it stopped
- * (`core/common/src/recover.rs`'s `RecoveredDslStatus`).
+ * Whether the returned document is the one the engine is **running**, or the
+ * last one it ran before it stopped (`core/common/src/recover.rs`'s
+ * `RecoveredDslStatus`).
  *
- * A caller owes its user three different screens here, which is why the engine
+ * A caller owes its user two different screens here, which is why the engine
  * returns one tagged value rather than a plaintext field that can be taken at
  * face value: `"active"` is "your automation is running, here it is";
- * `"paused"` is "you switched everything off and your grant is intact —
- * commit rules to resume" (the wallet committed the explicitly empty
- * `rules: {}` document; one carrying an `agent_envelope` is not a pause, even
- * with zero rules); `"retired"` is "your automation has stopped and
- * nothing is running — here is what was". Rendering either of the last two as
- * the first tells someone their rules are live when nothing will fire, and
- * rendering `"paused"` as `"retired"` alarms an owner about a state they
- * chose.
+ * `"retired"` is "your automation has stopped and nothing is running — here is
+ * what was". Rendering the second as the first tells someone their rules are
+ * live when nothing will fire. A document with no rules (`rules: {}`) is
+ * `"active"`: it runs and fires nothing, which a caller reads off the
+ * document itself.
  */
-export type RecoveredDslStatus = "active" | "paused" | "retired";
+export type RecoveredDslStatus = "active" | "retired";
 
 /**
  * The one DSL a read-back returns for a wallet, and which state it is in
@@ -59,7 +56,7 @@ export interface RecoveredDsl {
  * same silence.
  */
 export interface RecoveredUserState {
-  /** The wallet's DSL — running, paused, or retired — or `null` if it never
+  /** The wallet's DSL — running or retired — or `null` if it never
    * had one. */
   dsl: RecoveredDsl | null;
   /** The active delegation grant's on-chain hash, `0x` hex. */
