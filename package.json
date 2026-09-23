@@ -21,7 +21,8 @@
   "dependencies": {
     "@hpke/chacha20poly1305": "^1.6.0",
     "@hpke/core": "^1.7.0",
-    "viem": "2.55.10"
+    "viem": "2.55.10",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "tsup": "^8.3.0",
