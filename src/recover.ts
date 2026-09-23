@@ -42,6 +42,44 @@ export interface RecoveredDsl {
 }
 
 /**
+ * Where an account stands in the engine's tenant lifecycle
+ * (`core/common/src/tenant_status.rs`'s `TenantLifecycle`): `"none"` — no
+ * commit has admitted it; `"active"` — the delegation is servable through the
+ * adapter the last admitted commit named, whether or not a document is
+ * running; `"parked"` — the tenancy stopped, and {@link TenantStatus.reason}
+ * says why.
+ */
+export type TenantLifecycle = "none" | "active" | "parked";
+
+/**
+ * Why a tenant was parked (`core/common/src/tenant_status.rs`'s
+ * `ParkedReason`): a later commit the engine refused, the adapter delisted by
+ * the registry, the module disabled at the account's own door, the delegation
+ * disabled at the manager, or a fire-time grant read that answered "off".
+ */
+export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "delegation_disabled" | "grant_off_at_fire";
+
+/**
+ * One account's tenant lifecycle as the engine reports it
+ * (`core/common/src/tenant_status.rs`'s `TenantStatus`). Every field is always
+ * present on the wire, `null` where it does not apply. The field order below is
+ * Rust's declaration order — see {@link recoverResponseDigest}.
+ */
+export interface TenantStatus {
+  /** Where the account stands. */
+  state: TenantLifecycle;
+  /** The delegation adapter the admitting commit named, `0x` hex as the
+   * engine spells it; `null` for an account no commit has admitted. */
+  adapter: string | null;
+  /** The block that put the account in {@link TenantStatus.state}: the latest
+   * admitted commit's on an `active` row, the parking's on a `parked` one;
+   * `null` for an account no commit has admitted. */
+  since_block: number | null;
+  /** Why the tenant is parked; `null` in every other state. */
+  reason: ParkedReason | null;
+}
+
+/**
  * What `POST /user/recover` reads back for a wallet — the engine's own copy of
  * the state the chain only carries hashes of (`core/common/src/recover.rs`'s
  * `RecoveredUserState`).
@@ -69,6 +107,11 @@ export interface RecoveredUserState {
    * the engine stores it opaquely; a caller that wants the struct parses it
    * into a `DelegationWire` itself. */
   grant_json: unknown;
+  /** Where the wallet stands in the engine's tenant lifecycle. Every engine
+   * that serves it sends it; it is optional here only so a reply from an
+   * engine older than the field still parses and verifies, and absent means
+   * that engine said nothing about the lifecycle — never `"none"`. */
+  tenant?: TenantStatus;
 }
 
 /** The engine's reply as it comes off the confidential channel: the state plus
@@ -142,7 +185,24 @@ function canonicalJson(value: unknown): string {
  * differently and produce a digest that verifies against nothing.
  */
 function canonicalStateJson(state: RecoveredUserState): string {
-  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}}`;
+  const tenant = state.tenant === undefined ? "" : `,"tenant":${canonicalTenantJson(state.tenant)}`;
+  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}${tenant}}`;
+}
+
+/**
+ * The tenant lifecycle, field by field in declaration order, for the reason
+ * {@link canonicalDslJson} gives: `TenantStatus` is a struct, not a map. The
+ * whole field is left out only when the reply omitted it (an older engine),
+ * which is exactly the preimage such an engine signed.
+ */
+function canonicalTenantJson(tenant: TenantStatus): string {
+  const fields: readonly [string, unknown][] = [
+    ["state", tenant.state],
+    ["adapter", tenant.adapter],
+    ["since_block", tenant.since_block],
+    ["reason", tenant.reason],
+  ];
+  return `{${fields.map(([key, value]) => `${JSON.stringify(key)}:${canonicalJson(value)}`).join(",")}}`;
 }
 
 /**

@@ -11,6 +11,7 @@ const PINNED_STATE: RecoveredUserState = {
   dsl: { status: "active", yaml: "rules: {}", version: 1, commitment: `0x${"11".repeat(32)}` },
   grant_hash: `0x${"22".repeat(32)}`,
   grant_json: { delegate: "0xabc" },
+  tenant: { state: "parked", adapter: `0x${"ab".repeat(20)}`, since_block: 777, reason: "module_disabled" },
 };
 
 const ENGINE_KEY: Hex = `0x${"42".repeat(32)}`;
@@ -31,7 +32,7 @@ describe("recoverResponseDigest", () => {
     // asserts, over the state fixture above; that test also freezes the exact
     // JSON serde emits, which is this digest's preimage. Change either side
     // and one of the two goes red.
-    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0xb7679691de2da2e914458593a5bb0650424d3be2598d2e57dffb64f9b78a78cc");
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x905a87c2fc74abec3c0d66aa2951c59b9a7fb6f40b0d6e1c803db02341c83b44");
   });
 
   it("is insensitive to the grant JSON's key insertion order", () => {
@@ -59,13 +60,25 @@ describe("recoverResponseDigest", () => {
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } })).not.toBe(base);
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).not.toBe(base);
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_json: { delegate: "0xdef" } })).not.toBe(base);
+    // `parked` against `active` is the other half of "is my automation
+    // running?", so the lifecycle is under the signature too.
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, state: "active", reason: null } })).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, since_block: 778 } })).not.toBe(base);
+  });
+
+  it("reproduces the preimage of an engine older than the tenant field", () => {
+    // Such an engine signed the three-field state, so a reply without
+    // `tenant` must hash exactly those three fields — the digest the engine
+    // pinned before the field existed.
+    const { tenant: _tenant, ...withoutTenant } = PINNED_STATE;
+    expect(recoverResponseDigest("nonce-a", withoutTenant)).toBe("0xb7679691de2da2e914458593a5bb0650424d3be2598d2e57dffb64f9b78a78cc");
   });
 
   it("encodes an absent half as null rather than dropping the field", () => {
     // A wallet with no grant is an ordinary state, and the engine still emits
     // both keys as `null`; dropping them here would silently produce a
     // different preimage for the commonest reply of all.
-    const empty: RecoveredUserState = { dsl: null, grant_hash: null, grant_json: null };
+    const empty: RecoveredUserState = { dsl: null, grant_hash: null, grant_json: null, tenant: { state: "none", adapter: null, since_block: null, reason: null } };
     expect(recoverResponseDigest("n", empty)).toBe(recoverResponseDigest("n", { ...empty }));
     expect(recoverResponseDigest("n", empty)).not.toBe(recoverResponseDigest("n", PINNED_STATE));
   });
