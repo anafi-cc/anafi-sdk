@@ -1,6 +1,7 @@
 import { keccak256 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
+import { predictSafeAddress } from "../src/safe";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash, type DelegationWire } from "../src/grant";
 import type { Hex } from "../src/types";
@@ -15,6 +16,8 @@ const SAFE_ADAPTER = `0x${"21".repeat(20)}` as Hex;
 const DF_ADAPTER = `0x${"22".repeat(20)}` as Hex;
 const MANAGER = `0x${"23".repeat(20)}` as Hex;
 const SINGLETON = `0x${"31".repeat(20)}` as Hex;
+const SINGLETON_L2 = `0x${"34".repeat(20)}` as Hex;
+const TO_L2_SETUP = `0x${"35".repeat(20)}` as Hex;
 const PROXY_FACTORY = `0x${"32".repeat(20)}` as Hex;
 const MULTI_SEND = `0x${"33".repeat(20)}` as Hex;
 const SAFE_RUNTIME = "0x60016002" as Hex;
@@ -89,7 +92,7 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
         dslRegistry: DSL_REGISTRY,
         entryPoint: ENTRY_POINT,
         paymaster: PAYMASTER,
-        safe: { singleton: SINGLETON, proxyFactory: PROXY_FACTORY, multiSend: MULTI_SEND },
+        safe: { singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP, proxyFactory: PROXY_FACTORY, multiSend: MULTI_SEND },
       },
       delegationAdapters: { safe: SAFE_ADAPTER, df: { adapter: DF_ADAPTER, delegationManager: MANAGER } },
       publicClient,
@@ -144,6 +147,14 @@ describe("Safe sponsored orchestration", () => {
       /deployment will not pay for the revoke.*Safe itself.*wallet UI/,
     );
     expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  it("predicts the Safe of the configured release, its L2 pair included", async () => {
+    const { client } = makeClient(safePublicClient(), routedFetch({}));
+    const release = { proxyFactory: PROXY_FACTORY, singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP };
+    const predicted = await client.predictSafe(EOA);
+    expect(predicted).toBe(predictSafeAddress({ ...release, proxyCreationCode: "0x60006000", owner: EOA }));
+    expect(predicted).not.toBe(predictSafeAddress({ ...release, singletonL2: SINGLETON, proxyCreationCode: "0x60006000", owner: EOA }));
   });
 
   it("rejects a provisioning response for another account", async () => {

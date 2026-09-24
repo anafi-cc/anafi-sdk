@@ -66,7 +66,12 @@ export interface AnafiClientAddresses {
 
 /** Safe framework deployments that determine provisioning and batching. */
 export interface SafeLegAddresses {
+  /** The base singleton a provisioned Safe is created against. */
   singleton: Hex;
+  /** The `SafeL2` singleton a provisioned Safe runs on every chain but chain id 1. */
+  singletonL2: Hex;
+  /** The `SafeToL2Setup` a provisioned Safe's `setup` delegatecalls to move onto `singletonL2`. */
+  toL2Setup: Hex;
   proxyFactory: Hex;
   multiSend: Hex;
 }
@@ -443,7 +448,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       functionName: "proxyCreationCode",
     })) as Hex;
     if (proxyCreationCode === "0x") throw new Error(`Safe proxy factory ${safe.proxyFactory} returned empty proxy creation code`);
-    return predictSafeAddress({ proxyFactory: safe.proxyFactory, singleton: safe.singleton, proxyCreationCode, owner: eoa });
+    return predictSafeAddress({
+      proxyFactory: safe.proxyFactory,
+      singleton: safe.singleton,
+      singletonL2: safe.singletonL2,
+      toL2Setup: safe.toL2Setup,
+      proxyCreationCode,
+      owner: eoa,
+    });
   }
 
   async function isWalletDeployed(aa: Hex): Promise<boolean> {

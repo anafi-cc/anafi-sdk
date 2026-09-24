@@ -1,5 +1,5 @@
 import { concat, concatHex, encodeFunctionData, encodePacked, getCreate2Address, hashTypedData, keccak256, pad, size, toHex, zeroAddress } from "viem";
-import { ANAFI_DSL_REGISTRY_ABI, SAFE_ABI, SAFE_MULTI_SEND_ABI } from "./abi";
+import { ANAFI_DSL_REGISTRY_ABI, SAFE_ABI, SAFE_MULTI_SEND_ABI, SAFE_TO_L2_SETUP_ABI } from "./abi";
 import type { Hex } from "./types";
 
 /** The operation byte for a plain Safe call and a MultiSend record. */
@@ -45,12 +45,19 @@ export interface SafeTransaction {
   nonce: bigint;
 }
 
-/** Builds the initializer used by Anafi's deterministic 1-of-1 Safe. */
-export function safeSetupInitializer(owner: Hex): Hex {
+/**
+ * Builds the initializer used by Anafi's deterministic 1-of-1 Safe: one owner,
+ * threshold one, and a setup delegatecall into `toL2Setup`'s
+ * `setupToL2(singletonL2)`, which moves the new Safe onto `SafeL2` on every
+ * chain but chain id 1. Its hash is half the CREATE2 salt, so every argument is
+ * part of the Safe's address.
+ */
+export function safeSetupInitializer(params: { owner: Hex; toL2Setup: Hex; singletonL2: Hex }): Hex {
+  const setupToL2 = encodeFunctionData({ abi: SAFE_TO_L2_SETUP_ABI, functionName: "setupToL2", args: [params.singletonL2] });
   return encodeFunctionData({
     abi: SAFE_ABI,
     functionName: "setup",
-    args: [[owner], 1n, zeroAddress, "0x", zeroAddress, zeroAddress, 0n, zeroAddress],
+    args: [[params.owner], 1n, params.toL2Setup, setupToL2, zeroAddress, zeroAddress, 0n, zeroAddress],
   });
 }
 
@@ -60,8 +67,15 @@ export function safeSaltNonce(owner: Hex): bigint {
 }
 
 /** Predicts SafeProxyFactory.createProxyWithNonce from live factory bytecode. */
-export function predictSafeAddress(params: { proxyFactory: Hex; singleton: Hex; proxyCreationCode: Hex; owner: Hex }): Hex {
-  const initializer = safeSetupInitializer(params.owner);
+export function predictSafeAddress(params: {
+  proxyFactory: Hex;
+  singleton: Hex;
+  singletonL2: Hex;
+  toL2Setup: Hex;
+  proxyCreationCode: Hex;
+  owner: Hex;
+}): Hex {
+  const initializer = safeSetupInitializer({ owner: params.owner, toL2Setup: params.toL2Setup, singletonL2: params.singletonL2 });
   const saltNonce = safeSaltNonce(params.owner);
   const salt = keccak256(concat([keccak256(initializer), pad(toHex(saltNonce), { size: 32 })]));
   const bytecodeHash = keccak256(concat([params.proxyCreationCode, pad(params.singleton, { size: 32 })]));

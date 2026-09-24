@@ -77,6 +77,9 @@ export const SAFE_PROXY_FACTORY_ABI = parseAbi([
   "function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",
 ]);
 
+/** Safe's L2 setup entry point, delegatecalled by a provisioned Safe's `setup`. */
+export const SAFE_TO_L2_SETUP_ABI = parseAbi(["function setupToL2(address l2Singleton)"]);
+
 /** Safe adapter admission sets used after runtime-code classification. */
 export const ANAFI_SAFE_ADAPTER_ABI = parseAbi([
   "function admittedSafeProxyCodehashes(bytes32 codehash) view returns (bool)",
