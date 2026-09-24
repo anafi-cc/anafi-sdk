@@ -82,7 +82,7 @@
     "anvil": "2000000000",
     "ethereum-mainnet": "2000000000",
     "ethereum-sepolia": "2000000000",
-    "polygon-amoy": "1000000000000",
+    "polygon-amoy": "100000000000",
     "polygon-mainnet": "1000000000000",
     "xlayer-mainnet": "2000000000",
     "xlayer-testnet": "2000000000"

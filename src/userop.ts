@@ -70,6 +70,10 @@ const LOW_BASE_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("2"), maxPrio
  * in the tens, so a thousand-gwei ceiling over the tip its transactions carry. */
 const POLYGON_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("1000"), maxPriorityFeePerGas: parseGwei("30") };
 
+/** Amoy: the same enforced minimum tip over a base fee of a few wei, so a tenth
+ * of mainnet's ceiling keeps an onboard op's prefund within a faucet's reach. */
+const AMOY_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("100"), maxPriorityFeePerGas: parseGwei("30") };
+
 /**
  * Each chain's fee caps, mirroring `UserOpFeeCaps::for_network`
  * (`core/client/src/userop.rs`) and pinned against it by `test/vectors.json`'s
@@ -86,7 +90,7 @@ export const USER_OP_FEE_CAPS: Record<Network, UserOpFeeCaps> = {
   "xlayer-mainnet": LOW_BASE_FEE_CAPS,
   "xlayer-testnet": LOW_BASE_FEE_CAPS,
   "polygon-mainnet": POLYGON_FEE_CAPS,
-  "polygon-amoy": POLYGON_FEE_CAPS,
+  "polygon-amoy": AMOY_FEE_CAPS,
 };
 
 /** Builds the unsigned operation skeleton a sponsor may only augment. */
