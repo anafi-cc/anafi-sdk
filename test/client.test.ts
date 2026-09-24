@@ -1,4 +1,5 @@
-import { keccak256 } from "viem";
+import { decodeFunctionData, getAddress, keccak256 } from "viem";
+import { SAFE_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
 import { predictSafeAddress } from "../src/safe";
@@ -26,6 +27,7 @@ const SALT = `0x${"44".repeat(32)}` as Hex;
 const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
 const OWNER_SIG = `0x${"66".repeat(65)}` as Hex;
 const ROOT_AUTHORITY = `0x${"ff".repeat(32)}` as Hex;
+const SAFE_MODULE_SENTINEL = "0x0000000000000000000000000000000000000001" as Hex;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -138,6 +140,46 @@ describe("Safe sponsored orchestration", () => {
     await expect(client.disableSafeModule({ safe: SAFE, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true });
     const bodies = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([, init]) => JSON.parse(init.body as string));
     expect(bodies).toHaveLength(2);
+  });
+
+  // A Safe answering `getModulesPaginated` over `modules` as a real one does: `start` is
+  // exclusive and must be the sentinel or an enabled module (GS105). While modules remain,
+  // `next` is the first one the page left out on 1.3.0, and the page's last one from 1.4.1 on.
+  function pagedModulesPublicClient(modules: Hex[], release: "1.3.0" | "1.4.1+"): AnafiPublicClient {
+    const base = safePublicClient();
+    const readContract = vi.fn(async (request: Parameters<AnafiPublicClient["readContract"]>[0]) => {
+      if (request.functionName !== "getModulesPaginated") return base.readContract(request);
+      const [start, pageSize] = request.args as [Hex, bigint];
+      const from = start === SAFE_MODULE_SENTINEL ? 0 : modules.indexOf(start) + 1;
+      if (from === 0 && start !== SAFE_MODULE_SENTINEL) throw new Error("GS105");
+      const page = modules.slice(from, from + Number(pageSize));
+      const remaining = from + Number(pageSize) < modules.length;
+      const next = !remaining ? SAFE_MODULE_SENTINEL : release === "1.3.0" ? modules[from + Number(pageSize)] : page[page.length - 1];
+      return [page, next];
+    });
+    return { ...base, readContract: readContract as unknown as AnafiPublicClient["readContract"] };
+  }
+
+  // Sixty modules, the adapter first on the second 50-module page: the one a walk resuming at
+  // 1.3.0's `next` would skip.
+  const PAGED_MODULES = Array.from({ length: 60 }, (_, index) =>
+    index === 50 ? SAFE_ADAPTER : getAddress(`0x${"b0".repeat(18)}${index.toString(16).padStart(4, "0")}`),
+  );
+
+  function disabledPredecessor(fetchImpl: typeof fetch): Hex {
+    const [[, init]] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    const exec = decodeFunctionData({ abi: SAFE_ABI, data: JSON.parse(init.body as string).execTransactionCalldata });
+    const disable = decodeFunctionData({ abi: SAFE_ABI, data: exec.args[2] as Hex });
+    expect(disable.functionName).toBe("disableModule");
+    expect(disable.args[1]).toBe(SAFE_ADAPTER);
+    return disable.args[0] as Hex;
+  }
+
+  it.each(["1.3.0", "1.4.1+"] as const)("disables an adapter on the second module page of a %s Safe", async (release) => {
+    const fetchImpl = routedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
+    const { client } = makeClient(pagedModulesPublicClient(PAGED_MODULES, release), fetchImpl);
+    await expect(client.disableSafeModule({ safe: SAFE, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true });
+    expect(disabledPredecessor(fetchImpl)).toBe(PAGED_MODULES[49]);
   });
 
   it("rejects a delisted Safe adapter before requesting an owner signature", async () => {

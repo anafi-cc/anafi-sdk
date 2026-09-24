@@ -746,7 +746,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       })) as [Hex[], Hex];
       modules.push(...entries);
       if (entries.length === 0 || sameAddress(next, SAFE_MODULE_LIST_SENTINEL) || sameAddress(next, zeroAddress)) return modules;
-      cursor = next;
+      // `start` is exclusive, so the walk resumes after the last module this page returned.
+      // From 1.4.1 on `next` is that module; on 1.3.0 it is the first module the page left out,
+      // and resuming at it would skip it.
+      cursor = entries[entries.length - 1];
     }
     throw new Error(`Safe ${safe} module list exceeded ${SAFE_MODULE_PAGE_LIMIT} pages`);
   }
