@@ -258,6 +258,12 @@ type StagedDsl = {
 
 const REASONABLE_ATTESTATION_WINDOW_SECS = 3600;
 const REQUEST_TIMEOUT_MS = 180_000;
+/**
+ * How long an email-code sign-in's `Expiration Time` lies after its `Issued At`: the engine's
+ * replay guard accepts a sign-in for `anafi_common::REQUEST_TTL_SECS` (300 s) after
+ * `Issued At`, so a later expiry would promise a window the engine refuses anyway.
+ */
+const SIWE_REQUEST_TTL_MS = 300_000;
 const SAFE_MODULE_PAGE_SIZE = 50n;
 const SAFE_MODULE_PAGE_LIMIT = 20;
 const ZERO_BYTES32 = `0x${"00".repeat(32)}` as Hex;
@@ -548,7 +554,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       chainId: cfg.chainId,
       nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))).slice(2),
       issuedAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + 5 * 60 * 1000).toISOString(),
+      expiresAt: new Date(now + SIWE_REQUEST_TTL_MS).toISOString(),
       aa: params.aa,
       canonicalEmail,
     });

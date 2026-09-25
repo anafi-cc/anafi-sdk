@@ -1,3 +1,9 @@
+/**
+ * The one EIP-4361 renderer every SDK sign-in goes through — `recover`, the
+ * generate-route session and the notification-email code request — mirroring
+ * `core/client/src/siwe.rs`'s single template, so the engine's and backend's
+ * parser has one text to agree with rather than one per call site.
+ */
 import { getAddress } from "viem";
 import type { Hex } from "./types";
 
