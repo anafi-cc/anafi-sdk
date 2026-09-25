@@ -109,6 +109,9 @@ export interface RecoveredUserState {
    * engine older than the field still parses and verifies, and absent means
    * that engine said nothing about the lifecycle — never `"none"`. */
   tenant?: TenantStatus;
+  /** The wallet's canonical verified notification email, or `null` when no
+   * inbox is verified or the response discloses no admitted state. */
+  verified_notification_email: string | null;
 }
 
 /** The engine's reply as it comes off the confidential channel: the state plus
@@ -183,7 +186,11 @@ function canonicalJson(value: unknown): string {
  */
 function canonicalStateJson(state: RecoveredUserState): string {
   const tenant = state.tenant === undefined ? "" : `,"tenant":${canonicalTenantJson(state.tenant)}`;
-  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}${tenant}}`;
+  const verifiedNotificationEmailField =
+    state.verified_notification_email === undefined
+      ? ""
+      : `,"verified_notification_email":${canonicalJson(state.verified_notification_email)}`;
+  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}${tenant}${verifiedNotificationEmailField}}`;
 }
 
 /**

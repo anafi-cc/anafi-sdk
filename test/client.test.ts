@@ -1,4 +1,6 @@
-import { decodeFunctionData, getAddress, keccak256 } from "viem";
+import { bytesToHex, decodeFunctionData, getAddress, keccak256 } from "viem";
+import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
+import { suite } from "../src/seal";
 import { SAFE_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
@@ -54,14 +56,26 @@ function staged(adapter: Hex = SAFE_ADAPTER) {
 }
 
 function safePublicClient(
-  options: { moduleEnabled?: boolean; moduleError?: Error; deployed?: boolean; liveAdapters?: Hex[] } = {},
+  options: {
+    moduleEnabled?: boolean;
+    moduleError?: Error;
+    deployed?: boolean;
+    liveAdapters?: Hex[];
+    engineEncKey?: Hex;
+  } = {},
 ): AnafiPublicClient {
-  const { moduleEnabled = true, moduleError, deployed = true, liveAdapters = [SAFE_ADAPTER, DF_ADAPTER] } = options;
+  const {
+    moduleEnabled = true,
+    moduleError,
+    deployed = true,
+    liveAdapters = [SAFE_ADAPTER, DF_ADAPTER],
+    engineEncKey = `0x${"11".repeat(32)}` as Hex,
+  } = options;
   return {
     readContract: vi.fn(async ({ address, functionName, args }) => {
       if (functionName === "delegationAdapters") return liveAdapters;
       if (functionName === "delegationManager") return MANAGER;
-      if (functionName === "engineEncKey") return `0x${"11".repeat(32)}`;
+      if (functionName === "engineEncKey") return engineEncKey;
       if (functionName === "proxyCreationCode") return "0x60006000";
       if (functionName === "admittedSafeProxyCodehashes") return args?.[0] === keccak256(SAFE_RUNTIME);
       if (functionName === "masterCopy") return SINGLETON;
@@ -89,6 +103,7 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
       backendUrl: "http://backend",
       chainId: 31337,
       network: "anvil",
+      recoverDomain: "example.anafi.xyz",
       addresses: {
         anafiRegistry: REGISTRY,
         dslRegistry: DSL_REGISTRY,
@@ -260,5 +275,38 @@ describe("DF grant read-back", () => {
     publicClient.getLogs = vi.fn().mockResolvedValue([]);
     const { client } = makeClient(publicClient, routedFetch({}));
     await expect(client.readActiveGrant(SAFE, DF_ADAPTER)).rejects.toThrow(/exactly one activation log/);
+  });
+});
+
+describe("recover request binding", () => {
+  it("seals the requested wallet inside the recover frame", async () => {
+    const engineKeyPair = await suite.kem.generateKeyPair();
+    const engineEncKey = bytesToHex(
+      new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey)),
+    );
+    let openedRequest: Record<string, unknown> | undefined;
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        sealed: { kem_pk: number[]; ct: number[] };
+      };
+      const recipientContext = await suite.createRecipientContext({
+        recipientKey: engineKeyPair.privateKey,
+        enc: new Uint8Array(body.sealed.kem_pk),
+        info: CONFIDENTIAL_CALL_REQUEST_INFO,
+      });
+      const requestBytes = await recipientContext.open(new Uint8Array(body.sealed.ct));
+      openedRequest = JSON.parse(new TextDecoder().decode(requestBytes)) as Record<string, unknown>;
+      throw new Error("request captured");
+    }) as unknown as typeof fetch;
+    const { client, wallet } = makeClient(
+      safePublicClient({ engineEncKey }),
+      fetchImpl,
+    );
+    wallet.signMessage.mockResolvedValue(OWNER_SIG);
+
+    await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(
+      "request captured",
+    );
+    expect(openedRequest).toMatchObject({ aa: SAFE, signature: OWNER_SIG });
   });
 });

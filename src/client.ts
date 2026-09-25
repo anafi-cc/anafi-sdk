@@ -504,7 +504,9 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       `Issued At: ${issuedAt}`,
     ].join("\n");
     const signature = await cfg.walletClient.signMessage({ account: params.eoa, message: siweMessage });
-    const plaintext = new TextEncoder().encode(JSON.stringify({ siwe_message: siweMessage, signature }));
+    const plaintext = new TextEncoder().encode(
+      JSON.stringify({ aa: params.aa, siwe_message: siweMessage, signature }),
+    );
     const { sealed, secret } = await sealRequest(await readEngineEncKey(), CONFIDENTIAL_CALL_REQUEST_INFO, plaintext);
     const sealedResponse = (await postJson(`/api/wallets/${params.aa}/recover`, { sealed })) as SealedResponse;
     const opened = await openResponse(secret, sealedResponse);
