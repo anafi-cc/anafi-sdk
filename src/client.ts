@@ -221,6 +221,8 @@ export interface AnafiClient {
   verifyNotificationEmailCode(params: { aa: Hex; codeToken: string; code: string }): Promise<NotificationEmailCodeVerifyReply>;
   readActiveGrant(aa: Hex, adapter: Hex): Promise<DelegationWire | null>;
   provisionWallet(eoa: Hex): Promise<ProvisionWalletResult>;
+  /** Provisions the connected owner's predicted 1-of-1 Safe and verifies the returned identity. */
+  provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult>;
   commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult>;
   activateGrant(params: ActivateGrantParams): Promise<{ delegation: DelegationWire; result: GrantActivationSubmitResult }>;
   revokeGrant(params: RevokeGrantParams): Promise<GrantRevocationSubmitResult>;
@@ -606,6 +608,21 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return provisionWalletResponse(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
   }
 
+  async function provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult> {
+    const predicted = await predictSafe(params.eoa);
+    if (!sameAddress(predicted, params.safe)) {
+      throw new Error(`requested Safe ${params.safe} is not predicted Safe ${predicted}`);
+    }
+    const provisioned = await provisionWallet(params.eoa);
+    if (!sameAddress(provisioned.aa, predicted)) {
+      throw new Error(`provisioning returned ${provisioned.aa}, not predicted Safe ${predicted}`);
+    }
+    if (provisioned.accountKind !== "safe_module") {
+      throw new Error(`provisioning returned account kind ${provisioned.accountKind}, not safe_module`);
+    }
+    return provisioned;
+  }
+
   async function sealDsl(account: Hex, adapter: Hex, yaml: string, salt: Hex): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
     return sealRequest(await readEngineEncKey(), dslSealInfo(cfg.network, account), dslStagePayload(adapter, salt, yaml));
   }
@@ -916,11 +933,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult> {
     if (!(await isWalletDeployed(params.safe))) {
-      const predicted = await predictSafe(params.eoa);
-      if (!sameAddress(predicted, params.safe)) throw new Error(`requested Safe ${params.safe} is not predicted Safe ${predicted}`);
-      const provisioned = await provisionWallet(params.eoa);
-      if (!sameAddress(provisioned.aa, predicted)) throw new Error(`provisioning returned ${provisioned.aa}, not predicted Safe ${predicted}`);
-      if (provisioned.accountKind !== "safe_module") throw new Error(`provisioning returned account kind ${provisioned.accountKind}, not safe_module`);
+      await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
     }
     await assertSafeAdapter(params.safe, params.adapter, true);
     await assertSingleOwnerSafe(params.safe, params.eoa);
@@ -955,6 +968,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     verifyNotificationEmailCode,
     readActiveGrant,
     provisionWallet,
+    provisionPredictedSafe,
     commitDsl,
     activateGrant,
     revokeGrant,

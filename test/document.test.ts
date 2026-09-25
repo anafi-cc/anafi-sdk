@@ -5,6 +5,7 @@ import {
   buildRoutingDsl,
   buildSwapDsl,
   documentHasNoRules,
+  documentWithNotificationEmail,
   parseDcaDsl,
   parseRoutingDsl,
   parseSwapDsl,
@@ -140,5 +141,79 @@ describe("documentHasNoRules", () => {
   it("follows the DSL on an agent envelope: a missing `rules` beside it is zero rules", () => {
     expect(documentHasNoRules("agent_envelope:\n  x: 1\n")).toBe(true);
     expect(documentHasNoRules("rules: {}\nagent_envelope:\n  x: 1\n")).toBe(true);
+  });
+});
+
+describe("documentWithNotificationEmail", () => {
+  const RULES = [
+    "rules:",
+    "  keep_me:",
+    "    trigger:",
+    "      type: incoming_tx",
+    "    actions:",
+    "      - type: notify",
+    '        channel: "email"',
+    '        message: "hello"',
+    "",
+  ].join("\n");
+
+  it("replaces only the existing block scalar", () => {
+    const yaml = `global:\n  notification_email: "old@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
+    const expected = `global:\n  notification_email: "new@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("replaces only the scalar inside a flow-style global map", () => {
+    const yaml = `global: {notification_email: old@example.test, token_allowlist: [USDC]}\n${RULES}`;
+    const expected = `global: {notification_email: "new@example.test", token_allowlist: [USDC]}\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("replaces only the scalar under four-space indentation", () => {
+    const yaml = `global:\n    notification_email: old@example.test\n    token_allowlist:\n        - USDC\n${RULES}`;
+    const expected = `global:\n    notification_email: "new@example.test"\n    token_allowlist:\n        - USDC\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("preserves comments byte for byte around the replaced scalar", () => {
+    const yaml = `# owner note\nglobal: # settings\n  notification_email: old@example.test # inbox\n  # keep this comment\n${RULES}`;
+    const expected = `# owner note\nglobal: # settings\n  notification_email: "new@example.test" # inbox\n  # keep this comment\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("inserts one line into a block global map without touching its existing bytes", () => {
+    const yaml = `global:\n  token_allowlist: [USDC] # unchanged\n${RULES}`;
+    const expected = `global:\n  token_allowlist: [USDC] # unchanged\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "alice+alerts@example.test")).toBe(expected);
+
+    const empty = `global:\n${RULES}`;
+    const filled = `global:\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
+    expect(documentWithNotificationEmail(empty, "alice+alerts@example.test")).toBe(filled);
+  });
+
+  it("inserts a minimal global block before the first top-level key when none exists", () => {
+    const yaml = `# document note\n${RULES}`;
+    const expected = `# document note\nglobal:\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "alice+alerts@example.test")).toBe(expected);
+  });
+
+  it("never reserializes an unrelated integer beyond JavaScript's safe range", () => {
+    const yaml =
+      `constants: { SCALE_FACTOR: 9007199254740993 }\n` +
+      `global:\n  notification_email: old@example.test\n${RULES}`;
+    const expected =
+      `constants: { SCALE_FACTOR: 9007199254740993 }\n` +
+      `global:\n  notification_email: "new@example.test"\n${RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("refuses layouts it cannot splice safely and non-canonical input", () => {
+    expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow();
+    expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow();
+    expect(() => documentWithNotificationEmail("rules: [unclosed", "new@example.test")).toThrow();
+    expect(() =>
+      documentWithNotificationEmail(`global: {token_allowlist: [USDC]}\n${RULES}`, "new@example.test"),
+    ).toThrow();
+    expect(() => documentWithNotificationEmail("{rules: {}}\n", "new@example.test")).toThrow();
   });
 });
