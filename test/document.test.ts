@@ -157,7 +157,7 @@ describe("documentWithNotificationEmail", () => {
     "",
   ].join("\n");
 
-  it("replaces only the existing block scalar", () => {
+  it("replaces only the existing quoted scalar in a block global map", () => {
     const yaml = `global:\n  notification_email: "old@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
     const expected = `global:\n  notification_email: "new@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
     expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);

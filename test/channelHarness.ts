@@ -13,12 +13,12 @@ import { suite } from "../src/seal";
 const RESPONSE_EXPORT_CONTEXT = new TextEncoder().encode("anafi/confidential-call/resp/v1");
 const RESPONSE_KEY_LENGTH = 32;
 
-/** Opens one SDK request as the engine and seals raw reply bytes under its exported response key. */
+/** Opens one SDK request as the engine and seals the raw response bytes under its exported response key. */
 export async function openRequestAndSealReply(
   recipientKey: CryptoKey | CryptoKeyPair,
   envelope: SealedEnvelope,
   info: Uint8Array,
-  reply: Uint8Array,
+  response: Uint8Array,
 ): Promise<{ request: Uint8Array; response: SealedResponse }> {
   const recipient = await suite.createRecipientContext({
     recipientKey,
@@ -29,22 +29,22 @@ export async function openRequestAndSealReply(
   const responseKey = await recipient.export(RESPONSE_EXPORT_CONTEXT as unknown as ArrayBuffer, RESPONSE_KEY_LENGTH);
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const aead = suite.aead.createEncryptionContext(responseKey);
-  const ciphertext = new Uint8Array(await aead.seal(nonce, reply, new Uint8Array()));
+  const ciphertext = new Uint8Array(await aead.seal(nonce, response, new Uint8Array()));
   return { request, response: { nonce: Array.from(nonce), ct: Array.from(ciphertext) } };
 }
 
-/** Opens a JSON request as the engine and seals one JSON reply. */
+/** Opens a JSON request as the engine and seals one JSON response. */
 export async function openRequestAndSealJsonReply(
   recipientKey: CryptoKey | CryptoKeyPair,
   envelope: SealedEnvelope,
   info: Uint8Array,
-  reply: unknown,
+  response: unknown,
 ): Promise<{ request: unknown; response: SealedResponse }> {
   const exchange = await openRequestAndSealReply(
     recipientKey,
     envelope,
     info,
-    new TextEncoder().encode(JSON.stringify(reply)),
+    new TextEncoder().encode(JSON.stringify(response)),
   );
   return {
     request: JSON.parse(new TextDecoder().decode(exchange.request)) as unknown,

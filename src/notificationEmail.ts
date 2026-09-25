@@ -1,4 +1,5 @@
 import { getAddress, hexToBytes, isAddress, keccak256, toBytes } from "viem";
+import { responseRecord } from "./responseRecord";
 import { renderSiweMessage } from "./siwe";
 import type { Hex } from "./types";
 
@@ -104,12 +105,6 @@ export interface NotificationEmailCodeVerifyReply {
   outcome: NotificationEmailCodeVerifyOutcome;
 }
 
-/** Narrows an opened JSON value to the object shape a reply reader needs. */
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${label}: expected an object`);
-  return value as Record<string, unknown>;
-}
-
 /** Reads one response address without changing its wire spelling. */
 function replyAddress(value: unknown, label: string): Hex {
   if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`${label}: invalid account address`);
@@ -131,10 +126,10 @@ function nonNegativeInteger(value: unknown, label: string): number {
 
 /** Reads and validates the request-code reply fields the UI acts on. */
 export function readNotificationEmailCodeRequestReply(value: unknown): NotificationEmailCodeRequestReply {
-  const body = record(value, "notification-email request reply");
+  const body = responseRecord(value, "notification-email request reply");
   const aa = replyAddress(body.aa, "notification-email request reply.aa");
   const email = replyEmail(body.email, "notification-email request reply.email");
-  const outcome = record(body.outcome, "notification-email request reply.outcome");
+  const outcome = responseRecord(body.outcome, "notification-email request reply.outcome");
   let parsed: NotificationEmailCodeRequestOutcome;
   switch (outcome.kind) {
     case "already_verified":
@@ -164,10 +159,10 @@ export function readNotificationEmailCodeRequestReply(value: unknown): Notificat
 
 /** Reads and validates the verify-code reply fields the UI acts on. */
 export function readNotificationEmailCodeVerifyReply(value: unknown): NotificationEmailCodeVerifyReply {
-  const body = record(value, "notification-email verify reply");
+  const body = responseRecord(value, "notification-email verify reply");
   const aa = replyAddress(body.aa, "notification-email verify reply.aa");
   const email = replyEmail(body.email, "notification-email verify reply.email");
-  const outcome = record(body.outcome, "notification-email verify reply.outcome");
+  const outcome = responseRecord(body.outcome, "notification-email verify reply.outcome");
   let parsed: NotificationEmailCodeVerifyOutcome;
   switch (outcome.kind) {
     case "verified":

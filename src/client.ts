@@ -38,6 +38,7 @@ import {
   type RecoveredUserState,
   type RecoverResponsePayload,
 } from "./recover";
+import { responseRecord } from "./responseRecord";
 import {
   buildSafeBatchTransaction,
   buildSafeCallTransaction,
@@ -273,11 +274,6 @@ const ZERO_BYTES32 = `0x${"00".repeat(32)}` as Hex;
 
 function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
-}
-
-function responseRecord(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${label}: expected an object`);
-  return value as Record<string, unknown>;
 }
 
 function responseHex(value: unknown, label: string): Hex {
