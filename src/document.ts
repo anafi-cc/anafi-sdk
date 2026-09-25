@@ -27,7 +27,7 @@
  * never a split's.
  */
 
-import { isMap, isScalar, parseDocument } from "yaml";
+import { isMap, isScalar, parseDocument, Scalar } from "yaml";
 import { canonicalNotificationEmail } from "./notificationEmail";
 
 /** One rule's slice: its name, and its lines — the `  <name>:` line included —
@@ -168,9 +168,10 @@ export function ruleBodyOfBuilt(yaml: string): string {
  * source is never serialized from parsed JavaScript values: replacing a
  * scalar changes only that scalar's span, filling an empty value writes it
  * after the key's colon, and inserting a missing key or block adds only the
- * required source line. A document whose email already equals
+ * required source line. A document whose email already canonicalizes to
  * `canonicalEmail` is returned unchanged. Layouts without a safe insertion
- * point are refused.
+ * point are refused, among them a block-scalar (`|`, `>`) email, whose source
+ * span runs through its trailing line break.
  */
 export function documentWithNotificationEmail(yaml: string, canonicalEmail: string): string {
   if (canonicalNotificationEmail(canonicalEmail) !== canonicalEmail) {
@@ -224,7 +225,10 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
       if (!isScalar(emailPair.value) || !emailPair.value.range) {
         throw new Error("the document's notification email is not a scalar");
       }
-      if (emailPair.value.value === canonicalEmail) return yaml;
+      if (canonicalNotificationEmail(String(emailPair.value.value ?? "")) === canonicalEmail) return yaml;
+      if (emailPair.value.type === Scalar.BLOCK_LITERAL || emailPair.value.type === Scalar.BLOCK_FOLDED) {
+        throw new Error("the document's block-scalar notification email cannot be replaced safely");
+      }
       const [valueStart, valueEnd] = emailPair.value.range;
       if (valueStart !== valueEnd) {
         return yaml.slice(0, valueStart) + quotedEmail + yaml.slice(valueEnd);

@@ -224,6 +224,13 @@ describe("documentWithNotificationEmail", () => {
     expect(documentWithNotificationEmail(quoted, "new@example.test")).toBe(quoted);
   });
 
+  it("returns a document naming a case or whitespace variant of the email unchanged", () => {
+    const variant = `global:\n  notification_email: " New@Example.Test "\n${RULES}`;
+    expect(documentWithNotificationEmail(variant, "new@example.test")).toBe(variant);
+    const block = `global:\n  notification_email: |\n    New@Example.Test\n${RULES}`;
+    expect(documentWithNotificationEmail(block, "new@example.test")).toBe(block);
+  });
+
   it("refuses layouts it cannot splice safely and non-canonical input", () => {
     expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow();
     expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow();
@@ -232,5 +239,9 @@ describe("documentWithNotificationEmail", () => {
       documentWithNotificationEmail(`global: {token_allowlist: [USDC]}\n${RULES}`, "new@example.test"),
     ).toThrow();
     expect(() => documentWithNotificationEmail("{rules: {}}\n", "new@example.test")).toThrow();
+    for (const indicator of ["|", ">", "|+"]) {
+      const block = `global:\n  notification_email: ${indicator}\n    old@example.test\n\n${RULES}`;
+      expect(() => documentWithNotificationEmail(block, "new@example.test"), indicator).toThrow(/block-scalar/);
+    }
   });
 });
