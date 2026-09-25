@@ -44,11 +44,24 @@ const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
  */
 export function buildRoutingDsl(form: RoutingForm): string {
   const trigger =
-    form.condition.kind === "anyTx"
-      ? // No `value:` line at all — no amount filter and no token filter, so
-        // the rule fires on any token the chain carries, native coin included.
-        [`      type: incoming_tx`]
-      : [`      type: incoming_tx`, `      value: "${valueRangeText(form.condition, form.token)}"`];
+    form.condition.kind === "atTime"
+      ? // The one-shot `at_fixed_time` Swap already emits, in the identical
+        // one-element spelling — a rule that fires once, at an instant, and
+        // pays out whatever its payees name. No `value:` and no token filter,
+        // because no transfer fires it.
+        //
+        // A `"percent"` payee is *not* rewritten here, unlike `buildSwapDsl`'s
+        // unit override: Swap has one `fromToken` to fall back to, and a
+        // Routing payee's unit IS its token, so a fallback would have to
+        // invent the asset someone is paid in. The engine refuses the document
+        // (`TriggerValueWithoutIncomingTx`), and `routingIncompleteReason`
+        // refuses it first with a reason the form can show — see its note.
+        [`      type: at_fixed_time`, `      timestamps: ["${form.condition.timestamp}"]`]
+      : form.condition.kind === "anyTx"
+        ? // No `value:` line at all — no amount filter and no token filter, so
+          // the rule fires on any token the chain carries, native coin included.
+          [`      type: incoming_tx`]
+        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.condition, form.token)}"`];
 
   return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...sendAction(form), ``].join("\n");
 }
@@ -176,7 +189,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
     return null;
   };
 
-  if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/)) return null;
+  if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/)) return null;
   // Exactly one action, and it must be one of the two sends this form builds.
   if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
 
@@ -303,6 +316,15 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
  * this watch", and it reports the breadth instead.
  */
 function parseTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
+  if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
+    // Exactly the one-element list the builder emits, the same strictness
+    // `parseSwapTrigger` applies: a multi-instant rule is real DSL, but not one
+    // this form can show as a single "at" input. The token falls back to the
+    // chain's native symbol for the reason `anyTx` does — the trigger names
+    // none, and the field is still carried so switching back restores it.
+    const ts = triggerLines.map((l) => l.match(/^\s*timestamps:\s*\["([^"]*)"\]\s*$/)).find((m) => m);
+    return ts ? { condition: { kind: "atTime", timestamp: ts[1] }, token: native } : null;
+  }
   const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
   if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: native };
   if (ranges.length !== 1) return null;

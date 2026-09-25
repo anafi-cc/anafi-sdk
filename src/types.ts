@@ -200,7 +200,18 @@ export interface RoutingRecipient {
  * time by `core/dsl/src/build.rs`), not a Date or unix number, so the form
  * round-trips byte-for-byte through the emitted document.
  */
-export type SwapTrigger = RoutingCondition | { kind: "atTime"; timestamp: string };
+export type RoutingTrigger = RoutingCondition | { kind: "atTime"; timestamp: string };
+
+/**
+ * Swap's trigger vocabulary, which is {@link RoutingTrigger}'s exactly.
+ *
+ * Kept as its own name because the Swap form, its tests and its doc comments
+ * all speak of a "trigger" where Routing speaks of a "condition", and the two
+ * surfaces document the same shape from their own vocabulary. They were
+ * genuinely different types until 2026-09-24, when Routing grew the same
+ * one-shot `at_fixed_time` Swap already had.
+ */
+export type SwapTrigger = RoutingTrigger;
 
 /**
  * What one Swap payee's amount counts in: the sold token's own units (a
@@ -364,7 +375,11 @@ export interface RoutingForm {
    * says. The value is still carried rather than cleared, so switching back to
    * a condition that names a token restores the one that was chosen. */
   token: RoutingToken;
-  condition: RoutingCondition;
+  /** When the rule fires: one of the incoming-transfer conditions, or once at
+   * a fixed instant ({@link RoutingTrigger}). Named `condition` rather than
+   * `trigger` because every caller, testid and doc comment on the Routing
+   * surface already says so, and the emitted document names neither. */
+  condition: RoutingTrigger;
   /** Always at least one entry — the UI keeps a blank first row rather than an
    * empty list, so "no payee yet" and "one unfilled payee" are the same state
    * and validation has one shape instead of two. */

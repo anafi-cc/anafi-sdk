@@ -506,3 +506,45 @@ describe("watchedTokenOf", () => {
     expect(watchedTokenOf("no actions here", "ETH")).toBeNull();
   });
 });
+
+describe("buildRoutingDsl, scheduled trigger", () => {
+  const scheduled: RoutingForm = {
+    ruleName: "route_scheduled",
+    token: "USDC",
+    condition: { kind: "atTime", timestamp: "2026-10-01T09:00:00Z" },
+    recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "5", amountUnit: "USDC" }],
+  };
+
+  // The one-shot `at_fixed_time` Swap already emitted, now reachable from
+  // Routing. The engine takes it with a `send_one` — only `trigger.value`
+  // reads are refused under a non-`incoming_tx` trigger
+  // (`TriggerValueWithoutIncomingTx`), and a literal payee makes none.
+  it("emits the one-element timestamp list, and no value filter", () => {
+    const yaml = buildRoutingDsl(scheduled);
+    expect(yaml).toContain("      type: at_fixed_time");
+    expect(yaml).toContain('      timestamps: ["2026-10-01T09:00:00Z"]');
+    expect(yaml).not.toContain("incoming_tx");
+    expect(yaml).not.toContain("value: \"0..");
+  });
+
+  // The round trip is this reader's whole contract (`buildRoutingDsl(form) ===
+  // yaml`), so a scheduled rule committed by this build has to read back as
+  // the form that wrote it — otherwise the card cannot show its own live rule.
+  it("reads back byte for byte", () => {
+    expect(parseRoutingDsl(buildRoutingDsl(scheduled), "ETH")).toEqual({ ...scheduled, token: "ETH" });
+  });
+
+  // The token is not carried in a scheduled document — there is no `value:`
+  // to name one — so it reads back as the chain's native symbol, the same
+  // fallback `anyTx` takes.
+  it("falls back to the chain's native token, which the trigger does not name", () => {
+    expect(parseRoutingDsl(buildRoutingDsl(scheduled), "USDC")?.token).toBe("USDC");
+  });
+
+  // A multi-instant list is real DSL and not a form this card can show, so it
+  // must be refused rather than read as its first instant.
+  it("refuses a multi-instant list rather than showing one of them", () => {
+    const twoInstants = buildRoutingDsl(scheduled).replace('["2026-10-01T09:00:00Z"]', '["2026-10-01T09:00:00Z", "2026-10-02T09:00:00Z"]');
+    expect(parseRoutingDsl(twoInstants, "ETH")).toBeNull();
+  });
+});
