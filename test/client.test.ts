@@ -103,7 +103,7 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
       backendUrl: "http://backend",
       chainId: 31337,
       network: "anvil",
-      recoverDomain: "example.anafi.xyz",
+      siweDomain: "example.anafi.xyz",
       addresses: {
         anafiRegistry: REGISTRY,
         dslRegistry: DSL_REGISTRY,

@@ -13,6 +13,7 @@
  * `unavailable`, a state distinct from a generation that was tried and failed.
  */
 import type { Hex } from "./types";
+import { renderSiweMessage } from "./siwe";
 
 /** How long a generation may take before the client gives up. A model
  * round-trip is seconds rather than milliseconds, so this bound is generous
@@ -100,7 +101,7 @@ export interface GenerateDslRequest {
 /**
  * The EIP-4361 sign-in this route's session credential is built from.
  *
- * The same template `client.ts`'s `recover` builds for the engine, with this
+ * The shared {@link renderSiweMessage} template every SDK sign-in uses, with this
  * route's own statement and no `Expiration Time` — the backend bounds the
  * session from `Issued At` plus its configured window, so a second bound in
  * the message could only disagree with it.
@@ -109,18 +110,15 @@ export interface GenerateDslRequest {
  * origin of the page asking for the signature.
  */
 export function siweSessionMessage(args: { domain: string; eoa: Hex; chainId: number; nonce: string; issuedAt: string }): string {
-  return [
-    `${args.domain} wants you to sign in with your Ethereum account:`,
-    args.eoa,
-    "",
-    "Sign in to Anafi to write rules from a description.",
-    "",
-    `URI: https://${args.domain}`,
-    "Version: 1",
-    `Chain ID: ${args.chainId}`,
-    `Nonce: ${args.nonce}`,
-    `Issued At: ${args.issuedAt}`,
-  ].join("\n");
+  return renderSiweMessage({
+    domain: args.domain,
+    address: args.eoa,
+    statement: "Sign in to Anafi to write rules from a description.",
+    uri: `https://${args.domain}`,
+    chainId: args.chainId,
+    nonce: args.nonce,
+    issuedAt: args.issuedAt,
+  });
 }
 
 /** What the backend answers with. */

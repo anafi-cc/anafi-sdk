@@ -22,6 +22,16 @@ import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type Respons
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import {
+  canonicalNotificationEmail,
+  notificationEmailCodeSiweMessage,
+  notificationEmailSealInfo,
+  readNotificationEmailCodeRequestReply,
+  readNotificationEmailCodeVerifyReply,
+  type NotificationEmailCodeRequestReply,
+  type NotificationEmailCodeVerifyReply,
+} from "./notificationEmail";
+import { renderSiweMessage } from "./siwe";
+import {
   assertRecoveredTenantValid,
   assertRecoverResponseSignedByEngine,
   type RecoveredUserState,
@@ -87,7 +97,7 @@ export interface AnafiPublicClient extends AdapterPublicClient {
   }): Promise<unknown[]>;
 }
 
-/** Wallet signatures used by on-chain writes and SIWE recovery. */
+/** Wallet signatures used by on-chain writes and SIWE sign-ins. */
 export interface AnafiWalletClient {
   signTypedData(data: unknown): Promise<Hex>;
   signMessage(args: { account: Hex; message: string }): Promise<Hex>;
@@ -98,7 +108,8 @@ export interface AnafiClientConfig {
   backendUrl: string;
   chainId: number;
   network: Network;
-  recoverDomain?: string;
+  /** The page authority every SIWE prompt binds to; defaults to window.location.host. */
+  siweDomain?: string;
   addresses: AnafiClientAddresses;
   delegationAdapters: DelegationAdapters;
   publicClient: AnafiPublicClient;
@@ -203,6 +214,10 @@ export interface AnafiClient {
   readAccountAdapter(aa: Hex, kind: AccountKind): Promise<Hex | null>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
   recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState>;
+  /** Requests a one-time code for the canonical form of `email`. */
+  requestNotificationEmailCode(params: { aa: Hex; adapter: Hex; email: string; eoa: Hex }): Promise<NotificationEmailCodeRequestReply>;
+  /** Proves possession of the code token and emailed six-digit code. */
+  verifyNotificationEmailCode(params: { aa: Hex; codeToken: string; code: string }): Promise<NotificationEmailCodeVerifyReply>;
   readActiveGrant(aa: Hex, adapter: Hex): Promise<DelegationWire | null>;
   provisionWallet(eoa: Hex): Promise<ProvisionWalletResult>;
   commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult>;
@@ -490,25 +505,20 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState> {
     const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16))).slice(2);
     const issuedAt = new Date().toISOString();
-    const domain = cfg.recoverDomain ?? window.location.host;
-    const siweMessage = [
-      `${domain} wants you to sign in with your Ethereum account:`,
-      params.eoa,
-      "",
-      "Sign in to Anafi to recover your wallet state.",
-      "",
-      `URI: https://${domain}`,
-      "Version: 1",
-      `Chain ID: ${cfg.chainId}`,
-      `Nonce: ${nonce}`,
-      `Issued At: ${issuedAt}`,
-    ].join("\n");
+    const domain = cfg.siweDomain ?? window.location.host;
+    const siweMessage = renderSiweMessage({
+      domain,
+      address: params.eoa,
+      statement: "Sign in to Anafi to recover your wallet state.",
+      uri: `https://${domain}`,
+      chainId: cfg.chainId,
+      nonce,
+      issuedAt,
+    });
     const signature = await cfg.walletClient.signMessage({ account: params.eoa, message: siweMessage });
-    const plaintext = new TextEncoder().encode(
-      JSON.stringify({ aa: params.aa, siwe_message: siweMessage, signature }),
-    );
+    const plaintext = new TextEncoder().encode(JSON.stringify({ aa: params.aa, siwe_message: siweMessage, signature }));
     const { sealed, secret } = await sealRequest(await readEngineEncKey(), CONFIDENTIAL_CALL_REQUEST_INFO, plaintext);
-    const sealedResponse = (await postJson(`/api/wallets/${params.aa}/recover`, { sealed })) as SealedResponse;
+    const sealedResponse = responseSealed(await postJson(`/api/wallets/${params.aa}/recover`, { sealed }), "recover reply");
     const opened = await openResponse(secret, sealedResponse);
     const payload = JSON.parse(new TextDecoder().decode(opened)) as RecoverResponsePayload;
     await assertRecoverResponseSignedByEngine({
@@ -519,6 +529,65 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     });
     assertRecoveredTenantValid(payload.state);
     return payload.state;
+  }
+
+  async function requestNotificationEmailCode(params: {
+    aa: Hex;
+    adapter: Hex;
+    email: string;
+    eoa: Hex;
+  }): Promise<NotificationEmailCodeRequestReply> {
+    const canonicalEmail = canonicalNotificationEmail(params.email);
+    if (canonicalEmail === null) throw new Error("notification email must be a bare ASCII address without whitespace or display-name syntax");
+    const now = Date.now();
+    const domain = cfg.siweDomain ?? window.location.host;
+    const siweMessage = notificationEmailCodeSiweMessage({
+      domain,
+      uri: `https://${domain}`,
+      owner: params.eoa,
+      chainId: cfg.chainId,
+      nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))).slice(2),
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 5 * 60 * 1000).toISOString(),
+      aa: params.aa,
+      canonicalEmail,
+    });
+    const signature = await cfg.walletClient.signMessage({ account: params.eoa, message: siweMessage });
+    const plaintext = new TextEncoder().encode(
+      JSON.stringify({ adapter: params.adapter, email: params.email, siwe_message: siweMessage, signature }),
+    );
+    const { sealed, secret } = await sealRequest(
+      await readEngineEncKey(),
+      notificationEmailSealInfo("request_code", cfg.network, params.aa),
+      plaintext,
+    );
+    const sealedReply = responseSealed(
+      await postJson(`/api/wallets/${params.aa}/notification_email/request_code`, { sealed }),
+      "notification-email request reply",
+    );
+    const reply = readNotificationEmailCodeRequestReply(JSON.parse(new TextDecoder().decode(await openResponse(secret, sealedReply))) as unknown);
+    if (!sameAddress(reply.aa, params.aa)) throw new Error(`notification-email request reply named ${reply.aa}, not ${params.aa}`);
+    return reply;
+  }
+
+  async function verifyNotificationEmailCode(params: {
+    aa: Hex;
+    codeToken: string;
+    code: string;
+  }): Promise<NotificationEmailCodeVerifyReply> {
+    const plaintext = new TextEncoder().encode(JSON.stringify({ code_token: params.codeToken, code: params.code }));
+    const { sealed, secret } = await sealRequest(
+      await readEngineEncKey(),
+      notificationEmailSealInfo("verify_code", cfg.network, params.aa),
+      plaintext,
+    );
+    const sealedReply = responseSealed(
+      await postJson(`/api/wallets/${params.aa}/notification_email/verify_code`, { sealed }),
+      "notification-email verify reply",
+    );
+    const reply = readNotificationEmailCodeVerifyReply(JSON.parse(new TextDecoder().decode(await openResponse(secret, sealedReply))) as unknown);
+    if (!sameAddress(reply.aa, params.aa)) throw new Error(`notification-email verify reply named ${reply.aa}, not ${params.aa}`);
+    return reply;
   }
 
   async function provisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
@@ -870,6 +939,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readAccountAdapter,
     readDslCommitment,
     recover,
+    requestNotificationEmailCode,
+    verifyNotificationEmailCode,
     readActiveGrant,
     provisionWallet,
     commitDsl,
