@@ -166,8 +166,10 @@ export function ruleBodyOfBuilt(yaml: string): string {
  *
  * The parsed document supplies structure and source ranges only. Existing
  * source is never serialized from parsed JavaScript values: replacing a
- * scalar changes only that scalar's span, and inserting a missing key or
- * block adds only the required source line. Layouts without a safe insertion
+ * scalar changes only that scalar's span, filling an empty value writes it
+ * after the key's colon, and inserting a missing key or block adds only the
+ * required source line. A document whose email already equals
+ * `canonicalEmail` is returned unchanged. Layouts without a safe insertion
  * point are refused.
  */
 export function documentWithNotificationEmail(yaml: string, canonicalEmail: string): string {
@@ -185,6 +187,14 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
   const quotedEmail = JSON.stringify(canonicalEmail);
   const lineEnding = yaml.includes("\r\n") ? "\r\n" : "\n";
   const lineStartAt = (offset: number) => yaml.lastIndexOf("\n", offset - 1) + 1;
+  /** Whether the key ending at `keyEnd` is followed on its line only by `:`,
+   * whitespace and an optional comment — an empty value with no span of its own. */
+  const keyLineHasEmptyValue = (keyEnd: number) => {
+    const newlineAt = yaml.indexOf("\n", keyEnd);
+    const lineEnd =
+      newlineAt === -1 ? yaml.length : newlineAt > 0 && yaml[newlineAt - 1] === "\r" ? newlineAt - 1 : newlineAt;
+    return /^:\s*(?:#.*)?$/.test(yaml.slice(keyEnd, lineEnd));
+  };
   const globalPair = doc.contents.items.find(
     (pair) => isScalar(pair.key) && pair.key.value === "global",
   );
@@ -214,8 +224,16 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
       if (!isScalar(emailPair.value) || !emailPair.value.range) {
         throw new Error("the document's notification email is not a scalar");
       }
+      if (emailPair.value.value === canonicalEmail) return yaml;
       const [valueStart, valueEnd] = emailPair.value.range;
-      return yaml.slice(0, valueStart) + quotedEmail + yaml.slice(valueEnd);
+      if (valueStart !== valueEnd) {
+        return yaml.slice(0, valueStart) + quotedEmail + yaml.slice(valueEnd);
+      }
+      if (!isScalar(emailPair.key) || !emailPair.key.range || !keyLineHasEmptyValue(emailPair.key.range[1])) {
+        throw new Error("the document's empty notification_email cannot be filled safely");
+      }
+      const colonEnd = emailPair.key.range[1] + 1;
+      return yaml.slice(0, colonEnd) + ` ${quotedEmail}` + yaml.slice(colonEnd);
     }
     if (global.flow) {
       throw new Error("a flow-style global map without notification_email cannot be extended safely");
@@ -244,12 +262,10 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
     globalPair.key.range
   ) {
     const keyEnd = globalPair.key.range[1];
-    const newlineAt = yaml.indexOf("\n", keyEnd);
-    const lineEnd =
-      newlineAt === -1 ? yaml.length : newlineAt > 0 && yaml[newlineAt - 1] === "\r" ? newlineAt - 1 : newlineAt;
-    if (!/^:\s*(?:#.*)?$/.test(yaml.slice(keyEnd, lineEnd))) {
+    if (!keyLineHasEmptyValue(keyEnd)) {
       throw new Error("the document's empty global line cannot be extended safely");
     }
+    const newlineAt = yaml.indexOf("\n", keyEnd);
     const headerStart = lineStartAt(globalPair.key.range[0]);
     const headerIndent = yaml.slice(headerStart, globalPair.key.range[0]);
     if (!/^ *$/.test(headerIndent)) {

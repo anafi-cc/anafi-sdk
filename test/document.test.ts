@@ -207,6 +207,23 @@ describe("documentWithNotificationEmail", () => {
     expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
   });
 
+  it("fills an empty notification_email value after its colon, keeping its comment", () => {
+    const empty = `global:\n  notification_email:\n  token_allowlist: [USDC]\n${RULES}`;
+    const filled = `global:\n  notification_email: "new@example.test"\n  token_allowlist: [USDC]\n${RULES}`;
+    expect(documentWithNotificationEmail(empty, "new@example.test")).toBe(filled);
+
+    const commented = `global:\n  notification_email: # set me\n${RULES}`;
+    const filledCommented = `global:\n  notification_email: "new@example.test" # set me\n${RULES}`;
+    expect(documentWithNotificationEmail(commented, "new@example.test")).toBe(filledCommented);
+  });
+
+  it("returns a document that already names the email unchanged, however it is quoted", () => {
+    const plain = `global:\n  notification_email: new@example.test\n${RULES}`;
+    expect(documentWithNotificationEmail(plain, "new@example.test")).toBe(plain);
+    const quoted = `global:\n  notification_email: 'new@example.test'\n${RULES}`;
+    expect(documentWithNotificationEmail(quoted, "new@example.test")).toBe(quoted);
+  });
+
   it("refuses layouts it cannot splice safely and non-canonical input", () => {
     expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow();
     expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow();
