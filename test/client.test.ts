@@ -1,6 +1,6 @@
 import { bytesToHex, decodeFunctionData, getAddress, keccak256 } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
-import { suite } from "../src/seal";
+import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { SAFE_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
@@ -8,6 +8,8 @@ import { predictSafeAddress } from "../src/safe";
 import { dslCommitment } from "../src/dsl";
 import { buildDelegation, delegationGrantHash, type DelegationWire } from "../src/grant";
 import type { Hex } from "../src/types";
+import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
+import { openRequestAndSealReply } from "./channelHarness";
 
 const SAFE = `0x${"aa".repeat(20)}` as Hex;
 const EOA = `0x${"ee".repeat(20)}` as Hex;
@@ -308,5 +310,44 @@ describe("recover request binding", () => {
       "request captured",
     );
     expect(openedRequest).toMatchObject({ aa: SAFE, signature: OWNER_SIG });
+  });
+});
+
+describe("sealed staging refusals", () => {
+  async function clientRefusedWith(reason?: string) {
+    const keyPair = await suite.kem.generateKeyPair();
+    const enginePublicKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/dsl/commit/stage")) throw new Error(`unrouted fetch ${url}`);
+      const body = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
+      const refusal = { message: "the document names an email this wallet has not verified", ...(reason === undefined ? {} : { reason }) };
+      const exchange = await openRequestAndSealReply(
+        keyPair.privateKey,
+        body.sealed,
+        dslSealInfo("anvil", SAFE),
+        new TextEncoder().encode(JSON.stringify(refusal)),
+      );
+      return jsonResponse({ error: "invalid_dsl", sealed_error: exchange.response }, 422);
+    }) as unknown as typeof fetch;
+    return makeClient(safePublicClient({ engineEncKey: enginePublicKey }), fetchImpl).client;
+  }
+
+  it("throws the exported email-verification error for the typed refusal reason", async () => {
+    const client = await clientRefusedWith("notification_email_not_verified");
+    const error = await client
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })
+      .then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(NotificationEmailNotVerifiedError);
+    expect((error as Error).message).toContain("the document names an email this wallet has not verified");
+  });
+
+  it("leaves every untyped staging refusal on the existing plain-Error path", async () => {
+    const client = await clientRefusedWith();
+    const error = await client
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })
+      .then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NotificationEmailNotVerifiedError);
+    expect((error as Error).message).toContain("the document names an email this wallet has not verified");
   });
 });

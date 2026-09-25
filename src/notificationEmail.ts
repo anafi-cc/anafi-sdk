@@ -187,3 +187,11 @@ export function readNotificationEmailCodeVerifyReply(value: unknown): Notificati
   }
   return { aa, email, outcome: parsed };
 }
+
+/** A staged document names a notification email other than this wallet's verified inbox. */
+export class NotificationEmailNotVerifiedError extends Error {
+  constructor(engineMessage: string) {
+    super(`the engine refused the document: ${engineMessage}`);
+    this.name = "NotificationEmailNotVerifiedError";
+  }
+}

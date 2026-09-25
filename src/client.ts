@@ -23,6 +23,7 @@ import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
 import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import {
   canonicalNotificationEmail,
+  NotificationEmailNotVerifiedError,
   notificationEmailCodeSiweMessage,
   notificationEmailSealInfo,
   readNotificationEmailCodeRequestReply,
@@ -370,10 +371,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
           if (parsed.error === "invalid_dsl" && parsed.sealed_error !== undefined) {
             const opened = await openResponse(responseSecret, responseSealed(parsed.sealed_error, `POST ${url} sealed_error`));
             const openedBody: unknown = JSON.parse(new TextDecoder().decode(opened));
-            const message = responseRecord(openedBody, `POST ${url} opened error`).message;
-            if (typeof message === "string" && message.length > 0) throw new Error(`the engine refused the document: ${message}`);
+            const refusal = responseRecord(openedBody, `POST ${url} opened error`);
+            const message = refusal.message;
+            if (typeof message === "string" && message.length > 0) {
+              if (refusal.reason === "notification_email_not_verified") throw new NotificationEmailNotVerifiedError(message);
+              throw new Error(`the engine refused the document: ${message}`);
+            }
           }
         } catch (error) {
+          if (error instanceof NotificationEmailNotVerifiedError) throw error;
           if (error instanceof Error && error.message.startsWith("the engine refused")) throw error;
         }
       }
