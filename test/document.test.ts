@@ -25,17 +25,17 @@ const ROUTING: RoutingForm = {
 
 const SWAP: SwapForm = {
   ruleName: "dapp_swap_0a2b3c",
-  fromToken: "USDC",
-  toToken: "ETH",
-  amount: "100",
-  amountUnit: "fromToken",
   trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" },
+  watchedToken: "USDC",
+  amount: "100",
+  amountUnit: "USDC",
+  toToken: "ETH",
 };
 
 const DCA: DcaForm = {
   ruleName: "dapp_dca_9d8e7f",
-  side: "buy",
-  token: "ETH",
+  fromToken: "USDT",
+  toToken: "ETH",
   amount: "25",
   cadence: "daily",
   startAt: "2027-01-01T10:00:00.000Z",
@@ -64,7 +64,7 @@ describe("splitDocument / assembleDocument", () => {
     expect(singleRuleDocument(doc!.rules[1])).toBe(buildSwapDsl(SWAP));
     expect(singleRuleDocument(doc!.rules[2])).toBe(buildDcaDsl(DCA));
     expect(parseRoutingDsl(singleRuleDocument(doc!.rules[0]), "ETH")).not.toBeNull();
-    expect(parseSwapDsl(singleRuleDocument(doc!.rules[1]))).not.toBeNull();
+    expect(parseSwapDsl(singleRuleDocument(doc!.rules[1]), "USDC")).not.toBeNull();
     expect(parseDcaDsl(singleRuleDocument(doc!.rules[2]))).not.toBeNull();
   });
 

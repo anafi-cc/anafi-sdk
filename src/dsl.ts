@@ -50,12 +50,12 @@ export function buildRoutingDsl(form: RoutingForm): string {
         // pays out whatever its payees name. No `value:` and no token filter,
         // because no transfer fires it.
         //
-        // A `"percent"` payee is *not* rewritten here, unlike `buildSwapDsl`'s
-        // unit override: Swap has one `fromToken` to fall back to, and a
-        // Routing payee's unit IS its token, so a fallback would have to
-        // invent the asset someone is paid in. The engine refuses the document
+        // A `"percent"` payee is *not* rewritten here: a Routing payee's unit
+        // IS its token, so a fallback would have to invent the asset someone
+        // is paid in. The engine refuses the document
         // (`TriggerValueWithoutIncomingTx`), and `routingIncompleteReason`
         // refuses it first with a reason the form can show — see its note.
+        // `buildSwapDsl` treats a share under this trigger the same way.
         [`      type: at_fixed_time`, `      timestamps: ["${form.condition.timestamp}"]`]
       : form.condition.kind === "anyTx"
         ? // No `value:` line at all — no amount filter and no token filter, so

@@ -1,14 +1,5 @@
 import { parseTokenAmountOrShareText, parseValueRangeText, tokenAmountOrShareText, valueRangeText } from "./dsl";
-import {
-  DCA_QUOTE_TOKEN,
-  ROUTING_TOKENS,
-  triggerValueIsFromToken,
-  type DcaCadence,
-  type DcaForm,
-  type RoutingToken,
-  type SwapForm,
-  type SwapTrigger,
-} from "./types";
+import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
 /**
  * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
@@ -42,26 +33,23 @@ function asRoutingToken(symbol: string): RoutingToken | null {
 }
 
 /**
- * The Swap rule as DSL YAML: sell `amount` of `fromToken` for `toToken` when
- * `trigger` fires.
+ * The Swap rule as DSL YAML: sell `amount` (counted in `amountUnit`) for
+ * `toToken` when `trigger` fires.
  *
  * The trigger is one of the Routing conditions — emitted as the identical
- * `incoming_tx` shape, ranges spelled by the shared {@link valueRangeText} —
- * or a one-shot `at_fixed_time`. For the value-carrying conditions the
- * watched asset is `fromToken` itself: what arrives is what is sold, which is
- * the one reading a form with no separate watched-token control can honestly
- * emit.
+ * `incoming_tx` shape, ranges spelled by the shared {@link valueRangeText} in
+ * `watchedToken` — or a one-shot `at_fixed_time`. The amount is spelled by the
+ * shared {@link tokenAmountOrShareText}, exactly as a Routing payee's is, and
+ * is not rewritten under any trigger: a `"percent"` amount under `atTime` is
+ * emitted as written and the engine refuses it
+ * (`TriggerValueWithoutIncomingTx`) — the treatment `buildRoutingDsl` gives a
+ * share under the same trigger.
  *
- * The `"percent"` unit survives only under those value-carrying conditions
- * (see {@link triggerValueIsFromToken}); under `atTime` and `anyTx` the
- * emitted amount is the literal `"<n> <FROM>"` whatever `amountUnit` says —
- * an override, not a validation error, mirroring how `buildRoutingDsl`
- * overrides the watched token under `anyTx`. The reason is that neither
- * trigger gives a share a single asset to be a share *of*: `atTime` carries
- * no `trigger.value` at all, and `anyTx`'s carries whichever token happened
- * to arrive, which this form has nowhere to put — `fromToken` is one fixed
- * symbol, chosen before the fire. So there is no honest share to emit under
- * either, and the unit falls back to the sold token.
+ * Under `anyTx` a `"percent"` amount sells a share of whichever token arrived:
+ * `resolve_swap` takes the sold token from the evaluated `trigger.value`, and
+ * the engine's load-time route check asks only whether the bought side could
+ * ever route (`SwapVenue::check_routes_token`). An arrival of the bought token
+ * itself, or of a token the venue does not route, is skipped at that fire.
  */
 export function buildSwapDsl(form: SwapForm): string {
   const trigger =
@@ -72,16 +60,18 @@ export function buildSwapDsl(form: SwapForm): string {
           // documents. An `incoming_tx` names its token inside `value:`, so
           // dropping the range drops the token filter along with the amount
           // filter: the rule fires on every token the chain carries, not just
-          // its native coin. Each of those fires sells the literal
-          // `<amount> <fromToken>` emitted below, so a wallet taking arrivals
-          // in several assets swaps that same fixed amount on each one —
-          // materially more often than a rule watching one token.
+          // its native coin.
           [`      type: incoming_tx`]
-        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.trigger, form.fromToken)}"`];
-  const unit = form.amountUnit === "percent" && triggerValueIsFromToken(form.trigger) ? "percent" : form.fromToken;
-  return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...exchangeActionLines(tokenAmountOrShareText(form.amount, unit), form.toToken), ``].join(
-    "\n",
-  );
+        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.trigger, form.watchedToken)}"`];
+  return [
+    `rules:`,
+    `  ${form.ruleName}:`,
+    `    trigger:`,
+    ...trigger,
+    `    actions:`,
+    ...exchangeActionLines(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken),
+    ``,
+  ].join("\n");
 }
 
 /** The one rule name, at the two-space indent every builder here and in
@@ -92,7 +82,7 @@ function parseSingleRuleName(lines: string[]): string | null {
 }
 
 /** The trigger half of a Swap document: the {@link SwapTrigger} plus, for the
- * value-carrying conditions, the token the range names — `null` for the two
+ * conditions that name a token, the token the range names — `null` for the two
  * shapes that name none (`atTime`, `anyTx`). */
 function parseSwapTrigger(triggerLines: string[]): { trigger: SwapTrigger; token: RoutingToken | null } | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
@@ -130,21 +120,19 @@ function parseExchangeAction(actionLines: string[]): { amount: string; amountUni
  * this form can represent", a real answer the caller renders as read-only
  * text rather than a failure.
  *
- * The sold token is read off whichever half of the document names it: the
- * `in:` amount for a literal, the trigger's own range for a percent share
- * (whose spelling names no token — it inherits the trigger's). A literal
- * whose token differs from the trigger's range cannot survive the re-emission
- * check, so "watched = sold" is enforced without a rule of its own; a percent
- * under a trigger that names no token (`anyTx`, `atTime`) has no sold token
- * to read and is declined the same way the builder refuses to emit it.
+ * `placeholderWatchedToken` is what the returned form's `watchedToken` holds
+ * when the document's trigger names no token (`anyTx`, `atTime`) — a value for
+ * the watched-token control to show, never a claim about what the rule
+ * watches, and it has no bearing on whether the document is read. A parameter
+ * for the reason `parseRoutingDsl`'s `native` is one: which tokens a form may
+ * offer is the caller's chain fact, not this package's.
  *
- * No `native` parameter, unlike `parseRoutingDsl`: every form this reader can
- * return names its sold token explicitly, so nativeness never decides a
- * reading. Whether the named tokens are *offered* on the executing chain is
- * the caller's question (the webapp checks its picker vocabulary before
- * seeding), not this document's.
+ * Accepted: a literal amount in any token and a share under any
+ * `incoming_tx` trigger, including a literal whose token differs from the one
+ * the trigger watches. A share under `at_fixed_time` is declined, as the
+ * builder's own doc explains the engine would decline it.
  */
-export function parseSwapDsl(yaml: string): SwapForm | null {
+export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken): SwapForm | null {
   const lines = yaml.split("\n");
   const ruleName = parseSingleRuleName(lines);
   if (ruleName === null) return null;
@@ -154,16 +142,15 @@ export function parseSwapDsl(yaml: string): SwapForm | null {
   const trigger = parseSwapTrigger(lines.slice(0, split));
   const action = parseExchangeAction(lines.slice(split + 1));
   if (!trigger || !action) return null;
+  if (trigger.trigger.kind === "atTime" && action.amountUnit === "percent") return null;
 
-  const fromToken = action.amountUnit === "percent" ? trigger.token : action.amountUnit;
-  if (fromToken === null) return null;
   const form: SwapForm = {
     ruleName,
-    fromToken,
-    toToken: action.out,
-    amount: action.amount,
-    amountUnit: action.amountUnit === "percent" ? "percent" : "fromToken",
     trigger: trigger.trigger,
+    watchedToken: trigger.token ?? placeholderWatchedToken,
+    amount: action.amount,
+    amountUnit: action.amountUnit,
+    toToken: action.out,
   };
   return buildSwapDsl(form) === yaml ? form : null;
 }
@@ -256,10 +243,9 @@ function normalisedInstant(at: string): string {
 }
 
 /**
- * The DCA rule as DSL YAML: trade `amount` against {@link DCA_QUOTE_TOKEN} on
- * {@link DcaForm.cadence} — spending it when buying `token`, receiving it when
- * selling — from `start:` until `expiry:`, or until revoked when no end is
- * set.
+ * The DCA rule as DSL YAML: spend `amount` of `fromToken` for `toToken` on
+ * {@link DcaForm.cadence}, from `start:` until `expiry:`, or until revoked
+ * when no end is set.
  *
  * Every cadence rides the engine's `calendar` trigger, anchored on the first
  * execution's wall clock in the form's timezone: {@link dcaTimeOfDay} plus,
@@ -278,15 +264,13 @@ function normalisedInstant(at: string): string {
  * has no `trigger.value` for a share to be a share of.
  */
 export function buildDcaDsl(form: DcaForm): string {
-  const spent = form.side === "buy" ? DCA_QUOTE_TOKEN : form.token;
-  const bought = form.side === "buy" ? form.token : DCA_QUOTE_TOKEN;
   return [
     `rules:`,
     `  ${form.ruleName}:`,
     `    trigger:`,
     ...dcaTriggerLines(form),
     `    actions:`,
-    ...exchangeActionLines(tokenAmountOrShareText(form.amount, spent), bought),
+    ...exchangeActionLines(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken),
     `    start: "${normalisedInstant(form.startAt)}"`,
     ...(form.expiresAt === "" ? [] : [`    expiry: "${normalisedInstant(form.expiresAt)}"`]),
     ``,
@@ -313,13 +297,11 @@ export function buildDcaDsl(form: DcaForm): string {
  * `N`-hour step): this form offers no cadence to read it back as, so it reads
  * as daily and then fails the byte compare.
  *
- * The direction is read off which side is the quote token: spent means `buy`,
- * received means `sell`. Declined without a reading: any `periodic` rule and
- * any `at_fixed_time` list (earlier builds of this form emitted both — see
- * {@link buildDcaDsl}), a calendar rule carrying both day filters, a pair with
- * the quote token on neither side (a swap, not a DCA — the Swap form's
- * territory) or on both (names no pool; the engine refuses it), and a percent
- * amount (no `trigger.value` to be a share of).
+ * Declined without a reading: any `periodic` rule and any `at_fixed_time` list
+ * (earlier builds of this form emitted both — see {@link buildDcaDsl}), a
+ * calendar rule carrying both day filters, a pair naming one token twice
+ * (names no pool; the engine refuses it), and a percent amount (no
+ * `trigger.value` to be a share of).
  */
 export function parseDcaDsl(yaml: string): DcaForm | null {
   const lines = yaml.split("\n");
@@ -356,17 +338,12 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const expiry = tailLines.map((l) => l.match(/^ {4}expiry:\s*"([^"]*)"\s*$/)).find((m) => m);
 
   const action = parseExchangeAction(tailLines);
-  if (!action || action.amountUnit === "percent") return null;
-  const spent = action.amountUnit;
-  const side = spent === DCA_QUOTE_TOKEN ? "buy" : action.out === DCA_QUOTE_TOKEN ? "sell" : null;
-  if (side === null) return null;
-  const token = side === "buy" ? action.out : spent;
-  if (token === DCA_QUOTE_TOKEN) return null;
+  if (!action || action.amountUnit === "percent" || action.amountUnit === action.out) return null;
 
   const form: DcaForm = {
     ruleName,
-    side,
-    token,
+    fromToken: action.amountUnit,
+    toToken: action.out,
     amount: action.amount,
     cadence,
     startAt: start[1],

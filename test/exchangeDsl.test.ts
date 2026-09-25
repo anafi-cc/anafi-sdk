@@ -5,11 +5,11 @@ import type { DcaForm, SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
   ruleName: "swap",
-  fromToken: "USDT",
-  toToken: "ETH",
-  amount: "100",
-  amountUnit: "fromToken",
   trigger: { kind: "atTime", timestamp: "2026-08-12T14:30:00Z" },
+  watchedToken: "USDT",
+  amount: "100",
+  amountUnit: "USDT",
+  toToken: "ETH",
 };
 
 describe("buildSwapDsl", () => {
@@ -29,34 +29,40 @@ describe("buildSwapDsl", () => {
     expect(yaml).toContain(`        in: "trigger.value * 50%"`);
   });
 
-  it("overrides the percent unit to a literal under the two value-less triggers", () => {
-    // `atTime` fires with no `trigger.value` at all, and `anyTx`'s names
-    // whichever token arrived — so neither gives a share one sellable token
-    // to be a share *of*, and the unit falls back to the sold token the same
-    // way the Routing form's watched token is overridden under `anyTx`.
-    expect(buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent" })).toContain(`        in: "100 USDT"`);
-    expect(buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent", trigger: { kind: "anyTx" } })).toContain(`        in: "100 USDT"`);
+  it("emits a percent amount under any transaction as a share of whatever arrived, with no token filter", () => {
+    const yaml = buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent", amount: "100", trigger: { kind: "anyTx" } });
+    expect(yaml).toContain(`    trigger:\n      type: incoming_tx\n    actions:\n      - type: exchange\n        in: "trigger.value * 100%"\n        out: ETH\n`);
+  });
+
+  it("emits a literal amount in its own token, whichever token the trigger watches", () => {
+    const yaml = buildSwapDsl({ ...AT_TIME_SWAP, watchedToken: "USDC", amountUnit: "WBTC", trigger: { kind: "any" } });
+    expect(yaml).toContain(`      value: "0.. USDC"`);
+    expect(yaml).toContain(`        in: "100 WBTC"`);
   });
 });
 
 describe("parseSwapDsl", () => {
-  it("round-trips every trigger shape the form can hold", () => {
+  it("round-trips every trigger shape and amount unit the form can hold", () => {
     const forms: SwapForm[] = [
       AT_TIME_SWAP,
       { ...AT_TIME_SWAP, trigger: { kind: "anyTx" } },
+      { ...AT_TIME_SWAP, trigger: { kind: "anyTx" }, amountUnit: "percent", amount: "50" },
       { ...AT_TIME_SWAP, trigger: { kind: "any" } },
       { ...AT_TIME_SWAP, trigger: { kind: "below", max: "500" } },
       { ...AT_TIME_SWAP, trigger: { kind: "between", min: "100", max: "500" } },
-      { ...AT_TIME_SWAP, amountUnit: "percent", amount: "50", trigger: { kind: "any" } },
+      { ...AT_TIME_SWAP, trigger: { kind: "any" }, amountUnit: "percent", amount: "50" },
+      { ...AT_TIME_SWAP, trigger: { kind: "any" }, watchedToken: "USDC", amountUnit: "WBTC" },
     ];
     for (const form of forms) {
-      expect(parseSwapDsl(buildSwapDsl(form))).toEqual(form);
+      expect(parseSwapDsl(buildSwapDsl(form), "USDT")).toEqual(form);
     }
   });
 
-  it("reads the sold token off the trigger's range for a percent amount", () => {
-    const yaml = buildSwapDsl({ ...AT_TIME_SWAP, fromToken: "WBTC", toToken: "USDT", amountUnit: "percent", amount: "25", trigger: { kind: "any" } });
-    expect(parseSwapDsl(yaml)?.fromToken).toBe("WBTC");
+  it("reads the watched token off the trigger's range, and takes the placeholder where the trigger names none", () => {
+    const watching = buildSwapDsl({ ...AT_TIME_SWAP, watchedToken: "WBTC", toToken: "USDT", amountUnit: "percent", amount: "25", trigger: { kind: "any" } });
+    expect(parseSwapDsl(watching, "USDC")?.watchedToken).toBe("WBTC");
+    const anyTx = buildSwapDsl({ ...AT_TIME_SWAP, trigger: { kind: "anyTx" } });
+    expect(parseSwapDsl(anyTx, "USDC")?.watchedToken).toBe("USDC");
   });
 
   it("declines a Routing document — a send is not a swap", () => {
@@ -66,27 +72,16 @@ describe("parseSwapDsl", () => {
       condition: { kind: "any" },
       recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" }],
     });
-    expect(parseSwapDsl(routing)).toBeNull();
+    expect(parseSwapDsl(routing, "USDT")).toBeNull();
   });
 
   it("declines a DCA document — calendar is not one of this form's triggers", () => {
-    expect(parseSwapDsl(buildDcaDsl(DAILY_DCA))).toBeNull();
+    expect(parseSwapDsl(buildDcaDsl(DAILY_DCA), "USDT")).toBeNull();
   });
 
-  it("declines a document selling a different token than the trigger watches", () => {
-    // The form has no separate watched-token control, so "when ETH arrives,
-    // swap 100 USDT" is real DSL it cannot represent. The reader takes the
-    // sold token off the `in:` line; the re-emission check is what catches
-    // the disagreeing trigger.
-    const yaml = buildSwapDsl({ ...AT_TIME_SWAP, trigger: { kind: "any" } }).replace(`"0.. USDT"`, `"0.. ETH"`);
-    expect(parseSwapDsl(yaml)).toBeNull();
-  });
-
-  it("declines a percent share under a trigger that names no swappable token", () => {
+  it("declines a percent share under at_fixed_time — a clock fire carries no trigger.value", () => {
     const atTime = buildSwapDsl(AT_TIME_SWAP).replace(`"100 USDT"`, `"trigger.value * 50%"`);
-    expect(parseSwapDsl(atTime)).toBeNull();
-    const anyTx = buildSwapDsl({ ...AT_TIME_SWAP, trigger: { kind: "anyTx" } }).replace(`"100 USDT"`, `"trigger.value * 50%"`);
-    expect(parseSwapDsl(anyTx)).toBeNull();
+    expect(parseSwapDsl(atTime, "USDT")).toBeNull();
   });
 
   it("declines a document carrying a field the form has no control for", () => {
@@ -94,12 +89,12 @@ describe("parseSwapDsl", () => {
     // only the re-emission check keeps it from silently vanishing into a
     // reading that then re-commits without it.
     const yaml = buildSwapDsl(AT_TIME_SWAP).replace(`    trigger:`, `    enabled: false\n    trigger:`);
-    expect(parseSwapDsl(yaml)).toBeNull();
+    expect(parseSwapDsl(yaml, "USDT")).toBeNull();
   });
 
   it("declines a multi-instant at_fixed_time — the form has one 'at' input", () => {
     const yaml = buildSwapDsl(AT_TIME_SWAP).replace(`["2026-08-12T14:30:00Z"]`, `["2026-08-12T14:30:00Z", "2026-08-13T14:30:00Z"]`);
-    expect(parseSwapDsl(yaml)).toBeNull();
+    expect(parseSwapDsl(yaml, "USDT")).toBeNull();
   });
 });
 
@@ -109,8 +104,8 @@ describe("parseSwapDsl", () => {
  * form equal to itself. */
 const DAILY_DCA: DcaForm = {
   ruleName: "dca",
-  side: "buy",
-  token: "ETH",
+  fromToken: "USDT",
+  toToken: "ETH",
   amount: "100",
   cadence: "daily",
   startAt: "2026-09-01T09:00:00.000Z",
@@ -176,25 +171,30 @@ describe("buildDcaDsl", () => {
     expect(yaml).toContain(`    start: "2026-09-01T09:00:00.000Z"`);
   });
 
-  it("emits a sell as spending the traded token for the quote one", () => {
-    const yaml = buildDcaDsl({ ...DAILY_DCA, side: "sell" });
+  it("emits the pair as written — any two tokens, the pivot on neither side included", () => {
+    const yaml = buildDcaDsl({ ...DAILY_DCA, fromToken: "ETH", toToken: "WBTC" });
     expect(yaml).toContain(`        in: "100 ETH"`);
-    expect(yaml).toContain(`        out: USDT`);
+    expect(yaml).toContain(`        out: WBTC`);
   });
 });
 
 describe("parseDcaDsl", () => {
-  it("round-trips both directions at every cadence", () => {
+  it("round-trips every pair at every cadence", () => {
+    const pairs = [
+      { fromToken: "USDT", toToken: "ETH" },
+      { fromToken: "ETH", toToken: "USDT" },
+      { fromToken: "ETH", toToken: "WBTC" },
+    ] as const;
     for (const cadence of ["daily", "weekly", "monthly"] as const) {
-      for (const side of ["buy", "sell"] as const) {
-        const form: DcaForm = { ...DAILY_DCA, side, cadence };
+      for (const pair of pairs) {
+        const form: DcaForm = { ...DAILY_DCA, ...pair, cadence };
         expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
       }
     }
     // Hourly shares the daily cadence's day list, so its round trip is the one
     // that proves the wildcard hour alone tells the two apart.
-    for (const side of ["buy", "sell"] as const) {
-      const form: DcaForm = { ...HOURLY_DCA, side };
+    for (const pair of pairs) {
+      const form: DcaForm = { ...HOURLY_DCA, ...pair };
       expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
     }
   });
@@ -267,11 +267,8 @@ describe("parseDcaDsl", () => {
     expect(parseDcaDsl(bare)).toBeNull();
   });
 
-  it("declines a pair with the quote token on neither side, and on both", () => {
-    const neither = buildDcaDsl({ ...DAILY_DCA, side: "sell", token: "ETH" }).replace(`out: USDT`, `out: WBTC`);
-    expect(parseDcaDsl(neither)).toBeNull();
-    const both = buildDcaDsl({ ...DAILY_DCA, token: "USDT" });
-    expect(parseDcaDsl(both)).toBeNull();
+  it("declines a pair naming one token twice — it names no pool", () => {
+    expect(parseDcaDsl(buildDcaDsl({ ...DAILY_DCA, toToken: "USDT" }))).toBeNull();
   });
 
   it("declines a Swap document — an at_fixed_time one-shot is not a schedule", () => {

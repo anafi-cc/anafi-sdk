@@ -153,9 +153,10 @@ export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
 };
 
 /**
- * What one payee's {@link RoutingRecipient.amount} counts in — a token, for a
- * literal `"<n> <TOKEN>"` payout, or `"percent"`, for a share of the incoming
- * transfer that fired the rule (`"trigger.value * <n>%"`).
+ * What an amount counts in — a Routing payee's {@link RoutingRecipient.amount}
+ * or a Swap's {@link SwapForm.amount}: a token, for a literal `"<n> <TOKEN>"`,
+ * or `"percent"`, for a share of the incoming transfer that fired the rule
+ * (`"trigger.value * <n>%"`).
  *
  * One field rather than a token plus a separate "is a percentage" flag,
  * because the two are alternatives and never a combination: **a percentage
@@ -214,72 +215,46 @@ export type RoutingTrigger = RoutingCondition | { kind: "atTime"; timestamp: str
 export type SwapTrigger = RoutingTrigger;
 
 /**
- * What one Swap payee's amount counts in: the sold token's own units (a
- * literal `"<n> <FROM>"`), or a share of the incoming transfer that fired the
- * rule (`"trigger.value * <n>%"`).
- *
- * Narrower than {@link RoutingAmountUnit} on purpose: a swap sells exactly one
- * asset, named once as {@link SwapForm.fromToken}, so a unit that named a
- * token of its own could only agree with it or lie.
- */
-export type SwapAmountUnit = "fromToken" | "percent";
-
-/**
- * Everything the Swap form collects: sell `amount` of `fromToken` for
- * `toToken` when `trigger` fires — emitted as one rule whose action is the
+ * Everything the Swap form collects: sell `amount`, counted in `amountUnit`,
+ * for `toToken` when `trigger` fires — emitted as one rule whose action is the
  * DSL's `exchange` (`core/dsl/examples/05_exchange.yaml`).
  *
- * For the incoming-transfer triggers the watched asset **is** `fromToken` —
- * the transfer that arrives is the thing being sold, and the form offers no
- * separate watched-token control. The two value-less triggers override
- * `amountUnit` rather than constraining it (see
- * {@link triggerValueIsFromToken}), exactly as `RoutingForm.token` is
- * overridden under `anyTx`: the choice is kept so switching back restores it.
+ * Routing's own shape with the payee list replaced by one bought token: the
+ * trigger watches {@link watchedToken} under the conditions that name one, and
+ * the amount counts in a token of its own or as a share of the transfer that
+ * fired the rule — Routing's {@link RoutingAmountUnit}, for the reason that
+ * type gives: a share names no token, so a form that carried a sold token
+ * beside it could hold an asset the document then ignores.
  */
 export interface SwapForm {
   ruleName: string;
-  /** The asset sold — and, for the incoming-transfer triggers, the asset
-   * whose arrival fires the rule.
+  trigger: SwapTrigger;
+  /** The asset whose arrival fires the rule under the three conditions that
+   * name one (`any`, `below`, `between`) — the token their `value:` range is
+   * spelled in, and so also the asset a `"percent"` amount sells there.
+   * Ignored under `anyTx`, which watches every token, and under `atTime`,
+   * which watches no transfer; carried rather than cleared so switching back
+   * restores it, exactly as {@link RoutingForm.token} is. */
+  watchedToken: RoutingToken;
+  /** The number as typed, counted in whatever {@link amountUnit} says. */
+  amount: string;
+  /** A token, for a literal `"<n> <TOKEN>"` sold on every fire, or
+   * `"percent"`, for `"trigger.value * <n>%"` — a share of the transfer that
+   * fired the rule, sold in whichever asset that transfer carried. Under
+   * `anyTx` that is whatever arrived.
    *
-   * The chain's native coin included: pools trade ERC-20s, so `resolve_swap`
-   * (`core/engine/src/redeem/resolve.rs`) routes a native leg as its venue's
-   * `SwapVenue::wrapped_native` — WOKB on X Layer mainnet
+   * A token may be the chain's native coin: pools trade ERC-20s, so
+   * `resolve_swap` (`core/engine/src/redeem/resolve.rs`) routes a native leg
+   * as its venue's `SwapVenue::wrapped_native` — WOKB on X Layer mainnet
    * (`builtin_wrapped_native`) — and the router wraps the execution's own
    * `value` on the way in and unwraps on the way out. Only a network with no
    * configured wrapper refuses that leg, and only that leg. A picker that
    * leaves the native coin out is therefore making a **product choice**, not
    * honouring an engine limit. */
-  fromToken: RoutingToken;
-  /** The asset bought. Must differ from `fromToken`; an identical pair names
-   * no pool and the engine refuses it. */
+  amountUnit: RoutingAmountUnit;
+  /** The asset bought. Must differ from the asset sold; an identical pair
+   * names no pool and the engine refuses it. */
   toToken: RoutingToken;
-  /** The number as typed, counted in whatever {@link amountUnit} says. */
-  amount: string;
-  /** Ignored — read as `"fromToken"` — when the trigger carries no usable
-   * incoming value (see {@link triggerValueIsFromToken}): `atTime` fires with
-   * no `trigger.value` at all, and `anyTx`'s names whichever token arrived,
-   * which this form cannot pin to its one `fromToken`. The value is carried
-   * rather than cleared so switching back to a value-carrying condition
-   * restores it. */
-  amountUnit: SwapAmountUnit;
-  trigger: SwapTrigger;
-}
-
-/**
- * Whether a fire of `trigger` carries the sold token as its `trigger.value` —
- * the precondition for the `"percent"` unit, whose emitted
- * `"trigger.value * <n>%"` inherits the trigger's own asset.
- *
- * False for `atTime` (a time boundary has no `trigger.value` at all) and for
- * `anyTx` — a value-less `incoming_tx` watches every token the chain carries,
- * so its `trigger.value` names whichever one happened to arrive. That is
- * unpredictable, and so never reliably {@link SwapForm.fromToken}, which is a
- * single symbol fixed when the rule is written: a share would name no one
- * sellable token. True for the three conditions that name the token they
- * watch.
- */
-export function triggerValueIsFromToken(trigger: SwapTrigger): boolean {
-  return trigger.kind === "any" || trigger.kind === "below" || trigger.kind === "between";
 }
 
 /**
@@ -295,13 +270,6 @@ export function triggerValueIsFromToken(trigger: SwapTrigger): boolean {
  */
 export const SWAP_PIVOT_TOKEN: RoutingToken = "USDT";
 
-/** The asset every DCA trades against — the fixed side of both directions:
- * `buy` spends it, `sell` receives it. It is {@link SWAP_PIVOT_TOKEN} by
- * definition rather than by coincidence: pinning the quote side to the venue's
- * own pivot is what makes every DCA the single-pool direct case, which is the
- * one routing this form can describe without knowing the other token. */
-export const DCA_QUOTE_TOKEN: RoutingToken = SWAP_PIVOT_TOKEN;
-
 /** How often a DCA fires. All four are `calendar` schedules anchored on the
  * first execution's own wall clock: `hourly` on the DSL's wildcard hour
  * (`"*:MM"`), the other three on a plain `"HH:MM"` under a day filter. See
@@ -312,23 +280,22 @@ export type DcaCadence = "hourly" | "daily" | "weekly" | "monthly";
 export const DCA_CADENCES: readonly DcaCadence[] = ["hourly", "daily", "weekly", "monthly"];
 
 /**
- * Everything the DCA form collects: trade `amount` against
- * {@link DCA_QUOTE_TOKEN} on `cadence`, from `startAt` until `expiresAt` — or
- * until revoked, when no end is set.
+ * Everything the DCA form collects: spend `amount` of `fromToken` for
+ * `toToken` on `cadence`, from `startAt` until `expiresAt` — or until revoked,
+ * when no end is set.
  */
 export interface DcaForm {
   ruleName: string;
-  /** `buy` spends the quote token for {@link token}; `sell` spends
-   * {@link token} for the quote token. */
-  side: "buy" | "sell";
-  /** The traded (non-quote) side. Never {@link DCA_QUOTE_TOKEN} itself — an
-   * identical pair names no pool. The chain's native coin *is* tradable here:
-   * the engine routes a native leg through its venue's wrapped form (see
-   * {@link SwapForm.fromToken}), so leaving it out of a picker is a **product
-   * choice** rather than an engine limit. */
-  token: RoutingToken;
-  /** The number as typed, counted in the units of whatever each fire *spends*:
-   * the quote token when buying, {@link token} when selling. */
+  /** The asset each fire spends — always a literal amount of it, since a
+   * calendar fire carries no `trigger.value` for a share to be a share of.
+   * Either leg may be the chain's native coin (see
+   * {@link SwapForm.amountUnit}), so leaving it out of a picker is a
+   * **product choice** rather than an engine limit. */
+  fromToken: RoutingToken;
+  /** The asset each fire buys. Must differ from {@link fromToken}; an
+   * identical pair names no pool and the engine refuses it. */
+  toToken: RoutingToken;
+  /** The number as typed, counted in {@link fromToken}'s units. */
   amount: string;
   /** How often the rule fires — see {@link DcaCadence}. */
   cadence: DcaCadence;
