@@ -70,7 +70,7 @@ describe("recoverResponseDigest", () => {
 
   it("reproduces the preimage of an engine older than the email field", () => {
     const { verified_notification_email: _verifiedNotificationEmail, ...previousState } = PINNED_STATE;
-    expect(recoverResponseDigest("nonce-a", previousState as unknown as RecoveredUserState)).toBe(
+    expect(recoverResponseDigest("nonce-a", previousState)).toBe(
       "0x905a87c2fc74abec3c0d66aa2951c59b9a7fb6f40b0d6e1c803db02341c83b44",
     );
   });
@@ -84,7 +84,7 @@ describe("recoverResponseDigest", () => {
       verified_notification_email: _verifiedNotificationEmail,
       ...olderState
     } = PINNED_STATE;
-    expect(recoverResponseDigest("nonce-a", olderState as unknown as RecoveredUserState)).toBe(
+    expect(recoverResponseDigest("nonce-a", olderState)).toBe(
       "0xb7679691de2da2e914458593a5bb0650424d3be2598d2e57dffb64f9b78a78cc",
     );
   });
@@ -98,9 +98,7 @@ describe("recoverResponseDigest", () => {
       verified_notification_email: null,
     };
     const { verified_notification_email: _verifiedNotificationEmail, ...withoutEmail } = empty;
-    expect(recoverResponseDigest("n", empty)).not.toBe(
-      recoverResponseDigest("n", withoutEmail as unknown as RecoveredUserState),
-    );
+    expect(recoverResponseDigest("n", empty)).not.toBe(recoverResponseDigest("n", withoutEmail));
   });
 });
 

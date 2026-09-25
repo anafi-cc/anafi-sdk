@@ -110,8 +110,10 @@ export interface RecoveredUserState {
    * that engine said nothing about the lifecycle — never `"none"`. */
   tenant?: TenantStatus;
   /** The wallet's canonical verified notification email, or `null` when no
-   * inbox is verified or the response discloses no admitted state. */
-  verified_notification_email: string | null;
+   * inbox is verified or the response discloses no admitted state. Optional
+   * for the same reason as `tenant`: absent means the engine predates the
+   * field and said nothing about the wallet's email. */
+  verified_notification_email?: string | null;
 }
 
 /** The engine's reply as it comes off the confidential channel: the state plus
