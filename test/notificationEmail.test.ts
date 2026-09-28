@@ -113,7 +113,7 @@ describe("notification-email reply readers", () => {
     const invalidEmail = { aa: VECTOR_ACCOUNT, email: null, outcome: { kind: "invalid_email" } };
     expect(readNotificationEmailCodeRequestReply(invalidEmail)).toEqual(invalidEmail);
 
-    for (const outcome of [{ kind: "verified" }, { kind: "wrong_code", attempts_left: 4 }]) {
+    for (const outcome of [{ kind: "verified" }, { kind: "wrong_code", attempts_left: 2 }]) {
       const reply = { aa: VECTOR_ACCOUNT, email: EMAIL, outcome };
       expect(readNotificationEmailCodeVerifyReply(reply)).toEqual(reply);
     }
@@ -142,7 +142,7 @@ describe("notification-email reply readers", () => {
     ["a verification with no canonical email", { aa: VECTOR_ACCOUNT, email: null, outcome: { kind: "verified" } }],
     ["an invalid token that claims an email", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_token_invalid" } }],
     ["a negative attempt count", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: -1 } }],
-    ["a string attempt count", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: "4" } }],
+    ["a string attempt count", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: "2" } }],
   ])("refuses a verify reply with %s", (_, reply) => {
     expect(() => readNotificationEmailCodeVerifyReply(reply)).toThrow();
   });
