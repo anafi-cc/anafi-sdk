@@ -107,7 +107,9 @@ export interface GenerateDslRequest {
  * the message could only disagree with it.
  *
  * `domain` must equal the backend's configured `siwe_domain`, which is the
- * origin of the page asking for the signature.
+ * origin of the page asking for the signature, and `chainId` the chain that
+ * backend serves: one origin serves every network, so the chain is what keeps
+ * a session signed for one network's backend from being spent on another's.
  */
 export function siweSessionMessage(args: { domain: string; eoa: Hex; chainId: number; nonce: string; issuedAt: string }): string {
   return renderSiweMessage({
