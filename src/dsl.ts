@@ -290,12 +290,13 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
     const value = actionLines[index + 1]?.match(/^\s*value:\s*"([^"]*)"\s*$/);
     return [to && value ? { destination: to[1] as Hex, valueText: value[1] } : null];
   });
-  if (rows.length < 2 || rows.some((row) => row === null)) return null;
+  if (rows.length < 2) return null;
   const recipients: RoutingForm["recipients"] = [];
   // Rows may mix units freely: the engine resolves each payee's value on its
   // own, so a batch can pay one address a literal amount and the next a share
   // of what arrived.
-  for (const row of rows as { destination: Hex; valueText: string }[]) {
+  for (const row of rows) {
+    if (row === null) return null;
     const value = parseTokenAmountOrShareText(row.valueText);
     if (!value) return null;
     recipients.push({ destination: row.destination, ...value });

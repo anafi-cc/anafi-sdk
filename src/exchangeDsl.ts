@@ -205,11 +205,10 @@ export function dcaTimeOfDay(form: Pick<DcaForm, "cadence" | "startAt" | "timezo
 }
 
 /** How this builder spells "on every day of the week": the full week,
- * Monday-first, in the example file's own list style. Both the hourly and the
- * daily cadence emit it — they differ in `time_of_day`, not in the day filter.
- * The DSL refuses a `calendar` with *no* day list ("calendar requires at least
- * one of day_of_month or day_of_week", `core/dsl/src/build.rs`), so neither
- * can be spelled by omission. */
+ * Monday-first. Both the hourly and the daily cadence emit it — they differ in
+ * `time_of_day`, not in the day filter. The DSL refuses a `calendar` with *no*
+ * day list ("calendar requires at least one of day_of_month or day_of_week",
+ * `core/dsl/src/build.rs`), so neither can be spelled by omission. */
 const DCA_EVERY_DAY: readonly string[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /** {@link DCA_EVERY_DAY} as the line the normal layout prints it on. */

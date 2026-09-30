@@ -421,6 +421,35 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(yaml, "ETH")).toBeNull();
   });
 
+  // The same holds for a row the block layout breaks: a `- to:` row is read
+  // with the line after it as its `value:`, and a row that does not read so
+  // condemns the batch. Each document below is the builder's own output with
+  // one row broken.
+  it("returns null for a batch row whose `value:` is not the line after its `- to:`", () => {
+    const yaml = buildRoutingDsl({
+      ruleName: "split",
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: DEST, amount: "30", amountUnit: "USDC" },
+        { destination: DEST2, amount: "20", amountUnit: "USDC" },
+      ],
+    });
+    const firstRow = `          - to: "${DEST}"\n            value: "30 USDC"\n`;
+    const lastValue = `            value: "20 USDC"\n`;
+    expect(yaml).toContain(firstRow);
+    expect(yaml.endsWith(lastValue)).toBe(true);
+    expect(parseRoutingDsl(yaml, "ETH")).not.toBeNull();
+    // A row missing its `value:`.
+    expect(parseRoutingDsl(yaml.replace(firstRow, `          - to: "${DEST}"\n`), "ETH")).toBeNull();
+    // A row with its keys the other way round.
+    expect(parseRoutingDsl(yaml.replace(firstRow, `          - value: "30 USDC"\n            to: "${DEST}"\n`), "ETH")).toBeNull();
+    // A trailing `- to:` with nothing after it, with and without its newline.
+    const trailingTo = yaml.slice(0, -lastValue.length);
+    expect(parseRoutingDsl(trailingTo, "ETH")).toBeNull();
+    expect(parseRoutingDsl(trailingTo.slice(0, -1), "ETH")).toBeNull();
+  });
+
   // `RoutingForm` carries ONE token for both halves, so a rule watching one
   // asset and sending another cannot be shown in this form without lying about
   // one of them.
