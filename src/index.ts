@@ -33,8 +33,8 @@ export {
   printRuleDocument,
   serdePlainInteger,
   serdePlainScalarKind,
+  type DocumentNormalization,
   type DslMap,
   type DslValue,
-  type NormalizedDocument,
   type PlainScalarKind,
 } from "./normalLayout";

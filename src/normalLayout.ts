@@ -16,18 +16,21 @@ import { Document, isAlias, isMap, isScalar, isSeq, Pair, parseDocument, Scalar,
  * from this package's `yaml` library — an unquoted 160-bit `0x…` address is a
  * string there and an integer here, `0b101` the other way round — so a scalar
  * is classified by {@link serdePlainScalarKind}, a copy of `serde_yaml`'s own
- * rules, and a non-string scalar is printed from its source text, never from a
- * number this library parsed.
+ * rules. A number is printed from its source text, never from a number this
+ * library parsed. A null prints as `null` and a boolean as `true` or `false`:
+ * `serde_yaml` reads every spelling of each to one value, so one spelling is
+ * the normal one.
  */
 
 /** {@link normalizeDocument}'s answer: the normal text, or why there is none. */
-export type NormalizedDocument = { ok: true; text: string } | { ok: false; reason: string };
+export type DocumentNormalization = { ok: true; text: string } | { ok: false; reason: string };
 
 /** How `serde_yaml` reads a plain (unquoted, untagged) scalar. */
 export type PlainScalarKind = "null" | "bool" | "int" | "float" | "string";
 
-/** A value a builder hands {@link printRuleDocument}: a string, an integer, a
- * list, or a map whose keys are in the order the builder wants them. */
+/** A value a builder hands {@link printRuleDocument}: a string, a safe
+ * integer, a list, or a map whose keys are in the order the builder wants
+ * them. */
 export type DslValue = string | number | readonly DslValue[] | DslMap;
 
 /** A map of {@link DslValue}s. */
@@ -151,6 +154,7 @@ function stringText(value: string): string {
   return /^[A-Za-z_]\w*$/.test(value) && serdePlainScalarKind(value) === "string" ? value : doubleQuoted(value);
 }
 
+/** A scalar node that prints as exactly `text`. */
 const printedScalar = (text: string): Scalar => new Scalar(new ScalarText(text));
 
 const STR_TAG = "tag:yaml.org,2002:str";
@@ -159,6 +163,12 @@ const STR_TAG = "tag:yaml.org,2002:str";
  * another kind with its source text. */
 type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScalarKind, "string">; source: string };
 
+/**
+ * `node` as `serde_yaml` reads it. A `!!str`, quoted or block scalar reads as
+ * a string with its parsed value. A plain scalar is classified by
+ * {@link serdePlainScalarKind} and carries its source text, which for a
+ * string is its value. Throws the refusal for any tag but `!!str`.
+ */
 function readScalar(node: Scalar): ReadScalar {
   if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
   if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
@@ -167,17 +177,23 @@ function readScalar(node: Scalar): ReadScalar {
   return kind === "string" ? { kind, value: source } : { kind, source };
 }
 
-/** A read scalar's printed text. An empty null prints as `null`, so a null
- * list item survives the flow style a list of scalars prints in. */
+/** A read scalar's printed text: a string by {@link stringText}, a number as
+ * its source text, every null as `null` and every boolean in lowercase. The
+ * printed `null` also keeps a null list item in the flow style a list of
+ * scalars prints in. */
 function scalarText(read: ReadScalar): string {
   if (read.kind === "string") return stringText(read.value);
-  return read.source === "" ? "null" : read.source;
+  if (read.kind === "null") return "null";
+  if (read.kind === "bool") return read.source.toLowerCase();
+  return read.source;
 }
 
 /** The keys of a map inside a rule, in the order every builder writes them.
  * Any other key follows them, in document order. */
 const RULE_KEY_ORDER = ["type", "trigger", "actions", "to", "value", "recipients", "in", "out", "timestamps", "day_of_week", "day_of_month", "time_of_day", "timezone", "start", "expiry"];
 
+/** A key's index in {@link RULE_KEY_ORDER}, or the list's length — after
+ * every listed key — for a key not in it or a key that is no string (`null`). */
 function ruleKeyRank(key: string | null): number {
   const rank = key === null ? -1 : RULE_KEY_ORDER.indexOf(key);
   return rank === -1 ? RULE_KEY_ORDER.length : rank;
@@ -191,6 +207,7 @@ function orderedPairs(pairs: { name: string | null; pair: Pair }[], insideRule: 
   return ranked.map((p) => p.pair);
 }
 
+/** Throws the refusal when `node` carries a YAML anchor. */
 function refuseAnchor(node: { anchor?: string }): void {
   if (node.anchor) throw new NormalLayoutRefusal("The document uses a YAML anchor; write each value out in full.");
 }
@@ -222,14 +239,22 @@ function rebuiltNode(node: unknown, insideRule: boolean): Scalar | YAMLMap | YAM
   throw new NormalLayoutRefusal("The document holds a YAML node the page cannot read.");
 }
 
-/** A pair rebuilt; `name` is its key as a string, for ordering, or `null`
- * for a key `serde_yaml` does not read as a string. */
+/** A map key rebuilt as its printed scalar; `name` is the key as a string,
+ * for ordering, or `null` for a key `serde_yaml` does not read as a string.
+ * Throws the refusal for a key that is not a scalar, carries an anchor, or
+ * has a tag other than `!!str`. */
+function rebuiltKey(key: unknown): { name: string | null; key: Scalar } {
+  if (!isScalar(key)) throw new NormalLayoutRefusal("The document uses a map key that is not a plain value.");
+  refuseAnchor(key);
+  const read = readScalar(key);
+  const text = read.kind === "string" ? keyText(read.value) : scalarText(read);
+  return { name: read.kind === "string" ? read.value : null, key: printedScalar(text) };
+}
+
+/** A pair rebuilt, with its key's `name` from {@link rebuiltKey}. */
 function rebuiltPair(pair: Pair, insideRule: boolean): { name: string | null; pair: Pair } {
-  if (!isScalar(pair.key)) throw new NormalLayoutRefusal("The document uses a map key that is not a plain value.");
-  refuseAnchor(pair.key);
-  const key = readScalar(pair.key);
-  const text = key.kind === "string" ? keyText(key.value) : scalarText(key);
-  return { name: key.kind === "string" ? key.value : null, pair: new Pair(printedScalar(text), rebuiltNode(pair.value, insideRule)) };
+  const { name, key } = rebuiltKey(pair.key);
+  return { name, pair: new Pair(key, rebuiltNode(pair.value, insideRule)) };
 }
 
 /** A document taken apart into printable pieces: the top-level pairs before
@@ -258,17 +283,16 @@ function ruleName(key: Scalar): string {
 export function readNormalTree(text: string): NormalTree {
   const doc = parseDocument(text, { intAsBigInt: true, stringKeys: true, uniqueKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
-  if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0]}`);
+  if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0].replace(/:$/, "")}`);
   if (doc.directives.yaml.explicit && doc.directives.yaml.version !== "1.2") throw new NormalLayoutRefusal("The document declares a YAML version other than 1.2.");
   if (Object.keys(doc.directives.tags).some((handle) => handle !== "!!")) throw new NormalLayoutRefusal("The document declares a %TAG directive, which is not supported.");
   if (!isMap(doc.contents)) throw new NormalLayoutRefusal("The document must be a mapping, with a `rules:` key.");
   refuseAnchor(doc.contents);
   const tree: NormalTree = { before: [], rules: null, after: [] };
   for (const pair of doc.contents.items) {
-    const { name, pair: rebuilt } = rebuiltPair(new Pair(pair.key, null), false);
+    const { name, key } = rebuiltKey(pair.key);
     if (name !== "rules") {
-      rebuilt.value = rebuiltNode(pair.value, false);
-      (tree.rules === null ? tree.before : tree.after).push(rebuilt);
+      (tree.rules === null ? tree.before : tree.after).push(new Pair(key, rebuiltNode(pair.value, false)));
       continue;
     }
     if (!isMap(pair.value)) throw new NormalLayoutRefusal("`rules:` must hold a mapping of rule names to rules.");
@@ -303,15 +327,17 @@ export function rulesKeyPair(rules: readonly { pair: Pair }[]): Pair {
   return new Pair(printedScalar("rules"), map);
 }
 
-/** The whole normal text of a {@link NormalTree}. */
+/** The whole normal text of a {@link NormalTree}; `{}` for a tree with no
+ * top-level pairs, the empty mapping. */
 export function printNormalTree(tree: NormalTree): string {
-  return printTopLevel([...tree.before, ...(tree.rules === null ? [] : [rulesKeyPair(tree.rules)]), ...tree.after]);
+  const pairs = [...tree.before, ...(tree.rules === null ? [] : [rulesKeyPair(tree.rules)]), ...tree.after];
+  return pairs.length === 0 ? "{}\n" : printTopLevel(pairs);
 }
 
 /** A few recent answers, keyed by input text: one render asks about the same
  * few texts several times. Bounded, since an editor sends a new text on every
  * keystroke. */
-const recentAnswers = new Map<string, NormalizedDocument>();
+const recentAnswers = new Map<string, DocumentNormalization>();
 const RECENT_ANSWERS_KEPT = 8;
 
 /**
@@ -326,10 +352,10 @@ const RECENT_ANSWERS_KEPT = 8;
  * spellings it reads and this page does not (a `%YAML 1.1` directive, a
  * float rule key).
  */
-export function normalizeDocument(text: string): NormalizedDocument {
+export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);
   if (known) return known;
-  let answer: NormalizedDocument;
+  let answer: DocumentNormalization;
   try {
     answer = { ok: true, text: printNormalTree(readNormalTree(text)) };
   } catch (err) {
@@ -380,7 +406,7 @@ function printedKey(pair: Pair): string {
  * `text` in the normal layout with the string `value` under `global.<key>`:
  * the `global` map gains the key or has its value replaced, and a document
  * with no `global` gets one as its first key. Throws the refusal for a text
- * with no normal layout, and for a `global` that is neither a map nor empty.
+ * with no normal layout, and for a `global` that is neither a map nor null.
  */
 export function normalTextWithGlobalString(text: string, key: string, value: string): string {
   const tree = readNormalTree(text);

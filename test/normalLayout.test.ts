@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeDocument, printRuleDocument, serdePlainScalarKind } from "../src";
+import { normalTextWithGlobalString } from "../src/normalLayout";
 
 /** The normal text of `text`, failing the test on a refusal. */
 function normal(text: string): string {
@@ -167,6 +168,10 @@ rules:
 `);
   });
 
+  it("prints every null as null and every boolean in lowercase", () => {
+    expect(normal("a: ~\nb: Null\nc: True\nd: FALSE\n")).toBe("a: null\nb: null\nc: true\nd: false\n");
+  });
+
   it("prints a long string on one line, and escapes the characters serde_yaml refuses raw", () => {
     const long = "word ".repeat(40).trim();
     expect(normal(`a: "${long}"\n`)).toBe(`a: "${long}"\n`);
@@ -189,6 +194,15 @@ rules:
     expect(normal("agent_envelope:\n  x: 1\n")).toBe("agent_envelope:\n  x: 1\n");
   });
 
+  it("prints the empty mapping as {}", () => {
+    expect(normal("{}")).toBe("{}\n");
+    expect(normal("{}\n")).toBe("{}\n");
+  });
+
+  it("states a YAML error on one line, without the parser's trailing colon", () => {
+    expect(refusal("a: 1\na: 2\n")).toBe("The document is not valid YAML: Map keys must be unique at line 2, column 1");
+  });
+
   it.each([
     ["invalid YAML", "a: [1\n", "not valid YAML"],
     ["a duplicate key", "a: 1\na: 2\n", "not valid YAML"],
@@ -196,6 +210,7 @@ rules:
     ["two documents", "a: 1\n---\nb: 2\n", "not valid YAML"],
     ["an unknown tag", "a: !foo 1\n", "not valid YAML"],
     ["%YAML 1.1", "%YAML 1.1\n---\na: yes\n", "version other than 1.2"],
+    ["a %TAG directive", "%TAG !e! tag:example.com,2000:\n---\na: 1\n", "%TAG directive"],
     ["an anchor", "a: &x 1\n", "anchor"],
     ["an alias", "a: &x 1\nb: *x\n", "anchor"],
     ["!!int", 'a: !!int "5"\n', "only !!str"],
@@ -204,6 +219,8 @@ rules:
     ["a list of rules", "rules: []\n", "`rules:` must hold a mapping"],
     ["a bare rules key", "rules:\n", "`rules:` must hold a mapping"],
     ["a float rule name", "rules:\n  1.5: {}\n", "is not a string or a 64-bit integer"],
+    ["a boolean rule name", "rules:\n  true: {}\n", "The rule name true is not a string or a 64-bit integer"],
+    ["a null rule name", "rules:\n  ~: {}\n", "The rule name ~ is not a string or a 64-bit integer"],
     ["the rule names 1 and \"1\"", 'rules:\n  1: {}\n  "1": {}\n', "not valid YAML"],
     ["the rule names 0x10 and 16", "rules:\n  0x10: {}\n  16: {}\n", "Two rules are named 16"],
   ])("refuses %s", (_, text, reason) => {
@@ -217,7 +234,7 @@ rules:
   });
 
   it("is idempotent", () => {
-    for (const text of [USER_DOCUMENT, "rules:\n    r: {trigger: {type: calendar, day_of_week: ['mon'], timezone: UTC}}\n", "a:\n  - 1\n  -\n  - x\n"]) {
+    for (const text of [USER_DOCUMENT, "rules:\n    r: {trigger: {type: calendar, day_of_week: ['mon'], timezone: UTC}}\n", "a:\n  - 1\n  -\n  - x\n", "{}", "a: [~, True]\n"]) {
       const once = normal(text);
       expect(normal(once)).toBe(once);
     }
@@ -245,5 +262,13 @@ describe("printRuleDocument", () => {
     start: "2027-01-04T09:00:00.000Z"
 `);
     expect(normal(text)).toBe(text);
+  });
+});
+
+describe("normalTextWithGlobalString", () => {
+  it("fills a null global, whatever its spelling", () => {
+    for (const spelling of ["", " ~", " null", " Null"]) {
+      expect(normalTextWithGlobalString(`global:${spelling}\nrules: {}\n`, "notification_email", "a@b.c")).toBe('global:\n  notification_email: "a@b.c"\nrules: {}\n');
+    }
   });
 });
