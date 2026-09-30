@@ -2,6 +2,7 @@ import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
 import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
+import { normalizeDocument } from "../src/normalLayout";
 import { ANY_WATCHED_TOKEN } from "../src/types";
 import type { RoutingForm, RoutingToken } from "../src/types";
 
@@ -171,8 +172,7 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
       ],
     });
     expect(yaml).toContain("- type: send_batch");
-    expect(yaml).toContain(`- { to: "${DEST}", value: "30 USDC" }`);
-    expect(yaml).toContain(`- { to: "${DEST2}", value: "20 USDC" }`);
+    expect(yaml).toContain(`          - to: "${DEST}"\n            value: "30 USDC"\n          - to: "${DEST2}"\n            value: "20 USDC"\n`);
     expect(yaml).not.toContain("send_one");
   });
 });
@@ -209,8 +209,7 @@ describe("buildRoutingDsl — a percent payee is a trigger.value expression", ()
         { destination: DEST2, amount: "12.5", amountUnit: "percent" },
       ],
     });
-    expect(yaml).toContain(`- { to: "${DEST}", value: "20 USDC" }`);
-    expect(yaml).toContain(`- { to: "${DEST2}", value: "trigger.value * 12.5%" }`);
+    expect(yaml).toContain(`          - to: "${DEST}"\n            value: "20 USDC"\n          - to: "${DEST2}"\n            value: "trigger.value * 12.5%"\n`);
   });
 
   // A value-less `incoming_tx` still carries a `trigger.value`, so this pairing
@@ -320,7 +319,7 @@ describe("parseRoutingDsl", () => {
   it.each([
     `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "50 USDC"\n`,
     `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 25%"\n`,
-    `rules:\n  split:\n    trigger:\n      type: incoming_tx\n      value: "100..500 USDC"\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "0.5 ETH" }\n`,
+    `rules:\n  split:\n    trigger:\n      type: incoming_tx\n      value: "100..500 USDC"\n    actions:\n      - type: send_batch\n        recipients:\n          - to: "${DEST}"\n            value: "30 USDC"\n          - to: "${DEST2}"\n            value: "0.5 ETH"\n`,
   ])("re-emits every document it accepts, byte for byte", (yaml) => {
     const form = parseRoutingDsl(yaml, "ETH");
     expect(form).not.toBeNull();
@@ -418,7 +417,7 @@ describe("parseRoutingDsl", () => {
   // pays out, and the user could then commit that smaller rule in one
   // signature believing it was what they were already running.
   it("returns null for a batch with one row it cannot read, rather than dropping it", () => {
-    const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "20 USDC" }\n          - { to: "${DEST3}", value: "min(5 USDC, trigger.value)" }\n`;
+    const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_batch\n        recipients:\n          - to: "${DEST}"\n            value: "30 USDC"\n          - to: "${DEST2}"\n            value: "20 USDC"\n          - to: "${DEST3}"\n            value: "min(5 USDC, trigger.value)"\n`;
     expect(parseRoutingDsl(yaml, "ETH")).toBeNull();
   });
 
@@ -546,5 +545,56 @@ describe("buildRoutingDsl, scheduled trigger", () => {
   it("refuses a multi-instant list rather than showing one of them", () => {
     const twoInstants = buildRoutingDsl(scheduled).replace('["2026-10-01T09:00:00Z"]', '["2026-10-01T09:00:00Z", "2026-10-02T09:00:00Z"]');
     expect(parseRoutingDsl(twoInstants, "ETH")).toBeNull();
+  });
+});
+
+describe("the Routing pair and the normal layout", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+  const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
+  const FORMS: RoutingForm[] = [
+    { ruleName: "one", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] },
+    { ruleName: "share", token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "25", amountUnit: "percent" }] },
+    { ruleName: "range", token: "USDC", condition: { kind: "between", min: "100", max: "500" }, recipients: [{ destination: DEST, amount: "1", amountUnit: "ETH" }] },
+    { ruleName: "at", token: "ETH", condition: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, recipients: [{ destination: DEST, amount: "5", amountUnit: "USDC" }] },
+    {
+      ruleName: "split",
+      token: "USDC",
+      condition: { kind: "below", max: "10" },
+      recipients: [
+        { destination: DEST, amount: "30", amountUnit: "USDC" },
+        { destination: DEST2, amount: "12.5", amountUnit: "percent" },
+      ],
+    },
+  ];
+
+  it.each(FORMS)("emits normal text for $ruleName, and reads it back", (form) => {
+    const yaml = buildRoutingDsl(form);
+    expect(normalizeDocument(yaml)).toEqual({ ok: true, text: yaml });
+    expect(parseRoutingDsl(yaml, "ETH")).toEqual(form);
+  });
+
+  // A committed batch in the flow-row layout: the reader takes normal text
+  // only, and the normalizer brings the flow rows to it.
+  it("reads a batch in the old flow layout once it is normalized", () => {
+    const old = `rules:\n  split:\n    trigger:\n      type: incoming_tx\n      value: "100..500 USDC"\n    actions:\n      - type: send_batch\n        recipients:\n          - { to: "${DEST}", value: "30 USDC" }\n          - { to: "${DEST2}", value: "0.5 ETH" }\n`;
+    expect(parseRoutingDsl(old, "ETH")).toBeNull();
+    const normal = normalizeDocument(old);
+    expect(normal.ok && parseRoutingDsl(normal.text, "ETH")).toEqual({
+      ruleName: "split",
+      token: "USDC",
+      condition: { kind: "between", min: "100", max: "500" },
+      recipients: [
+        { destination: DEST, amount: "30", amountUnit: "USDC" },
+        { destination: DEST2, amount: "0.5", amountUnit: "ETH" },
+      ],
+    });
+  });
+
+  // serde_yaml reads an unquoted 160-bit address as a string, so the engine
+  // runs this rule; the normalizer quotes it, and the form reads it.
+  it("reads an unquoted address once it is normalized", () => {
+    const typed = `rules:\n  r:\n    trigger: {type: incoming_tx, value: 0.. USDC}\n    actions:\n      - {type: send_one, to: ${DEST}, value: 50 USDC}\n`;
+    const normal = normalizeDocument(typed);
+    expect(normal.ok && parseRoutingDsl(normal.text, "ETH")).toEqual({ ruleName: "r", token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] });
   });
 });

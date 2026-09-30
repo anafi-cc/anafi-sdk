@@ -1,4 +1,5 @@
 import { parseTokenAmountOrShareText, parseValueRangeText, tokenAmountOrShareText, valueRangeText } from "./dsl";
+import { printRuleDocument, type DslMap } from "./normalLayout";
 import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
 /**
@@ -9,21 +10,22 @@ import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type 
  * call, settled atomically in one redeem).
  *
  * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
- * here: each builder emits one fixed spelling, each reader accepts exactly
- * what its builder emits (hand-rolled line reader, no YAML dependency), and a
- * document is only read at all if its builder reproduces it byte for byte —
+ * here: each builder prints its rule in the normal layout (`normalLayout.ts`),
+ * each reader is a line reader over normal text only — a caller holding text
+ * in another layout normalizes it first — and a document is only read at all
+ * if its builder reproduces it byte for byte —
  * the re-emission check at the end of each parse, which is what keeps a field
  * these readers never thought to look at (`enabled:`, `expiry:`, a `from:`
  * filter) from hiding in a document that then reads back as though the field
- * were absent. The same compatibility warning carries over too: the emitted
- * bytes are what committed rules are recognised by, so a formatting change is
- * a migration, not a tidy-up.
+ * were absent. The same compatibility note carries over too: the readers'
+ * regexes follow the normal layout, so a change to that layout changes them
+ * with it.
  */
 
-/** The one exchange action, `in` quoted (it carries spaces), `out` bare —
- * the example file's own spelling. */
-function exchangeActionLines(inText: string, out: RoutingToken): string[] {
-  return [`      - type: exchange`, `        in: "${inText}"`, `        out: ${out}`];
+/** The one exchange action. `in` carries a space, so it prints in double
+ * quotes; `out` is a token symbol, so it prints plain. */
+function exchangeAction(inText: string, out: RoutingToken): DslMap {
+  return { type: "exchange", in: inText, out };
 }
 
 /** `symbol` as the closed token vocabulary, or `null` — the readers' guard
@@ -52,26 +54,18 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * itself, or of a token the venue does not route, is skipped at that fire.
  */
 export function buildSwapDsl(form: SwapForm): string {
-  const trigger =
+  const trigger: DslMap =
     form.trigger.kind === "atTime"
-      ? [`      type: at_fixed_time`, `      timestamps: ["${form.trigger.timestamp}"]`]
+      ? { type: "at_fixed_time", timestamps: [form.trigger.timestamp] }
       : form.trigger.kind === "anyTx"
-        ? // No `value:` line — the same value-less shape `buildRoutingDsl`
+        ? // No `value:` key — the same value-less shape `buildRoutingDsl`
           // documents. An `incoming_tx` names its token inside `value:`, so
           // dropping the range drops the token filter along with the amount
           // filter: the rule fires on every token the chain carries, not just
           // its native coin.
-          [`      type: incoming_tx`]
-        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.trigger, form.watchedToken)}"`];
-  return [
-    `rules:`,
-    `  ${form.ruleName}:`,
-    `    trigger:`,
-    ...trigger,
-    `    actions:`,
-    ...exchangeActionLines(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken),
-    ``,
-  ].join("\n");
+          { type: "incoming_tx" }
+        : { type: "incoming_tx", value: valueRangeText(form.trigger, form.watchedToken) };
+  return printRuleDocument(form.ruleName, { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken)] });
 }
 
 /** The one rule name, at the two-space indent every builder here and in
@@ -216,22 +210,25 @@ export function dcaTimeOfDay(form: Pick<DcaForm, "cadence" | "startAt" | "timezo
  * The DSL refuses a `calendar` with *no* day list ("calendar requires at least
  * one of day_of_month or day_of_week", `core/dsl/src/build.rs`), so neither
  * can be spelled by omission. */
-const DCA_EVERY_DAY_LINE = `      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]`;
+const DCA_EVERY_DAY: readonly string[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-/** The trigger block for one cadence — a `calendar` for all four, with the day
+/** {@link DCA_EVERY_DAY} as the line the normal layout prints it on. */
+const DCA_EVERY_DAY_LINE = `      day_of_week: [${DCA_EVERY_DAY.join(", ")}]`;
+
+/** The trigger map for one cadence — a `calendar` for all four, with the day
  * filter and `time_of_day` read off the first execution's own wall clock.
  * Empty values stand in while the schedule is not yet readable, so a
  * half-written draft still previews (commit is gated by the card's incomplete
  * check, not here). */
-function dcaTriggerLines(form: DcaForm): string[] {
+function dcaTrigger(form: DcaForm): DslMap {
   const parts = dcaScheduleParts(form);
-  const dayLine =
+  const days: DslMap =
     form.cadence === "weekly"
-      ? [`      day_of_week: ["${parts?.weekday ?? ""}"]`]
+      ? { day_of_week: [parts?.weekday ?? ""] }
       : form.cadence === "monthly"
-        ? [`      day_of_month: [${parts?.dayOfMonth ?? ""}]`]
-        : [DCA_EVERY_DAY_LINE];
-  return [`      type: calendar`, ...dayLine, `      time_of_day: "${dcaTimeOfDay(form) ?? ""}"`, `      timezone: "${form.timezone}"`];
+        ? { day_of_month: parts ? [parts.dayOfMonth] : [] }
+        : { day_of_week: DCA_EVERY_DAY };
+  return { type: "calendar", ...days, time_of_day: dcaTimeOfDay(form) ?? "", timezone: form.timezone };
 }
 
 /** `at`'s instant re-spelled through `toISOString()` — normalised UTC whatever
@@ -264,17 +261,12 @@ function normalisedInstant(at: string): string {
  * has no `trigger.value` for a share to be a share of.
  */
 export function buildDcaDsl(form: DcaForm): string {
-  return [
-    `rules:`,
-    `  ${form.ruleName}:`,
-    `    trigger:`,
-    ...dcaTriggerLines(form),
-    `    actions:`,
-    ...exchangeActionLines(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken),
-    `    start: "${normalisedInstant(form.startAt)}"`,
-    ...(form.expiresAt === "" ? [] : [`    expiry: "${normalisedInstant(form.expiresAt)}"`]),
-    ``,
-  ].join("\n");
+  return printRuleDocument(form.ruleName, {
+    trigger: dcaTrigger(form),
+    actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken)],
+    start: normalisedInstant(form.startAt),
+    ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
+  });
 }
 
 /**
@@ -313,9 +305,11 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const tailLines = lines.slice(split + 1);
 
   if (!triggerLines.some((l) => /^\s*type:\s*calendar\s*$/.test(l))) return null;
-  const tz = triggerLines.map((l) => l.match(/^\s*timezone:\s*"([^"]*)"\s*$/)).find((m) => m);
+  // A zone that is an identifier (`UTC`) prints plain in normal text; any
+  // other (`Europe/Berlin`) prints in double quotes.
+  const tz = triggerLines.map((l) => l.match(/^\s*timezone:\s*(?:"([^"]*)"|([A-Za-z_]\w*))\s*$/)).find((m) => m);
   if (!tz) return null;
-  const timezone = tz[1];
+  const timezone = tz[1] ?? tz[2];
   const everyDay = triggerLines.includes(DCA_EVERY_DAY_LINE);
   const weekly = !everyDay && triggerLines.some((l) => /^\s*day_of_week:/.test(l));
   const monthly = triggerLines.some((l) => /^\s*day_of_month:/.test(l));

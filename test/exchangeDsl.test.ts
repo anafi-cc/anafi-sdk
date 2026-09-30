@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRoutingDsl } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
+import { normalizeDocument } from "../src/normalLayout";
 import type { DcaForm, SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
@@ -121,7 +122,7 @@ const HOURLY_DCA: DcaForm = { ...DAILY_DCA, cadence: "hourly", startAt: "2026-09
 describe("buildDcaDsl", () => {
   it("emits a daily buy as a calendar rule anchored on the first execution's wall clock", () => {
     expect(buildDcaDsl(DAILY_DCA)).toBe(
-      `rules:\n  dca:\n    trigger:\n      type: calendar\n      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]\n      time_of_day: "09:00"\n      timezone: "UTC"\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n    start: "2026-09-01T09:00:00.000Z"\n`,
+      `rules:\n  dca:\n    trigger:\n      type: calendar\n      day_of_week: [mon, tue, wed, thu, fri, sat, sun]\n      time_of_day: "09:00"\n      timezone: UTC\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n    start: "2026-09-01T09:00:00.000Z"\n`,
     );
   });
 
@@ -132,13 +133,13 @@ describe("buildDcaDsl", () => {
   });
 
   it("anchors weekly on the start's weekday and monthly on its day of month", () => {
-    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" })).toContain(`      day_of_week: ["tue"]\n      time_of_day: "09:00"`);
+    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" })).toContain(`      day_of_week: [tue]\n      time_of_day: "09:00"`);
     expect(buildDcaDsl({ ...DAILY_DCA, cadence: "monthly" })).toContain(`      day_of_month: [1]\n      time_of_day: "09:00"`);
   });
 
   it("emits hourly as a calendar rule on the wildcard hour, at the start's own minute", () => {
     expect(buildDcaDsl(HOURLY_DCA)).toContain(
-      `      type: calendar\n      day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]\n      time_of_day: "*:45"\n      timezone: "UTC"\n`,
+      `      type: calendar\n      day_of_week: [mon, tue, wed, thu, fri, sat, sun]\n      time_of_day: "*:45"\n      timezone: UTC\n`,
     );
   });
 
@@ -261,9 +262,9 @@ describe("parseDcaDsl", () => {
   });
 
   it("declines a calendar rule carrying both day filters, and one with no timezone", () => {
-    const both = buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" }).replace(`      day_of_week: ["tue"]\n`, `      day_of_week: ["tue"]\n      day_of_month: [1]\n`);
+    const both = buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" }).replace(`      day_of_week: [tue]\n`, `      day_of_week: [tue]\n      day_of_month: [1]\n`);
     expect(parseDcaDsl(both)).toBeNull();
-    const bare = buildDcaDsl(DAILY_DCA).replace(`      timezone: "UTC"\n`, "");
+    const bare = buildDcaDsl(DAILY_DCA).replace(`      timezone: UTC\n`, "");
     expect(parseDcaDsl(bare)).toBeNull();
   });
 
@@ -278,5 +279,42 @@ describe("parseDcaDsl", () => {
   it("declines a document carrying a field the form has no control for", () => {
     const yaml = buildDcaDsl(DAILY_DCA).replace(`    trigger:`, `    enabled: false\n    trigger:`);
     expect(parseDcaDsl(yaml)).toBeNull();
+  });
+});
+
+describe("the exchange pairs and the normal layout", () => {
+  const SWAPS: SwapForm[] = [
+    { ruleName: "swap_at", trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, watchedToken: "USDC", amount: "100", amountUnit: "USDC", toToken: "ETH" },
+    { ruleName: "swap_any", trigger: { kind: "anyTx" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "USDT" },
+    { ruleName: "swap_range", trigger: { kind: "between", min: "1", max: "2" }, watchedToken: "USDC", amount: "10", amountUnit: "USDC", toToken: "ETH" },
+  ];
+  const DCAS: DcaForm[] = [
+    DAILY_DCA,
+    { ...DAILY_DCA, cadence: "weekly" },
+    { ...DAILY_DCA, cadence: "monthly", expiresAt: "2027-09-01T09:00:00.000Z" },
+    { ...DAILY_DCA, cadence: "hourly", startAt: "2026-09-01T12:45:00.000Z" },
+    { ...DAILY_DCA, timezone: "Europe/Berlin" },
+  ];
+
+  it.each(SWAPS)("emits normal text for $ruleName, and reads it back", (form) => {
+    const yaml = buildSwapDsl(form);
+    expect(normalizeDocument(yaml)).toEqual({ ok: true, text: yaml });
+    expect(parseSwapDsl(yaml, "USDC")).toEqual(form);
+  });
+
+  it.each(DCAS)("emits normal text for the $cadence DCA in $timezone, and reads it back", (form) => {
+    const yaml = buildDcaDsl(form);
+    expect(normalizeDocument(yaml)).toEqual({ ok: true, text: yaml });
+    expect(parseDcaDsl(yaml)).toEqual(form);
+  });
+
+  // A committed DCA with a quoted day list and a quoted zone.
+  it("reads a DCA in the old quoted layout once it is normalized", () => {
+    const old = buildDcaDsl(DAILY_DCA)
+      .replace("day_of_week: [mon, tue, wed, thu, fri, sat, sun]", 'day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]')
+      .replace("timezone: UTC", 'timezone: "UTC"');
+    expect(parseDcaDsl(old)).toBeNull();
+    const normal = normalizeDocument(old);
+    expect(normal.ok && parseDcaDsl(normal.text)).toEqual(DAILY_DCA);
   });
 });

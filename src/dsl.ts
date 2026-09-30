@@ -1,4 +1,5 @@
 import { concat, hexToBytes, isAddress, keccak256, toHex } from "viem";
+import { printRuleDocument, type DslMap } from "./normalLayout";
 import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
 
 /**
@@ -43,7 +44,7 @@ const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
  * payee pays out in that same token.
  */
 export function buildRoutingDsl(form: RoutingForm): string {
-  const trigger =
+  const trigger: DslMap =
     form.condition.kind === "atTime"
       ? // The one-shot `at_fixed_time` Swap already emits, in the identical
         // one-element spelling — a rule that fires once, at an instant, and
@@ -56,14 +57,13 @@ export function buildRoutingDsl(form: RoutingForm): string {
         // (`TriggerValueWithoutIncomingTx`), and `routingIncompleteReason`
         // refuses it first with a reason the form can show — see its note.
         // `buildSwapDsl` treats a share under this trigger the same way.
-        [`      type: at_fixed_time`, `      timestamps: ["${form.condition.timestamp}"]`]
+        { type: "at_fixed_time", timestamps: [form.condition.timestamp] }
       : form.condition.kind === "anyTx"
-        ? // No `value:` line at all — no amount filter and no token filter, so
+        ? // No `value:` key at all — no amount filter and no token filter, so
           // the rule fires on any token the chain carries, native coin included.
-          [`      type: incoming_tx`]
-        : [`      type: incoming_tx`, `      value: "${valueRangeText(form.condition, form.token)}"`];
-
-  return [`rules:`, `  ${form.ruleName}:`, `    trigger:`, ...trigger, `    actions:`, ...sendAction(form), ``].join("\n");
+          { type: "incoming_tx" }
+        : { type: "incoming_tx", value: valueRangeText(form.condition, form.token) };
+  return printRuleDocument(form.ruleName, { trigger, actions: [sendAction(form)] });
 }
 
 /**
@@ -76,16 +76,15 @@ export function buildRoutingDsl(form: RoutingForm): string {
  * something the rule does not mean, and `send_one` is the shape every existing
  * rule and test already reads.
  */
-function sendAction(form: RoutingForm): string[] {
+function sendAction(form: RoutingForm): DslMap {
   const [first, ...rest] = form.recipients;
   if (rest.length === 0) {
-    return [`      - type: send_one`, `        to: "${first.destination}"`, `        value: "${tokenAmountOrShareText(first.amount, first.amountUnit)}"`];
+    return { type: "send_one", to: first.destination, value: tokenAmountOrShareText(first.amount, first.amountUnit) };
   }
-  return [
-    `      - type: send_batch`,
-    `        recipients:`,
-    ...form.recipients.map((r) => `          - { to: "${r.destination}", value: "${tokenAmountOrShareText(r.amount, r.amountUnit)}" }`),
-  ];
+  return {
+    type: "send_batch",
+    recipients: form.recipients.map((r) => ({ to: r.destination, value: tokenAmountOrShareText(r.amount, r.amountUnit) })),
+  };
 }
 
 /**
@@ -138,12 +137,12 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
  * "edit" a rule into something quietly different from what they were shown, and
  * commit it in one signature.
  *
- * Deliberately a hand-rolled line reader rather than a YAML parse: this only
- * ever has to accept what `buildRoutingDsl` emits, so recognising exactly that
- * shape is both the whole requirement and the check that the shape is the one
- * expected. Pulling in a YAML dependency would accept a much wider language
- * than the form can round-trip, turning "cannot represent" into a much later
- * and more confusing failure.
+ * A line reader over normal text (`normalLayout.ts`): that layout is what
+ * `buildRoutingDsl` emits and what `splitDocument` hands every rule slice in,
+ * so recognising exactly that shape is both the whole requirement and the
+ * check that the shape is the one expected. A caller holding text in another
+ * layout normalizes it first (`normalizeDocument`); this reader answers `null`
+ * for it.
  *
  * Round-tripping is the contract in **both** directions:
  * `parseRoutingDsl(buildRoutingDsl(f), native)` equals `f` for every form the
@@ -219,14 +218,10 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   // document — nothing can hide in a line the reader never thought to look at,
   // whatever field the DSL grows next.
   //
-  // The standing cost of that strictness: `buildRoutingDsl`'s exact formatting
-  // — its indentation, its quoting, the spacing inside a `send_batch` row — is
-  // a compatibility surface. Change any of it and every rule already committed
-  // by an older build stops reading back here, since the chain keeps the old
-  // text and this function would now emit a different one. Such a rule is not
-  // lost (the caller keeps an editable draft and can commit over it), but it
-  // can no longer be shown as the live rule, so treat a change to the emitted
-  // bytes as a migration rather than a formatting tidy-up.
+  // The standing cost of that strictness: the regexes above follow the normal
+  // layout, so a change to that layout (`normalLayout.ts`) must change them
+  // with it. A committed rule in any other layout still reads back, because
+  // the split normalizes it first.
   return buildRoutingDsl(form) === yaml ? form : null;
 }
 
@@ -279,27 +274,31 @@ function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
   return [{ destination: to[1] as Hex, ...value }];
 }
 
-/** `send_batch`'s inline-mapping rows: `- { to: "0x…", value: "<value>" }`.
- * There must be at least two — a one-row batch is a document this form would
- * render as a `send_one` and therefore could not round-trip. */
+/** `send_batch`'s rows, each a `- to: "0x…"` line and then its
+ * `value: "<value>"` line — the block layout normal text gives them. There
+ * must be at least two — a one-row batch is a document this form would render
+ * as a `send_one` and therefore could not round-trip. */
 function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null {
   if (!actionLines.some((l) => /^\s*-\s*type:\s*send_batch\s*$/.test(l))) return null;
   // Selected as "a row" first and required to parse second, rather than
   // filtering on the full pattern: a row this form cannot read must condemn the
   // whole document, not quietly vanish from a batch that then reads as a
   // smaller — and differently-paying — rule than the one on chain.
-  const rows = actionLines
-    .filter((l) => /^\s*-\s*\{/.test(l))
-    .map((l) => l.match(/^\s*-\s*\{\s*to:\s*"(0x[0-9a-fA-F]{40})",\s*value:\s*"([^"]*)"\s*\}\s*$/));
-  if (rows.length < 2 || rows.some((m) => m === null)) return null;
+  const rows = actionLines.flatMap((line, index) => {
+    if (!/^\s*-\s/.test(line) || /^\s*-\s*type:/.test(line)) return [];
+    const to = line.match(/^\s*-\s+to:\s*"(0x[0-9a-fA-F]{40})"\s*$/);
+    const value = actionLines[index + 1]?.match(/^\s*value:\s*"([^"]*)"\s*$/);
+    return [to && value ? { destination: to[1] as Hex, valueText: value[1] } : null];
+  });
+  if (rows.length < 2 || rows.some((row) => row === null)) return null;
   const recipients: RoutingForm["recipients"] = [];
   // Rows may mix units freely: the engine resolves each payee's value on its
   // own, so a batch can pay one address a literal amount and the next a share
   // of what arrived.
-  for (const row of rows as RegExpMatchArray[]) {
-    const value = parseTokenAmountOrShareText(row[2]);
+  for (const row of rows as { destination: Hex; valueText: string }[]) {
+    const value = parseTokenAmountOrShareText(row.valueText);
     if (!value) return null;
-    recipients.push({ destination: row[1] as Hex, ...value });
+    recipients.push({ destination: row.destination, ...value });
   }
   return recipients;
 }
