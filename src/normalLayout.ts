@@ -57,7 +57,7 @@ function digitsButNotNumber(text: string): boolean {
 
 /** The integer `serde_yaml` reads a plain scalar as (`visit_int`: u64, i64,
  * u128, then i128), or `null` when it reads no integer there. */
-export function serdePlainInteger(text: string): bigint | null {
+function serdePlainInteger(text: string): bigint | null {
   const unpositive = text.startsWith("+") ? text.slice(1) : text;
   let unsigned: bigint | null = null;
   unsignedScan: {
@@ -335,8 +335,10 @@ export function printNormalTree(tree: NormalTree): string {
 }
 
 /** A few recent answers, keyed by input text: one render asks about the same
- * few texts several times. Bounded, since an editor sends a new text on every
- * keystroke. */
+ * few texts several times. Past {@link RECENT_ANSWERS_KEPT} entries it evicts
+ * the oldest inserted answer — insertion order, not last use — which is
+ * enough at 8 entries for the few texts one render asks about. It must stay
+ * bounded, since an editor sends a new text on every keystroke. */
 const recentAnswers = new Map<string, DocumentNormalization>();
 const RECENT_ANSWERS_KEPT = 8;
 

@@ -147,7 +147,7 @@ export function documentDestinations(yaml: string): string[] | null {
     if (value === null || typeof value !== "object") return;
     for (const [key, item] of Object.entries(value)) {
       // Normal text quotes every address, so a number here is a `to` the
-      // engine reads as a number, not an address. It is listed as its
+      // engine reads as a number and then refuses. It is listed as its
       // decimal, so a check of each destination refuses it, not misses it.
       if (key === "to" && (typeof item === "string" || typeof item === "bigint" || typeof item === "number")) found.push(String(item));
       walk(item);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDocument, printRuleDocument, serdePlainScalarKind } from "../src";
-import { normalTextWithGlobalString } from "../src/normalLayout";
+import { normalizeDocument, printRuleDocument } from "../src";
+import { normalTextWithGlobalString, serdePlainScalarKind } from "../src/normalLayout";
 
 /** The normal text of `text`, failing the test on a refusal. */
 function normal(text: string): string {
