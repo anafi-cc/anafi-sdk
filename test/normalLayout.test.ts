@@ -210,18 +210,25 @@ rules:
   });
 
   it.each(
-    [0x85, 0x2028, 0x2029].flatMap((code) => {
+    [0x0d, 0x85, 0x2028, 0x2029].flatMap((code) => {
       const raw = String.fromCodePoint(code);
       const name = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
       return [
         [name, "a double-quoted value", `a: "x${raw}  y"\n`],
         [name, "a single-quoted value", `a: 'x${raw}  y'\n`],
         [name, "a plain value", `a: x${raw}y\n`],
+        [name, "a block literal", `a: |\n  x${raw}y\n`],
         [name, "a comment", `# x${raw}y\na: 1\n`],
       ];
     }),
   )("refuses a raw %s in %s", (name, _, text) => {
     expect(refusal(text)).toContain(`raw ${name} character`);
+  });
+
+  // Only a carriage return with no line feed after it is refused: before one
+  // it is half of a CRLF line end, which normalizes.
+  it("says which carriage return it refuses", () => {
+    expect(refusal('a: "x\ry"\r\n')).toBe("The document holds a raw U+000D character with no line feed after it, which the engine reads as a line break; remove it, or write it as \\u000D inside double quotes.");
   });
 
   it("prints a rule key as the rule name the DSL reads", () => {
