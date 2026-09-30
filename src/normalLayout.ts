@@ -1,0 +1,402 @@
+import { Document, isAlias, isMap, isScalar, isSeq, Pair, parseDocument, Scalar, YAMLMap, YAMLSeq, type ScalarTag, type ToStringOptions } from "yaml";
+
+/**
+ * The normal layout of a DSL document: the one text this package writes for a
+ * document, whatever layout its author typed.
+ *
+ * Every text the dapp compares, splits, reads, shows or commits is normal
+ * text, so two documents are the same document exactly when their normal
+ * texts are equal — comments, blank lines, indent width, quote style, flow
+ * style and the key order inside a rule make no difference. The engine is
+ * indifferent to all of them as well: a rule's identity is its parsed content
+ * (`core/engine/src/dsl/diff.rs`), never its bytes.
+ *
+ * What normalizing must never do is change what the engine reads. The engine
+ * parses with `serde_yaml` 0.9.34, which reads some plain scalars differently
+ * from this package's `yaml` library — an unquoted 160-bit `0x…` address is a
+ * string there and an integer here, `0b101` the other way round — so a scalar
+ * is classified by {@link serdePlainScalarKind}, a copy of `serde_yaml`'s own
+ * rules, and a non-string scalar is printed from its source text, never from a
+ * number this library parsed.
+ */
+
+/** {@link normalizeDocument}'s answer: the normal text, or why there is none. */
+export type NormalizedDocument = { ok: true; text: string } | { ok: false; reason: string };
+
+/** How `serde_yaml` reads a plain (unquoted, untagged) scalar. */
+export type PlainScalarKind = "null" | "bool" | "int" | "float" | "string";
+
+/** A value a builder hands {@link printRuleDocument}: a string, an integer, a
+ * list, or a map whose keys are in the order the builder wants them. */
+export type DslValue = string | number | readonly DslValue[] | DslMap;
+
+/** A map of {@link DslValue}s. */
+export interface DslMap {
+  readonly [key: string]: DslValue;
+}
+
+const U128_MAX = (1n << 128n) - 1n;
+const I128_MIN = -(1n << 127n);
+const U64_MAX = (1n << 64n) - 1n;
+const I64_MIN = -(1n << 63n);
+const RADIX_PREFIXES: readonly (readonly [string, RegExp])[] = [
+  ["0x", /^[0-9a-fA-F]+$/],
+  ["0o", /^[0-7]+$/],
+  ["0b", /^[01]+$/],
+];
+
+/** `serde_yaml`'s `digits_but_not_number`: a decimal with a leading zero,
+ * which it reads as neither an integer nor a float. */
+function digitsButNotNumber(text: string): boolean {
+  const unsigned = text.replace(/^[-+]/, "");
+  return unsigned.length > 1 && unsigned.startsWith("0") && /^[0-9]+$/.test(unsigned);
+}
+
+/** The integer `serde_yaml` reads a plain scalar as (`visit_int`: u64, i64,
+ * u128, then i128), or `null` when it reads no integer there. */
+export function serdePlainInteger(text: string): bigint | null {
+  const unpositive = text.startsWith("+") ? text.slice(1) : text;
+  let unsigned: bigint | null = null;
+  unsignedScan: {
+    for (const [prefix, digits] of RADIX_PREFIXES) {
+      if (!unpositive.startsWith(prefix)) continue;
+      const rest = unpositive.slice(prefix.length);
+      if (/^[+-]/.test(rest)) break unsignedScan;
+      if (digits.test(rest)) {
+        unsigned = BigInt(prefix + rest);
+        break unsignedScan;
+      }
+    }
+    if (!/^[+-]/.test(unpositive) && !digitsButNotNumber(text) && /^[0-9]+$/.test(unpositive)) unsigned = BigInt(unpositive);
+  }
+  if (unsigned !== null && unsigned <= U128_MAX) return unsigned;
+  for (const [prefix, digits] of RADIX_PREFIXES) {
+    if (!text.startsWith(`-${prefix}`)) continue;
+    const rest = text.slice(prefix.length + 1);
+    if (digits.test(rest)) {
+      const negative = -BigInt(prefix + rest);
+      return negative >= I128_MIN ? negative : null;
+    }
+  }
+  if (digitsButNotNumber(text) || !/^[+-]?[0-9]+$/.test(text)) return null;
+  const signed = BigInt(text);
+  return signed >= I128_MIN && signed <= U128_MAX ? signed : null;
+}
+
+/** `serde_yaml`'s `parse_f64`: the three YAML infinity and NaN spellings, or
+ * a text Rust's `f64` parse reads as a finite number. */
+function isSerdeFloat(text: string): boolean {
+  let unpositive = text;
+  if (text.startsWith("+")) {
+    unpositive = text.slice(1);
+    if (/^[+-]/.test(unpositive)) return false;
+  }
+  if ([".inf", ".Inf", ".INF"].includes(unpositive)) return true;
+  if (["-.inf", "-.Inf", "-.INF", ".nan", ".NaN", ".NAN"].includes(text)) return true;
+  return /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(unpositive) && Number.isFinite(Number(unpositive));
+}
+
+/** How `serde_yaml` 0.9.34 reads a plain scalar — its
+ * `visit_untagged_scalar`, rule for rule. */
+export function serdePlainScalarKind(text: string): PlainScalarKind {
+  if (text === "" || text === "~" || text === "null" || text === "Null" || text === "NULL") return "null";
+  if (["true", "True", "TRUE", "false", "False", "FALSE"].includes(text)) return "bool";
+  if (serdePlainInteger(text) !== null) return "int";
+  if (!digitsButNotNumber(text) && isSerdeFloat(text)) return "float";
+  return "string";
+}
+
+/** Why a text has no normal layout; its message is shown to the user. */
+class NormalLayoutRefusal extends Error {}
+
+/** A scalar's finished text, which the `yaml` printer copies unchanged. */
+class ScalarText {
+  constructor(readonly text: string) {}
+}
+
+/** Prints a {@link ScalarText} as its own text and no tag. Only ever used to
+ * print: nothing is parsed with it, so `resolve` is never reached. */
+const SCALAR_TEXT_TAG: ScalarTag = {
+  tag: "tag:anafi.cc,2026:scalar-text",
+  default: true,
+  identify: (value) => value instanceof ScalarText,
+  resolve: (text) => new ScalarText(text),
+  stringify: (item) => ((item as Scalar).value as ScalarText).text,
+};
+
+const PRINT_OPTIONS: ToStringOptions = { lineWidth: 0, flowCollectionPadding: false, indentSeq: true, directives: false };
+
+/** A string in double quotes. JSON's escapes are all valid YAML escapes; the
+ * characters `serde_yaml`'s parser refuses raw or reads as line breaks — DEL,
+ * the C1 controls, U+2028, U+2029 and U+FEFF — are escaped on top. */
+function doubleQuoted(text: string): string {
+  let quoted = "";
+  for (const char of JSON.stringify(text)) {
+    const code = char.codePointAt(0)!;
+    const escaped = (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 || code === 0xfeff;
+    quoted += escaped ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+  }
+  return quoted;
+}
+
+/** A map key's text: plain for a `\w+` name `serde_yaml` reads as a string,
+ * double-quoted otherwise. */
+function keyText(name: string): string {
+  return /^\w+$/.test(name) && serdePlainScalarKind(name) === "string" ? name : doubleQuoted(name);
+}
+
+/** A string value's text: plain for an identifier `serde_yaml` reads as a
+ * string, double-quoted otherwise. */
+function stringText(value: string): string {
+  return /^[A-Za-z_]\w*$/.test(value) && serdePlainScalarKind(value) === "string" ? value : doubleQuoted(value);
+}
+
+const printedScalar = (text: string): Scalar => new Scalar(new ScalarText(text));
+
+const STR_TAG = "tag:yaml.org,2002:str";
+
+/** A parsed scalar as `serde_yaml` reads it: a string with its value, or
+ * another kind with its source text. */
+type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScalarKind, "string">; source: string };
+
+function readScalar(node: Scalar): ReadScalar {
+  if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
+  if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
+  const source = node.source ?? "";
+  const kind = serdePlainScalarKind(source);
+  return kind === "string" ? { kind, value: source } : { kind, source };
+}
+
+/** A read scalar's printed text. An empty null prints as `null`, so a null
+ * list item survives the flow style a list of scalars prints in. */
+function scalarText(read: ReadScalar): string {
+  if (read.kind === "string") return stringText(read.value);
+  return read.source === "" ? "null" : read.source;
+}
+
+/** The keys of a map inside a rule, in the order every builder writes them.
+ * Any other key follows them, in document order. */
+const RULE_KEY_ORDER = ["type", "trigger", "actions", "to", "value", "recipients", "in", "out", "timestamps", "day_of_week", "day_of_month", "time_of_day", "timezone", "start", "expiry"];
+
+function ruleKeyRank(key: string | null): number {
+  const rank = key === null ? -1 : RULE_KEY_ORDER.indexOf(key);
+  return rank === -1 ? RULE_KEY_ORDER.length : rank;
+}
+
+/** A map's pairs, sorted into {@link RULE_KEY_ORDER} inside a rule and left
+ * in document order elsewhere. */
+function orderedPairs(pairs: { name: string | null; pair: Pair }[], insideRule: boolean): Pair[] {
+  const ranked = pairs.map((p, index) => ({ ...p, index }));
+  if (insideRule) ranked.sort((a, b) => ruleKeyRank(a.name) - ruleKeyRank(b.name) || a.index - b.index);
+  return ranked.map((p) => p.pair);
+}
+
+function refuseAnchor(node: { anchor?: string }): void {
+  if (node.anchor) throw new NormalLayoutRefusal("The document uses a YAML anchor; write each value out in full.");
+}
+
+/** A parsed node rebuilt from what `serde_yaml` reads in it, so no comment,
+ * source spelling or marker survives. */
+function rebuiltNode(node: unknown, insideRule: boolean): Scalar | YAMLMap | YAMLSeq {
+  if (node === null || node === undefined) return printedScalar("null");
+  if (isAlias(node)) throw new NormalLayoutRefusal("The document uses a YAML alias; write each value out in full.");
+  if (isScalar(node)) {
+    refuseAnchor(node);
+    return printedScalar(scalarText(readScalar(node)));
+  }
+  if (isSeq(node) || isMap(node)) {
+    refuseAnchor(node);
+    if (node.tag !== undefined) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
+  }
+  if (isSeq(node)) {
+    const seq = new YAMLSeq();
+    seq.items = node.items.map((item) => rebuiltNode(item, insideRule));
+    seq.flow = node.items.every((item) => item === null || isScalar(item));
+    return seq;
+  }
+  if (isMap(node)) {
+    const map = new YAMLMap();
+    map.items = orderedPairs(node.items.map((pair) => rebuiltPair(pair, insideRule)), insideRule);
+    return map;
+  }
+  throw new NormalLayoutRefusal("The document holds a YAML node the page cannot read.");
+}
+
+/** A pair rebuilt; `name` is its key as a string, for ordering, or `null`
+ * for a key `serde_yaml` does not read as a string. */
+function rebuiltPair(pair: Pair, insideRule: boolean): { name: string | null; pair: Pair } {
+  if (!isScalar(pair.key)) throw new NormalLayoutRefusal("The document uses a map key that is not a plain value.");
+  refuseAnchor(pair.key);
+  const key = readScalar(pair.key);
+  const text = key.kind === "string" ? keyText(key.value) : scalarText(key);
+  return { name: key.kind === "string" ? key.value : null, pair: new Pair(printedScalar(text), rebuiltNode(pair.value, insideRule)) };
+}
+
+/** A document taken apart into printable pieces: the top-level pairs before
+ * `rules`, the rules, and the pairs after it. */
+export interface NormalTree {
+  before: Pair[];
+  /** The rules in document order, or `null` for a document with no `rules` key. */
+  rules: { name: string; pair: Pair }[] | null;
+  after: Pair[];
+}
+
+/** The rule name the DSL reads for a rule key (`core/dsl/src/build.rs`'s
+ * `key_string`): a string key as it is, an integer key as its decimal. */
+function ruleName(key: Scalar): string {
+  const read = readScalar(key);
+  if (read.kind === "string") return read.value;
+  if (read.kind === "int") {
+    const value = serdePlainInteger(read.source)!;
+    if (value >= I64_MIN && value <= U64_MAX) return value.toString();
+  }
+  throw new NormalLayoutRefusal(`The rule name ${read.source === "" ? "(empty)" : read.source} is not a string or a 64-bit integer.`);
+}
+
+/** Parse `text` and rebuild it in the normal layout, or throw a
+ * {@link NormalLayoutRefusal} saying why it has none. */
+export function readNormalTree(text: string): NormalTree {
+  const doc = parseDocument(text, { intAsBigInt: true, stringKeys: true, uniqueKeys: true });
+  const problem = doc.errors[0] ?? doc.warnings[0];
+  if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0]}`);
+  if (doc.directives.yaml.explicit && doc.directives.yaml.version !== "1.2") throw new NormalLayoutRefusal("The document declares a YAML version other than 1.2.");
+  if (Object.keys(doc.directives.tags).some((handle) => handle !== "!!")) throw new NormalLayoutRefusal("The document declares a %TAG directive, which is not supported.");
+  if (!isMap(doc.contents)) throw new NormalLayoutRefusal("The document must be a mapping, with a `rules:` key.");
+  refuseAnchor(doc.contents);
+  const tree: NormalTree = { before: [], rules: null, after: [] };
+  for (const pair of doc.contents.items) {
+    const { name, pair: rebuilt } = rebuiltPair(new Pair(pair.key, null), false);
+    if (name !== "rules") {
+      rebuilt.value = rebuiltNode(pair.value, false);
+      (tree.rules === null ? tree.before : tree.after).push(rebuilt);
+      continue;
+    }
+    if (!isMap(pair.value)) throw new NormalLayoutRefusal("`rules:` must hold a mapping of rule names to rules.");
+    refuseAnchor(pair.value);
+    const seen = new Set<string>();
+    tree.rules = pair.value.items.map((rule) => {
+      if (!isScalar(rule.key)) throw new NormalLayoutRefusal("A rule name must be a plain value.");
+      refuseAnchor(rule.key);
+      const name = ruleName(rule.key);
+      if (seen.has(name)) throw new NormalLayoutRefusal(`Two rules are named ${name}.`);
+      seen.add(name);
+      return { name, pair: new Pair(printedScalar(keyText(name)), rebuiltNode(rule.value, true)) };
+    });
+  }
+  return tree;
+}
+
+/** The normal text of a top-level map made of `pairs`; `""` for none. */
+export function printTopLevel(pairs: readonly Pair[]): string {
+  if (pairs.length === 0) return "";
+  const doc = new Document(null, { customTags: [SCALAR_TEXT_TAG] });
+  const map = new YAMLMap();
+  map.items = [...pairs];
+  doc.contents = map;
+  return doc.toString(PRINT_OPTIONS);
+}
+
+/** The printed `rules:` pair for `rules`. */
+export function rulesKeyPair(rules: readonly { pair: Pair }[]): Pair {
+  const map = new YAMLMap();
+  map.items = rules.map((rule) => rule.pair);
+  return new Pair(printedScalar("rules"), map);
+}
+
+/** The whole normal text of a {@link NormalTree}. */
+export function printNormalTree(tree: NormalTree): string {
+  return printTopLevel([...tree.before, ...(tree.rules === null ? [] : [rulesKeyPair(tree.rules)]), ...tree.after]);
+}
+
+/** A few recent answers, keyed by input text: one render asks about the same
+ * few texts several times. Bounded, since an editor sends a new text on every
+ * keystroke. */
+const recentAnswers = new Map<string, NormalizedDocument>();
+const RECENT_ANSWERS_KEPT = 8;
+
+/**
+ * `text` in the normal layout, or why it has none.
+ *
+ * Refused: YAML the parser reports any error or warning for (a duplicate key,
+ * a tab in an indent, an unknown tag, two documents in one text); a `%YAML`
+ * version other than 1.2 or a `%TAG` directive; an anchor or an alias; any tag
+ * but `!!str` on a scalar; a top level that is not a map; a `rules` value that
+ * is not a map; a rule key that is not a string or a 64-bit integer; two rules
+ * with one name. The engine refuses each of these too, apart from a few rare
+ * spellings it reads and this page does not (a `%YAML 1.1` directive, a
+ * float rule key).
+ */
+export function normalizeDocument(text: string): NormalizedDocument {
+  const known = recentAnswers.get(text);
+  if (known) return known;
+  let answer: NormalizedDocument;
+  try {
+    answer = { ok: true, text: printNormalTree(readNormalTree(text)) };
+  } catch (err) {
+    if (!(err instanceof NormalLayoutRefusal)) throw err;
+    answer = { ok: false, reason: err.message };
+  }
+  recentAnswers.set(text, answer);
+  if (recentAnswers.size > RECENT_ANSWERS_KEPT) recentAnswers.delete(recentAnswers.keys().next().value!);
+  return answer;
+}
+
+/** A {@link DslValue} as a printable node: strings by the string rule,
+ * integers as written, a list of scalars in flow style, maps in
+ * {@link RULE_KEY_ORDER}. */
+function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
+  if (typeof value === "string") return printedScalar(stringText(value));
+  if (typeof value === "number") return printedScalar(String(value));
+  if (Array.isArray(value)) {
+    const seq = new YAMLSeq();
+    seq.items = value.map(nodeOfValue);
+    seq.flow = value.every((item) => typeof item === "string" || typeof item === "number");
+    return seq;
+  }
+  const map = new YAMLMap();
+  const entries = Object.entries(value as DslMap).map(([key, item]) => ({ name: key, pair: new Pair(printedScalar(keyText(key)), nodeOfValue(item)) }));
+  map.items = orderedPairs(entries, true);
+  return map;
+}
+
+/** The normal text of a one-rule document, `rules:` then the rule — what
+ * every form builder returns, so a builder's output is normal by construction. */
+export function printRuleDocument(name: string, rule: DslMap): string {
+  return printTopLevel([rulesKeyPair([{ pair: new Pair(printedScalar(keyText(name)), nodeOfValue(rule)) }])]);
+}
+
+/** Whether `err` is the refusal {@link readNormalTree} throws, whose message
+ * is written for the user. */
+export function isNormalLayoutRefusal(err: unknown): err is Error {
+  return err instanceof NormalLayoutRefusal;
+}
+
+/** A printed pair's key text. */
+function printedKey(pair: Pair): string {
+  return ((pair.key as Scalar).value as ScalarText).text;
+}
+
+/**
+ * `text` in the normal layout with the string `value` under `global.<key>`:
+ * the `global` map gains the key or has its value replaced, and a document
+ * with no `global` gets one as its first key. Throws the refusal for a text
+ * with no normal layout, and for a `global` that is neither a map nor empty.
+ */
+export function normalTextWithGlobalString(text: string, key: string, value: string): string {
+  const tree = readNormalTree(text);
+  const entry = new Pair(printedScalar(keyText(key)), printedScalar(stringText(value)));
+  const globalPair = [...tree.before, ...tree.after].find((pair) => printedKey(pair) === "global");
+  const onlyEntry = (): YAMLMap => {
+    const map = new YAMLMap();
+    map.items = [entry];
+    return map;
+  };
+  if (!globalPair) tree.before.unshift(new Pair(printedScalar("global"), onlyEntry()));
+  else if (isScalar(globalPair.value) && (globalPair.value.value as ScalarText).text === "null") globalPair.value = onlyEntry();
+  else if (isMap(globalPair.value)) {
+    const existing = globalPair.value.items.find((pair) => printedKey(pair as Pair) === keyText(key));
+    if (existing) existing.value = entry.value;
+    else globalPair.value.items.push(entry);
+  } else throw new NormalLayoutRefusal("The document's `global:` is not a mapping.");
+  return printNormalTree(tree);
+}

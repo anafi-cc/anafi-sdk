@@ -1,0 +1,249 @@
+import { describe, expect, it } from "vitest";
+import { normalizeDocument, printRuleDocument, serdePlainScalarKind } from "../src";
+
+/** The normal text of `text`, failing the test on a refusal. */
+function normal(text: string): string {
+  const answer = normalizeDocument(text);
+  if (!answer.ok) throw new Error(`refused: ${answer.reason}`);
+  return answer.text;
+}
+
+/** The refusal reason for `text`, failing the test on a normal text. */
+function refusal(text: string): string {
+  const answer = normalizeDocument(text);
+  if (answer.ok) throw new Error(`accepted: ${answer.text}`);
+  return answer.reason;
+}
+
+const USER_DOCUMENT = `global:
+  notification_email: "mv@Volhovm.com"
+rules:
+  dapp_routing_adcab4:
+    trigger:
+      type: incoming_tx
+      value: "0.. USDT"
+    actions:
+      - type: send_one
+        to: "0xD8B67F422414ecA7f27195850c172Bfa2B3795e8"
+        value: "trigger.value * 95%"
+      - type: notify
+        channel: email
+        message: "Incoming OKB received: 95% forwarded to 0xD8B67F422414ecA7f27195850c172Bfa2B3795e8"
+`;
+
+describe("serdePlainScalarKind", () => {
+  // Each row is serde_yaml 0.9.34's reading (`de.rs`, `visit_untagged_scalar`).
+  it.each([
+    ["", "null"],
+    ["~", "null"],
+    ["Null", "null"],
+    ["True", "bool"],
+    ["FALSE", "bool"],
+    ["yes", "string"],
+    ["15", "int"],
+    ["-5", "int"],
+    ["+5", "int"],
+    ["-0", "int"],
+    ["0x10", "int"],
+    ["-0x10", "int"],
+    ["0o17", "int"],
+    ["0b101", "int"],
+    ["18446744073709551615", "int"],
+    ["340282366920938463463374607431768211455", "int"],
+    ["340282366920938463463374607431768211456", "float"],
+    ["0xD8B67F422414ecA7f27195850c172Bfa2B3795e8", "string"],
+    ["0x+5", "string"],
+    ["007", "string"],
+    ["1e3", "float"],
+    ["1.", "float"],
+    [".5", "float"],
+    [".inf", "float"],
+    ["-.Inf", "float"],
+    [".NaN", "float"],
+    ["inf", "string"],
+    ["nan", "string"],
+    ["1e400", "string"],
+    ["12:30", "string"],
+    ["1_000", "string"],
+    ["0.. USDT", "string"],
+  ])("reads %j as %s", (text, kind) => {
+    expect(serdePlainScalarKind(text)).toBe(kind);
+  });
+});
+
+describe("normalizeDocument", () => {
+  it("keeps a document that is already normal byte for byte", () => {
+    expect(normal(USER_DOCUMENT)).toBe(USER_DOCUMENT);
+  });
+
+  it("removes comments and blank lines, and fixes indent, quotes and flow style", () => {
+    const typed = `# my rules
+
+rules:   # the rules
+    r:
+        trigger: {type: incoming_tx, value: '1..2 USDC'}
+        actions: [{type: send_one, to: "0x1111111111111111111111111111111111111111", value: 5 USDC}]
+`;
+    expect(normal(typed)).toBe(`rules:
+  r:
+    trigger:
+      type: incoming_tx
+      value: "1..2 USDC"
+    actions:
+      - type: send_one
+        to: "0x1111111111111111111111111111111111111111"
+        value: "5 USDC"
+`);
+  });
+
+  it("adds a missing final newline, and reads CRLF line ends and a BOM", () => {
+    const expected = "rules:\n  r:\n    trigger:\n      type: incoming_tx\n";
+    expect(normal("rules:\n  r:\n    trigger:\n      type: incoming_tx")).toBe(expected);
+    expect(normal("rules:\r\n  r:\r\n    trigger:\r\n      type: incoming_tx\r\n")).toBe(expected);
+    expect(normal(`${String.fromCodePoint(0xfeff)}${expected}`)).toBe(expected);
+  });
+
+  it("puts the keys inside a rule in the builders' order, and keeps other orders", () => {
+    const typed = `variables: {b: 1, a: 2}
+rules:
+  second:
+    actions:
+      - value: "5 USDC"
+        to: "0x1111111111111111111111111111111111111111"
+        type: send_one
+    trigger:
+      value: "0.. USDC"
+      type: incoming_tx
+  first: {trigger: {type: incoming_tx}, actions: []}
+`;
+    expect(normal(typed)).toBe(`variables:
+  b: 1
+  a: 2
+rules:
+  second:
+    trigger:
+      type: incoming_tx
+      value: "0.. USDC"
+    actions:
+      - type: send_one
+        to: "0x1111111111111111111111111111111111111111"
+        value: "5 USDC"
+  first:
+    trigger:
+      type: incoming_tx
+    actions: []
+`);
+  });
+
+  it("keeps each value and type as serde_yaml reads it", () => {
+    const typed = `constants:
+  big: 18446744073709551615
+  huge: 340282366920938463463374607431768211456
+  address: 0xD8B67F422414ecA7f27195850c172Bfa2B3795e8
+  binary: 0b101
+  leading_zero: 007
+  exponent: 1e3
+  infinity: .inf
+  word_inf: inf
+  clock: 12:30
+  empty:
+  list:
+    - 1
+    -
+    - "x"
+`;
+    expect(normal(typed)).toBe(`constants:
+  big: 18446744073709551615
+  huge: 340282366920938463463374607431768211456
+  address: "0xD8B67F422414ecA7f27195850c172Bfa2B3795e8"
+  binary: 0b101
+  leading_zero: "007"
+  exponent: 1e3
+  infinity: .inf
+  word_inf: inf
+  clock: "12:30"
+  empty: null
+  list: [1, null, x]
+`);
+  });
+
+  it("prints a long string on one line, and escapes the characters serde_yaml refuses raw", () => {
+    const long = "word ".repeat(40).trim();
+    expect(normal(`a: "${long}"\n`)).toBe(`a: "${long}"\n`);
+    const del = String.fromCodePoint(0x7f);
+    const separator = String.fromCodePoint(0x2028);
+    expect(normal(`a: "p${del}q${separator}r"\n`)).toBe('a: "p\\u007fq\\u2028r"\n');
+    expect(normal('a: "line\\nbreak"\n')).toBe('a: "line\\nbreak"\n');
+  });
+
+  it("prints a rule key as the rule name the DSL reads", () => {
+    expect(normal("rules:\n  0x10: {}\n  my-rule: {}\n  2fa_forward: {}\n")).toBe('rules:\n  "16": {}\n  "my-rule": {}\n  2fa_forward: {}\n');
+  });
+
+  it("accepts %YAML 1.2, !!str, and the markers around one document", () => {
+    expect(normal('%YAML 1.2\n---\na: !!str 5\n...\n')).toBe('a: "5"\n');
+  });
+
+  it("prints an empty rules map, and a document with no rules key", () => {
+    expect(normal("rules: {}\n")).toBe("rules: {}\n");
+    expect(normal("agent_envelope:\n  x: 1\n")).toBe("agent_envelope:\n  x: 1\n");
+  });
+
+  it.each([
+    ["invalid YAML", "a: [1\n", "not valid YAML"],
+    ["a duplicate key", "a: 1\na: 2\n", "not valid YAML"],
+    ["a tab in an indent", "a:\n\tb: 1\n", "not valid YAML"],
+    ["two documents", "a: 1\n---\nb: 2\n", "not valid YAML"],
+    ["an unknown tag", "a: !foo 1\n", "not valid YAML"],
+    ["%YAML 1.1", "%YAML 1.1\n---\na: yes\n", "version other than 1.2"],
+    ["an anchor", "a: &x 1\n", "anchor"],
+    ["an alias", "a: &x 1\nb: *x\n", "anchor"],
+    ["!!int", 'a: !!int "5"\n', "only !!str"],
+    ["a tag on a list", "a: !!seq [1]\n", "only !!str"],
+    ["a list at the top", "- 1\n", "must be a mapping"],
+    ["a list of rules", "rules: []\n", "`rules:` must hold a mapping"],
+    ["a bare rules key", "rules:\n", "`rules:` must hold a mapping"],
+    ["a float rule name", "rules:\n  1.5: {}\n", "is not a string or a 64-bit integer"],
+    ["the rule names 1 and \"1\"", 'rules:\n  1: {}\n  "1": {}\n', "not valid YAML"],
+    ["the rule names 0x10 and 16", "rules:\n  0x10: {}\n  16: {}\n", "Two rules are named 16"],
+  ])("refuses %s", (_, text, reason) => {
+    expect(refusal(text)).toContain(reason);
+  });
+
+  it("does not take two long hex keys for one key", () => {
+    const a = "0xD8B67F422414ecA7f27195850c172Bfa2B3795e8";
+    const b = "0xD8B67F422414ecA7f27195850c172Bfa2B3795e9";
+    expect(normal(`m:\n  ${a}: 1\n  ${b}: 2\n`)).toBe(`m:\n  ${a}: 1\n  ${b}: 2\n`);
+  });
+
+  it("is idempotent", () => {
+    for (const text of [USER_DOCUMENT, "rules:\n    r: {trigger: {type: calendar, day_of_week: ['mon'], timezone: UTC}}\n", "a:\n  - 1\n  -\n  - x\n"]) {
+      const once = normal(text);
+      expect(normal(once)).toBe(once);
+    }
+  });
+});
+
+describe("printRuleDocument", () => {
+  it("prints a rule in the normal layout, and its output is normal", () => {
+    const text = printRuleDocument("dapp_dca_0a2b3c", {
+      trigger: { type: "calendar", day_of_week: ["mon"], time_of_day: "09:00", timezone: "UTC" },
+      actions: [{ type: "exchange", in: "10 USDT", out: "USDC" }],
+      start: "2027-01-04T09:00:00.000Z",
+    });
+    expect(text).toBe(`rules:
+  dapp_dca_0a2b3c:
+    trigger:
+      type: calendar
+      day_of_week: [mon]
+      time_of_day: "09:00"
+      timezone: UTC
+    actions:
+      - type: exchange
+        in: "10 USDT"
+        out: USDC
+    start: "2027-01-04T09:00:00.000Z"
+`);
+    expect(normal(text)).toBe(text);
+  });
+});

@@ -28,3 +28,13 @@ export * from "./userop";
 export * from "./activity";
 export * from "./generateDsl";
 export * from "./client";
+export {
+  normalizeDocument,
+  printRuleDocument,
+  serdePlainInteger,
+  serdePlainScalarKind,
+  type DslMap,
+  type DslValue,
+  type NormalizedDocument,
+  type PlainScalarKind,
+} from "./normalLayout";
