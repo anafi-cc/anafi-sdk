@@ -23,7 +23,7 @@
 
 import { isMap, parse, parseDocument } from "yaml";
 import { canonicalNotificationEmail } from "./notificationEmail";
-import { isNormalLayoutRefusal, normalizeDocument, normalTextWithGlobalString, printNormalTree, printTopLevel, readNormalTree, rulesKeyPair, type NormalTree } from "./normalLayout";
+import { isNormalLayoutRefusal, normalizeDocument, normalTextWithGlobalString, printTopLevel, readNormalTree, rulesKeyPair, type NormalTree } from "./normalLayout";
 
 /** One rule's slice: its name as the DSL reads it, and its lines — the
  * `  <name>:` line included — as `\n`-terminated normal text. */
@@ -41,10 +41,13 @@ export interface SplitDocument {
   trailer: string;
   /** Whether the document has a `rules` key. One with none — an
    * `agent_envelope` document — keeps none until a form adds a rule; its
-   * whole text is then the preamble. */
+   * top-level keys are then the preamble, which is empty for the empty
+   * mapping `{}`. */
   hasRulesKey: boolean;
 }
 
+/** The line that opens a document's rules block; a single-rule document is
+ * this line and then that rule's slice. */
 const RULES_HEADER = "rules:\n";
 
 /**
@@ -59,7 +62,7 @@ export function splitDocument(yaml: string): SplitDocument | null {
     if (isNormalLayoutRefusal(err)) return null;
     throw err;
   }
-  if (tree.rules === null) return { preamble: printNormalTree(tree), rules: [], trailer: "", hasRulesKey: false };
+  if (tree.rules === null) return { preamble: printTopLevel(tree.before), rules: [], trailer: "", hasRulesKey: false };
   const rules = tree.rules.map((rule) => ({ name: rule.name, body: printTopLevel([rulesKeyPair([rule])]).slice(RULES_HEADER.length) }));
   return { preamble: printTopLevel(tree.before), rules, trailer: printTopLevel(tree.after), hasRulesKey: true };
 }
@@ -69,11 +72,13 @@ export function splitDocument(yaml: string): SplitDocument | null {
  * the trailer. Bodies are already `\n`-terminated, so they join with NO
  * separator. Zero rules emit `rules: {}` — a valid document with nothing to
  * run, never a bare `rules:`, which is a YAML null the DSL refuses — unless
- * the document never had a `rules` key.
+ * the document never had a `rules` key. A split with nothing to assemble, the
+ * empty mapping's, gives `{}\n`, that mapping's normal text.
  */
 export function assembleDocument(doc: SplitDocument): string {
   const rulesBlock = doc.rules.length > 0 ? `${RULES_HEADER}${doc.rules.map((r) => r.body).join("")}` : doc.hasRulesKey ? "rules: {}\n" : "";
-  return `${doc.preamble}${rulesBlock}${doc.trailer}`;
+  const text = `${doc.preamble}${rulesBlock}${doc.trailer}`;
+  return text === "" ? "{}\n" : text;
 }
 
 /**
@@ -141,6 +146,9 @@ export function documentDestinations(yaml: string): string[] | null {
     }
     if (value === null || typeof value !== "object") return;
     for (const [key, item] of Object.entries(value)) {
+      // Normal text quotes every address, so a number here is a `to` the
+      // engine reads as a number, not an address. It is listed as its
+      // decimal, so a check of each destination refuses it, not misses it.
       if (key === "to" && (typeof item === "string" || typeof item === "bigint" || typeof item === "number")) found.push(String(item));
       walk(item);
     }
@@ -166,5 +174,5 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
   if (!normal.ok) throw new Error(normal.reason);
   const current = (normalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
   if (typeof current === "string" && canonicalNotificationEmail(current) === canonicalEmail) return normal.text;
-  return normalTextWithGlobalString(yaml, "notification_email", canonicalEmail);
+  return normalTextWithGlobalString(normal.text, "notification_email", canonicalEmail);
 }

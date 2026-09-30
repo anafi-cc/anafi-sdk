@@ -4,6 +4,7 @@ import {
   buildDcaDsl,
   buildRoutingDsl,
   buildSwapDsl,
+  documentDestinations,
   documentHasNoRules,
   documentWithNotificationEmail,
   normalizeDocument,
@@ -131,6 +132,13 @@ describe("splitDocument / assembleDocument", () => {
     expect(normalizeDocument("{}")).toEqual({ ok: true, text });
   });
 
+  it("adds a first rule to the empty mapping as a document of that rule alone", () => {
+    const body = ruleBodyOfBuilt(buildRoutingDsl(ROUTING));
+    const text = assembleDocument({ ...splitDocument("{}")!, rules: [{ name: ROUTING.ruleName, body }] });
+    expect(text).toBe(`rules:\n${body}`);
+    expect(normalizeDocument(text)).toEqual({ ok: true, text });
+  });
+
   it("names a rule as the DSL does, whatever its key", () => {
     const doc = splitDocument("rules:\n  my-rule: {}\n  0x10: {}\n  2fa_forward: {}\n");
     expect(doc!.rules.map((r) => r.name)).toEqual(["my-rule", "16", "2fa_forward"]);
@@ -179,6 +187,44 @@ describe("documentHasNoRules", () => {
   });
 });
 
+describe("documentDestinations", () => {
+  it("lists every `to` in document order, and never a `to:` inside a string", () => {
+    const yaml = [
+      "variables:",
+      '  savings: "0x4444444444444444444444444444444444444444"',
+      "rules:",
+      "  pay:",
+      "    trigger:",
+      "      type: incoming_tx",
+      "    actions:",
+      "      - type: send_one",
+      '        to: "0x1111111111111111111111111111111111111111"',
+      '        value: "1 USDC"',
+      "      - type: notify",
+      "        channel: email",
+      '        message: "sent to: 0x2222222222222222222222222222222222222222"',
+      "  split:",
+      "    trigger:",
+      "      type: incoming_tx",
+      "    actions:",
+      "      - type: send_batch",
+      "        recipients:",
+      '          - to: "0x3333333333333333333333333333333333333333"',
+      '            value: "2 USDC"',
+      "          - to: $savings",
+      '            value: "3 USDC"',
+      "",
+    ].join("\n");
+    expect(documentDestinations(yaml)).toEqual(["0x1111111111111111111111111111111111111111", "0x3333333333333333333333333333333333333333", "$savings"]);
+  });
+
+  it("lists an unquoted address as its text, and answers null for a refused text", () => {
+    const unquoted = "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: 0x1111111111111111111111111111111111111111, value: 1 USDC}\n";
+    expect(documentDestinations(unquoted)).toEqual(["0x1111111111111111111111111111111111111111"]);
+    expect(documentDestinations("rules: [unclosed")).toBeNull();
+  });
+});
+
 describe("documentWithNotificationEmail", () => {
   const RULES = [
     "rules:",
@@ -217,6 +263,11 @@ describe("documentWithNotificationEmail", () => {
     expect(documentWithNotificationEmail(`global:\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
     expect(documentWithNotificationEmail(`# document note\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
     expect(documentWithNotificationEmail(`global:\n  notification_email: # set me\n${RULES}`, "new@example.test")).toBe(expected("new@example.test"));
+  });
+
+  it("reads a flow-style top level and prints it in block style", () => {
+    expect(normalizeDocument("{rules: {}}\n")).toEqual({ ok: true, text: "rules: {}\n" });
+    expect(documentWithNotificationEmail("{rules: {}}\n", "a@b.c")).toBe('global:\n  notification_email: "a@b.c"\nrules: {}\n');
   });
 
   it("never reprints an unrelated integer beyond JavaScript's safe range", () => {
