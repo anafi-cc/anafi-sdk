@@ -6,6 +6,7 @@ import {
   buildSwapDsl,
   documentHasNoRules,
   documentWithNotificationEmail,
+  normalizeDocument,
   parseDcaDsl,
   parseRoutingDsl,
   parseSwapDsl,
@@ -51,7 +52,7 @@ function assembled(): string {
     name: /^ {2}(\w+):/m.exec(yaml)![1],
     body: ruleBodyOfBuilt(yaml),
   }));
-  return assembleDocument({ preamble: "", rules, trailer: "" });
+  return assembleDocument({ preamble: "", rules, trailer: "", hasRulesKey: true });
 }
 
 describe("splitDocument / assembleDocument", () => {
@@ -69,42 +70,76 @@ describe("splitDocument / assembleDocument", () => {
     expect(parseDcaDsl(singleRuleDocument(doc!.rules[2]))).not.toBeNull();
   });
 
-  it("round-trips byte for byte, preamble and trailer included", () => {
-    const yaml = ["# a hand-written preamble", 'variables:', '  savings: "0x2222222222222222222222222222222222222222"', "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), "agent_envelope:", "  key: value", ""].join("\n");
+  it("carries the preamble and the trailer as normal text", () => {
+    const yaml = ["# a hand-written preamble", "variables:", '  savings: "0x2222222222222222222222222222222222222222"', "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), "agent_envelope:", "  key: value", ""].join("\n");
     const doc = splitDocument(yaml);
     expect(doc).not.toBeNull();
-    expect(doc!.preamble).toContain("savings");
-    expect(doc!.trailer).toContain("agent_envelope");
-    expect(assembleDocument(doc!)).toBe(yaml);
+    expect(doc!.preamble).toBe('variables:\n  savings: "0x2222222222222222222222222222222222222222"\n');
+    expect(doc!.trailer).toBe("agent_envelope:\n  key: value\n");
+    expect(assembleDocument(doc!)).toBe(yaml.replace("# a hand-written preamble\n", ""));
   });
 
   it("zero rules assemble as the explicit `rules: {}` the DSL accepts, and split back", () => {
-    const empty = assembleDocument({ preamble: "", rules: [], trailer: "" });
+    const empty = assembleDocument({ preamble: "", rules: [], trailer: "", hasRulesKey: true });
     expect(empty).toBe("rules: {}\n");
-    const doc = splitDocument(empty);
-    expect(doc).toEqual({ preamble: "", rules: [], trailer: "" });
+    expect(splitDocument(empty)).toEqual({ preamble: "", rules: [], trailer: "", hasRulesKey: true });
   });
 
   it("a two-space key inside a preamble block does not open a rule", () => {
     // `global:`'s nested keys sit at two spaces — above `rules:` they are
     // preamble, and the split must not claim them as rules.
-    const yaml = ["global:", "  token_allowlist:", "    - USDC", "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), ""].join("\n");
+    const yaml = ["global:", "  token_allowlist: [USDC]", "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), ""].join("\n");
     const doc = splitDocument(yaml);
     expect(doc).not.toBeNull();
     expect(doc!.rules.map((r) => r.name)).toEqual([ROUTING.ruleName]);
     expect(assembleDocument(doc!)).toBe(yaml);
   });
 
-  it("declines the shapes it cannot re-assemble byte for byte", () => {
-    // No trailing newline.
-    expect(splitDocument("rules: {}")).toBeNull();
-    // No rules key at all.
-    expect(splitDocument('variables:\n  a: "1"\n')).toBeNull();
-    // A comment between two rules would be swallowed into a body.
-    const commented = ["rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), "  # not a rule, not a body", ""].join("\n");
-    expect(splitDocument(commented)).toBeNull();
-    // Content under `rules:` before any rule name.
-    expect(splitDocument("rules:\n    stray: 1\n")).toBeNull();
+  // The split behind the tab strip: every layout the engine accepts derives
+  // the same rules, because the split reads the parsed tree, not the bytes.
+  it("splits any layout into the builders' own slices", () => {
+    const routing = buildRoutingDsl(ROUTING);
+    const typed = [
+      "# my rules",
+      "",
+      "rules:   # the rules",
+      `    ${ROUTING.ruleName}:`,
+      "        actions:",
+      '            - {type: send_one, to: "0x1111111111111111111111111111111111111111", value: 50 USDC}',
+      "        trigger: {value: '0.. USDC', type: incoming_tx}",
+      "",
+    ].join("\r\n");
+    for (const layout of [typed, typed.trimEnd(), `${typed}\r\n\r\n`]) {
+      const doc = splitDocument(layout);
+      expect(doc).not.toBeNull();
+      expect(doc!.rules.map(singleRuleDocument)).toEqual([routing]);
+    }
+  });
+
+  it("splits a document with no rules key into no rules, and adds a block for the first one", () => {
+    const envelope = "agent_envelope:\n  key: value\n";
+    const doc = splitDocument(envelope);
+    expect(doc).toEqual({ preamble: envelope, rules: [], trailer: "", hasRulesKey: false });
+    expect(assembleDocument(doc!)).toBe(envelope);
+    const withRule = assembleDocument({ ...doc!, rules: [{ name: ROUTING.ruleName, body: ruleBodyOfBuilt(buildRoutingDsl(ROUTING)) }] });
+    expect(withRule).toBe(`${envelope}${buildRoutingDsl(ROUTING)}`);
+  });
+
+  it("assembles the empty mapping back into its normal text", () => {
+    const text = assembleDocument(splitDocument("{}")!);
+    expect(text).toBe("{}\n");
+    expect(normalizeDocument("{}")).toEqual({ ok: true, text });
+  });
+
+  it("names a rule as the DSL does, whatever its key", () => {
+    const doc = splitDocument("rules:\n  my-rule: {}\n  0x10: {}\n  2fa_forward: {}\n");
+    expect(doc!.rules.map((r) => r.name)).toEqual(["my-rule", "16", "2fa_forward"]);
+    expect(doc!.rules.map((r) => r.body)).toEqual(['  "my-rule": {}\n', '  "16": {}\n', "  2fa_forward: {}\n"]);
+  });
+
+  it("answers null only for a text the normalizer refuses", () => {
+    expect(splitDocument("rules: [unclosed")).toBeNull();
+    expect(splitDocument("rules:\n")).toBeNull();
     // Duplicate rule names cannot assemble into a valid document.
     const body = ruleBodyOfBuilt(buildRoutingDsl(ROUTING));
     expect(splitDocument(`rules:\n${body}${body}`)).toBeNull();
@@ -114,9 +149,9 @@ describe("splitDocument / assembleDocument", () => {
 describe("documentHasNoRules", () => {
   it("reads every spelling of an empty rules mapping as no rules", () => {
     expect(documentHasNoRules("rules: {}\n")).toBe(true);
-    // The spellings `splitDocument` declines are still the empty document.
+    // Every spelling of the empty document splits into no rules.
     for (const yaml of ["rules: {}", "rules: {} # no automations\n", "rules: {}\n\n"]) {
-      expect(splitDocument(yaml)).toBeNull();
+      expect(splitDocument(yaml)).toEqual({ preamble: "", rules: [], trailer: "", hasRulesKey: true });
       expect(documentHasNoRules(yaml)).toBe(true);
     }
     // Keys that run nothing do not add a rule.
@@ -156,92 +191,53 @@ describe("documentWithNotificationEmail", () => {
     '        message: "hello"',
     "",
   ].join("\n");
+  /** {@link RULES} in the normal layout: `email` and `hello` are identifiers, so they print plain. */
+  const NORMAL_RULES = RULES.replace('channel: "email"', "channel: email").replace('message: "hello"', "message: hello");
 
-  it("replaces only the existing quoted scalar in a block global map", () => {
+  it("replaces the email in a block global map, and returns normal text", () => {
     const yaml = `global:\n  notification_email: "old@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
-    const expected = `global:\n  notification_email: "new@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
+    const expected = `global:\n  notification_email: "new@example.test"\n  token_allowlist: [USDC]\n${NORMAL_RULES}`;
     expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
   });
 
-  it("replaces only the scalar inside a flow-style global map", () => {
-    const yaml = `global: {notification_email: old@example.test, token_allowlist: [USDC]}\n${RULES}`;
-    const expected = `global: {notification_email: "new@example.test", token_allowlist: [USDC]}\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
-  });
-
-  it("replaces only the scalar under four-space indentation", () => {
-    const yaml = `global:\n    notification_email: old@example.test\n    token_allowlist:\n        - USDC\n${RULES}`;
-    const expected = `global:\n    notification_email: "new@example.test"\n    token_allowlist:\n        - USDC\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
-  });
-
-  it("preserves comments byte for byte around the replaced scalar", () => {
-    const yaml = `# owner note\nglobal: # settings\n  notification_email: old@example.test # inbox\n  # keep this comment\n${RULES}`;
-    const expected = `# owner note\nglobal: # settings\n  notification_email: "new@example.test" # inbox\n  # keep this comment\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
-  });
-
-  it("inserts one line into a block global map without touching its existing bytes", () => {
-    const yaml = `global:\n  token_allowlist: [USDC] # unchanged\n${RULES}`;
-    const expected = `global:\n  token_allowlist: [USDC] # unchanged\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "alice+alerts@example.test")).toBe(expected);
-
-    const empty = `global:\n${RULES}`;
-    const filled = `global:\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
-    expect(documentWithNotificationEmail(empty, "alice+alerts@example.test")).toBe(filled);
-  });
-
-  it("inserts a minimal global block before the first top-level key when none exists", () => {
-    const yaml = `# document note\n${RULES}`;
-    const expected = `# document note\nglobal:\n  notification_email: "alice+alerts@example.test"\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "alice+alerts@example.test")).toBe(expected);
-  });
-
-  it("never reserializes an unrelated integer beyond JavaScript's safe range", () => {
-    const yaml =
-      `constants: { SCALE_FACTOR: 9007199254740993 }\n` +
-      `global:\n  notification_email: old@example.test\n${RULES}`;
-    const expected =
-      `constants: { SCALE_FACTOR: 9007199254740993 }\n` +
-      `global:\n  notification_email: "new@example.test"\n${RULES}`;
-    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
-  });
-
-  it("fills an empty notification_email value after its colon, keeping its comment", () => {
-    const empty = `global:\n  notification_email:\n  token_allowlist: [USDC]\n${RULES}`;
-    const filled = `global:\n  notification_email: "new@example.test"\n  token_allowlist: [USDC]\n${RULES}`;
-    expect(documentWithNotificationEmail(empty, "new@example.test")).toBe(filled);
-
-    const commented = `global:\n  notification_email: # set me\n${RULES}`;
-    const filledCommented = `global:\n  notification_email: "new@example.test" # set me\n${RULES}`;
-    expect(documentWithNotificationEmail(commented, "new@example.test")).toBe(filledCommented);
-  });
-
-  it("returns a document that already names the email unchanged, however it is quoted", () => {
-    const plain = `global:\n  notification_email: new@example.test\n${RULES}`;
-    expect(documentWithNotificationEmail(plain, "new@example.test")).toBe(plain);
-    const quoted = `global:\n  notification_email: 'new@example.test'\n${RULES}`;
-    expect(documentWithNotificationEmail(quoted, "new@example.test")).toBe(quoted);
-  });
-
-  it("returns a document naming a case or whitespace variant of the email unchanged", () => {
-    const variant = `global:\n  notification_email: " New@Example.Test "\n${RULES}`;
-    expect(documentWithNotificationEmail(variant, "new@example.test")).toBe(variant);
-    const block = `global:\n  notification_email: |\n    New@Example.Test\n${RULES}`;
-    expect(documentWithNotificationEmail(block, "new@example.test")).toBe(block);
-  });
-
-  it("refuses layouts it cannot splice safely and non-canonical input", () => {
-    expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow();
-    expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow();
-    expect(() => documentWithNotificationEmail("rules: [unclosed", "new@example.test")).toThrow();
-    expect(() =>
-      documentWithNotificationEmail(`global: {token_allowlist: [USDC]}\n${RULES}`, "new@example.test"),
-    ).toThrow();
-    expect(() => documentWithNotificationEmail("{rules: {}}\n", "new@example.test")).toThrow();
-    for (const indicator of ["|", ">", "|+"]) {
-      const block = `global:\n  notification_email: ${indicator}\n    old@example.test\n\n${RULES}`;
-      expect(() => documentWithNotificationEmail(block, "new@example.test"), indicator).toThrow(/block-scalar/);
+  it("reads a flow-style global, a four-space indent and comments", () => {
+    const expected = `global:\n  notification_email: "new@example.test"\n  token_allowlist: [USDC]\n${NORMAL_RULES}`;
+    for (const yaml of [
+      `global: {notification_email: old@example.test, token_allowlist: [USDC]}\n${RULES}`,
+      `global:\n    notification_email: old@example.test\n    token_allowlist:\n        - USDC\n${RULES}`,
+      `# owner note\nglobal: # settings\n  notification_email: old@example.test # inbox\n  # keep this comment\n  token_allowlist: [USDC]\n${RULES}`,
+    ]) {
+      expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
     }
+  });
+
+  it("adds the email to a global map, an empty global, and a document with none", () => {
+    const expected = (email: string, rest = "") => `global:\n${rest}  notification_email: "${email}"\n${NORMAL_RULES}`;
+    expect(documentWithNotificationEmail(`global:\n  token_allowlist: [USDC] # kept\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test", "  token_allowlist: [USDC]\n"));
+    expect(documentWithNotificationEmail(`global:\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
+    expect(documentWithNotificationEmail(`# document note\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
+    expect(documentWithNotificationEmail(`global:\n  notification_email: # set me\n${RULES}`, "new@example.test")).toBe(expected("new@example.test"));
+  });
+
+  it("never reprints an unrelated integer beyond JavaScript's safe range", () => {
+    const yaml = `constants: { SCALE_FACTOR: 9007199254740993 }\nglobal:\n  notification_email: old@example.test\n${RULES}`;
+    const expected = `constants:\n  SCALE_FACTOR: 9007199254740993\nglobal:\n  notification_email: "new@example.test"\n${NORMAL_RULES}`;
+    expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
+  });
+
+  it("keeps a document's own spelling of an email that canonicalizes to the same one", () => {
+    for (const [yaml, kept] of [
+      [`global:\n  notification_email: new@example.test\n${RULES}`, '"new@example.test"'],
+      [`global:\n  notification_email: " New@Example.Test "\n${RULES}`, '" New@Example.Test "'],
+      [`global:\n  notification_email: |\n    New@Example.Test\n${RULES}`, '"New@Example.Test\\n"'],
+    ]) {
+      expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(`global:\n  notification_email: ${kept}\n${NORMAL_RULES}`);
+    }
+  });
+
+  it("refuses a text the normalizer refuses, a global that is not a map, and non-canonical input", () => {
+    expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow(/canonical/);
+    expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow(/not a mapping/);
+    expect(() => documentWithNotificationEmail("rules: [unclosed", "new@example.test")).toThrow(/not valid YAML/);
   });
 });
