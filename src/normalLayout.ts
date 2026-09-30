@@ -159,6 +159,12 @@ const printedScalar = (text: string): Scalar => new Scalar(new ScalarText(text))
 
 const STR_TAG = "tag:yaml.org,2002:str";
 
+/** An escaped line break in a double-quoted scalar's source: a backslash no
+ * other backslash escapes, then a line break. libyaml reads each empty line
+ * after one as a line break, where the `yaml` library folds the first of them
+ * into a space, so the two read such a value differently. */
+const ESCAPED_LINE_BREAK = /(?<!\\)(?:\\\\)*\\\r?\n/;
+
 /** A parsed scalar as `serde_yaml` reads it: a string with its value, or
  * another kind with its source text. */
 type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScalarKind, "string">; source: string };
@@ -167,10 +173,14 @@ type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScala
  * `node` as `serde_yaml` reads it. A `!!str`, quoted or block scalar reads as
  * a string with its parsed value. A plain scalar is classified by
  * {@link serdePlainScalarKind} and carries its source text, which for a
- * string is its value. Throws the refusal for any tag but `!!str`.
+ * string is its value. Throws the refusal for any tag but `!!str`, and for a
+ * double-quoted scalar that escapes a line break.
  */
 function readScalar(node: Scalar): ReadScalar {
   if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
+  if (node.type === Scalar.QUOTE_DOUBLE && node.srcToken && "source" in node.srcToken && ESCAPED_LINE_BREAK.test(node.srcToken.source)) {
+    throw new NormalLayoutRefusal("The document ends a line inside a double-quoted value with a backslash; write the value on one line.");
+  }
   if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
   const source = node.source ?? "";
   const kind = serdePlainScalarKind(source);
@@ -292,7 +302,7 @@ export function readNormalTree(text: string): NormalTree {
     const hex = lineBreak.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
     throw new NormalLayoutRefusal(`The document holds a raw U+${hex} character, which the engine reads as a line break; remove it, or write it as \\u${hex} inside double quotes.`);
   }
-  const doc = parseDocument(text, { intAsBigInt: true, stringKeys: true, uniqueKeys: true });
+  const doc = parseDocument(text, { intAsBigInt: true, keepSourceTokens: true, stringKeys: true, uniqueKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0].replace(/:$/, "")}`);
   if (doc.directives.yaml.explicit && doc.directives.yaml.version !== "1.2") throw new NormalLayoutRefusal("The document declares a YAML version other than 1.2.");
@@ -360,11 +370,13 @@ const RECENT_ANSWERS_KEPT = 8;
  * a tab in an indent, an unknown tag, two documents in one text); a raw
  * U+0085, U+2028 or U+2029 anywhere in the text; a `%YAML` version other
  * than 1.2 or a `%TAG` directive; an anchor or an alias; any tag but `!!str`
- * on a scalar; a top level that is not a map; a `rules` value that is not a
- * map; a rule key that is not a string or a 64-bit integer; two rules with one
- * name. The engine refuses each of these too, apart from a few rare spellings
- * it reads and this page does not (a `%YAML 1.1` directive, a float rule key,
- * and a raw U+0085, U+2028 or U+2029, which it reads as a line break).
+ * on a scalar; a double-quoted scalar that escapes a line break; a top level
+ * that is not a map; a `rules` value that is not a map; a rule key that is not
+ * a string or a 64-bit integer; two rules with one name. The engine refuses
+ * each of these too, apart from a few rare spellings it reads and this page
+ * does not (a `%YAML 1.1` directive, a float rule key, a raw U+0085, U+2028
+ * or U+2029, which it reads as a line break, and an escaped line break, whose
+ * following empty lines it reads differently from the `yaml` library).
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);

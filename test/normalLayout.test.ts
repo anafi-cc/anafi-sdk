@@ -184,6 +184,26 @@ rules:
     expect(normal('a: "p\\u0085q\\Nr\\u2028s\\Lt\\u2029u\\Pv"\n')).toBe('a: "p\\u0085q\\u0085r\\u2028s\\u2028t\\u2029u\\u2029v"\n');
   });
 
+  // libyaml reads each empty line after an escaped line break as a line break
+  // (`x\ny` for one, `x\n\ny` for two) where the `yaml` library folds the first
+  // of them into a space (`x y`, `x\ny`). With no empty line the two agree on
+  // `xy`, and that shape is refused along with the others.
+  it.each([
+    ["with no empty line after it", 'a: "x\\\n  y"\n'],
+    ["with one empty line after it", 'a: "x\\\n\n  y"\n'],
+    ["with two empty lines after it", 'a: "x\\\n\n\n  y"\n'],
+    ["in a CRLF document", 'a: "x\\\r\n\r\n  y"\r\n'],
+    ["in a rule name", 'rules:\n  ? "r\\\n\n    s"\n  : {}\n'],
+  ])("refuses an escaped line break in a double-quoted value %s", (_, text) => {
+    expect(refusal(text)).toBe("The document ends a line inside a double-quoted value with a backslash; write the value on one line.");
+  });
+
+  it("keeps folding a double-quoted value's unescaped line breaks, after an escaped backslash too", () => {
+    expect(normal('a: "x\n  y"\n')).toBe('a: "x y"\n');
+    expect(normal('a: "x\n\n  y"\n')).toBe('a: "x\\ny"\n');
+    expect(normal('a: "x\\\\\n\n  y"\n')).toBe('a: "x\\\\\\ny"\n');
+  });
+
   it("refuses a raw NEL in a rule name, which the engine reads as a folded line break", () => {
     const typed = `rules:\n  ? "a${String.fromCodePoint(0x85)}    b"\n  :\n    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n`;
     expect(refusal(typed)).toBe("The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.");
