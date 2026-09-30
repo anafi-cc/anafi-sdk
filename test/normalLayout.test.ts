@@ -176,9 +176,32 @@ rules:
     const long = "word ".repeat(40).trim();
     expect(normal(`a: "${long}"\n`)).toBe(`a: "${long}"\n`);
     const del = String.fromCodePoint(0x7f);
-    const separator = String.fromCodePoint(0x2028);
-    expect(normal(`a: "p${del}q${separator}r"\n`)).toBe('a: "p\\u007fq\\u2028r"\n');
+    expect(normal(`a: "p${del}q\\u2028r"\n`)).toBe('a: "p\\u007fq\\u2028r"\n');
     expect(normal('a: "line\\nbreak"\n')).toBe('a: "line\\nbreak"\n');
+  });
+
+  it("keeps an escaped NEL, line separator and paragraph separator escaped", () => {
+    expect(normal('a: "p\\u0085q\\Nr\\u2028s\\Lt\\u2029u\\Pv"\n')).toBe('a: "p\\u0085q\\u0085r\\u2028s\\u2028t\\u2029u\\u2029v"\n');
+  });
+
+  it("refuses a raw NEL in a rule name, which the engine reads as a folded line break", () => {
+    const typed = `rules:\n  ? "a${String.fromCodePoint(0x85)}    b"\n  :\n    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n`;
+    expect(refusal(typed)).toBe("The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.");
+  });
+
+  it.each(
+    [0x85, 0x2028, 0x2029].flatMap((code) => {
+      const raw = String.fromCodePoint(code);
+      const name = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+      return [
+        [name, "a double-quoted value", `a: "x${raw}  y"\n`],
+        [name, "a single-quoted value", `a: 'x${raw}  y'\n`],
+        [name, "a plain value", `a: x${raw}y\n`],
+        [name, "a comment", `# x${raw}y\na: 1\n`],
+      ];
+    }),
+  )("refuses a raw %s in %s", (name, _, text) => {
+    expect(refusal(text)).toContain(`raw ${name} character`);
   });
 
   it("prints a rule key as the rule name the DSL reads", () => {

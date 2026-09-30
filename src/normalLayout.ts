@@ -278,9 +278,20 @@ function ruleName(key: Scalar): string {
   throw new NormalLayoutRefusal(`The rule name ${read.source === "" ? "(empty)" : read.source} is not a string or a 64-bit integer.`);
 }
 
+/** A raw NEL (U+0085), line separator (U+2028) or paragraph separator
+ * (U+2029). `serde_yaml`'s libyaml reads each as a line break — one that ends
+ * a comment, and inside a scalar folds or drops the blanks around it — where
+ * the `yaml` library reads it as an ordinary character. */
+const NON_ASCII_LINE_BREAK = /[\u0085\u2028\u2029]/;
+
 /** Parse `text` and rebuild it in the normal layout, or throw a
  * {@link NormalLayoutRefusal} saying why it has none. */
 export function readNormalTree(text: string): NormalTree {
+  const lineBreak = NON_ASCII_LINE_BREAK.exec(text)?.[0];
+  if (lineBreak !== undefined) {
+    const hex = lineBreak.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+    throw new NormalLayoutRefusal(`The document holds a raw U+${hex} character, which the engine reads as a line break; remove it, or write it as \\u${hex} inside double quotes.`);
+  }
   const doc = parseDocument(text, { intAsBigInt: true, stringKeys: true, uniqueKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0].replace(/:$/, "")}`);
@@ -346,13 +357,14 @@ const RECENT_ANSWERS_KEPT = 8;
  * `text` in the normal layout, or why it has none.
  *
  * Refused: YAML the parser reports any error or warning for (a duplicate key,
- * a tab in an indent, an unknown tag, two documents in one text); a `%YAML`
- * version other than 1.2 or a `%TAG` directive; an anchor or an alias; any tag
- * but `!!str` on a scalar; a top level that is not a map; a `rules` value that
- * is not a map; a rule key that is not a string or a 64-bit integer; two rules
- * with one name. The engine refuses each of these too, apart from a few rare
- * spellings it reads and this page does not (a `%YAML 1.1` directive, a
- * float rule key).
+ * a tab in an indent, an unknown tag, two documents in one text); a raw
+ * U+0085, U+2028 or U+2029 anywhere in the text; a `%YAML` version other
+ * than 1.2 or a `%TAG` directive; an anchor or an alias; any tag but `!!str`
+ * on a scalar; a top level that is not a map; a `rules` value that is not a
+ * map; a rule key that is not a string or a 64-bit integer; two rules with one
+ * name. The engine refuses each of these too, apart from a few rare spellings
+ * it reads and this page does not (a `%YAML 1.1` directive, a float rule key,
+ * and a raw U+0085, U+2028 or U+2029, which it reads as a line break).
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);
