@@ -28,7 +28,7 @@ const MULTI_SEND = vectors.safeTxDigest.multiSend as Hex;
  * The fixed inputs of the cross-language Safe address vector, and the address
  * they derive to, taken from `core/contracts/test/SafeAddressVector.t.sol`
  * (whose formula is checked there against a factory that really creates the
- * proxy) and mirrored in `core/backend/src/chain/safe_address.rs`.
+ * proxy) and mirrored in `core/client/src/safe_address.rs`.
  */
 const SAFE_ADDRESS_VECTOR = {
   proxyFactory: `0x${"66".repeat(20)}` as Hex,
