@@ -1,4 +1,4 @@
-import { concat, encodeAbiParameters, encodeFunctionData, pad, parseAbiParameters, toHex } from "viem";
+import { concat, encodeAbiParameters, encodeFunctionData, pad, parseAbiParameters, parseGwei, toHex } from "viem";
 import { ANAFI_DF_ADAPTER_ABI, ANAFI_DSL_REGISTRY_ABI, DELEGATION_MANAGER_ABI, ERC20_ABI, MULTISIG_DELEGATOR_ABI } from "./abi";
 import type { DelegationWire } from "./grant";
 import type { Hex, Network } from "./types";
@@ -62,11 +62,9 @@ export interface UserOpFeeCaps {
   maxPriorityFeePerGas: bigint;
 }
 
-const WEI_PER_GWEI = 1_000_000_000n;
-
 /** The caps every op has carried so far: sized for X Layer, whose base fee is
  * a small fraction of a gwei, and inert on the local devnet. */
-const LOW_BASE_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: 2n * WEI_PER_GWEI, maxPriorityFeePerGas: WEI_PER_GWEI };
+const LOW_BASE_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("2"), maxPriorityFeePerGas: parseGwei("1") };
 
 /**
  * Each chain's fee caps, mirroring `UserOpFeeCaps::for_network`
