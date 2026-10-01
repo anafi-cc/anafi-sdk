@@ -6,7 +6,7 @@ export type Hex = `0x${string}`;
  * `Network::ALL` (`core/common/src/network.rs`) owns the set, and
  * `test/vectors.json` is what pins this copy equal to it.
  */
-export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum-mainnet", "xlayer-mainnet", "xlayer-testnet", "polygon-mainnet", "polygon-amoy"] as const;
+export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum", "xlayer", "xlayer-testnet", "polygon", "polygon-amoy"] as const;
 
 /**
  * A chain's canonical token, spelled exactly as `anafi_common::Network` writes
@@ -14,7 +14,7 @@ export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum-mainnet", "xlaye
  *
  * The set is closed, and Rust owns it: a spelling outside `Network::ALL` names
  * no deployment. The DSL seal's domain tag carries this token (`seal.ts`'s
- * `dslSealInfo`), so a near miss like `xlayermainnet` produces an envelope no
+ * `dslSealInfo`), so a near miss like `x-layer` produces an envelope no
  * engine can open; the union is what makes that a type error here rather than
  * an opaque `422` in a browser.
  */
@@ -34,10 +34,10 @@ export type Network = (typeof NETWORKS)[number];
 export const NETWORK_CHAIN_IDS: Record<Network, number> = {
   anvil: 31337,
   "ethereum-sepolia": 11155111,
-  "ethereum-mainnet": 1,
-  "xlayer-mainnet": 196,
+  "ethereum": 1,
+  "xlayer": 196,
   "xlayer-testnet": 1952,
-  "polygon-mainnet": 137,
+  "polygon": 137,
   "polygon-amoy": 80002,
 };
 
