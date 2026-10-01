@@ -16,6 +16,8 @@ function refusal(text: string): string {
   return answer.reason;
 }
 
+const BOM = String.fromCodePoint(0xfeff);
+
 const USER_DOCUMENT = `global:
   notification_email: "mv@Volhovm.com"
 rules:
@@ -97,11 +99,11 @@ rules:   # the rules
 `);
   });
 
-  it("adds a missing final newline, and reads CRLF line ends and a BOM", () => {
+  it("adds a missing final newline, and reads CRLF line ends and a leading BOM", () => {
     const expected = "rules:\n  r:\n    trigger:\n      type: incoming_tx\n";
     expect(normal("rules:\n  r:\n    trigger:\n      type: incoming_tx")).toBe(expected);
     expect(normal("rules:\r\n  r:\r\n    trigger:\r\n      type: incoming_tx\r\n")).toBe(expected);
-    expect(normal(`${String.fromCodePoint(0xfeff)}${expected}`)).toBe(expected);
+    expect(normal(`${BOM}${expected}`)).toBe(expected);
   });
 
   it("puts the keys inside a rule in the builders' order, and keeps other orders", () => {
@@ -229,6 +231,22 @@ rules:
   // it is half of a CRLF line end, which normalizes.
   it("says which carriage return it refuses", () => {
     expect(refusal('a: "x\ry"\r\n')).toBe("The document holds a raw U+000D character with no line feed after it, which the engine reads as a line break; remove it, or write it as \\u000D inside double quotes.");
+  });
+
+  // libyaml skips a U+FEFF at the start of any line, not only as the text's
+  // first character, where the `yaml` library keeps it in the key; one
+  // inside a line is refused along with them.
+  it.each([
+    ["before a rule name", `{rules: {\n${BOM}foo: {trigger: {type: incoming_tx}, actions: [{type: notify, channel: email, message: hello}]}\n}}\n`],
+    ["before the global key", `{rules: {},\n${BOM}global: {notification_email: a@b.c}}\n`],
+    ["before the rules key", `{global: {},\n${BOM}rules: {}}\n`],
+    ["inside a plain value", `a: x${BOM}y\n`],
+  ])("refuses a raw U+FEFF %s", (_, text) => {
+    expect(refusal(text)).toBe("The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.");
+  });
+
+  it("keeps a U+FEFF written as an escape, escaped", () => {
+    expect(normal('a: "x\\uFEFFy"\n')).toBe('a: "x\\ufeffy"\n');
   });
 
   it("prints a rule key as the rule name the DSL reads", () => {

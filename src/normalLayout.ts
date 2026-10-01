@@ -296,6 +296,12 @@ function ruleName(key: Scalar): string {
  * which both read alike. */
 const LIBYAML_ONLY_LINE_BREAK = /\r(?!\n)|[\u0085\u2028\u2029]/;
 
+/** The byte order mark, U+FEFF. Both parsers skip one as a text's first
+ * character, but libyaml's scanner also skips one at the start of any line,
+ * where the `yaml` library reads it as an ordinary character — a key's first
+ * character, say, so `rules` or a rule name would read differently. */
+const BYTE_ORDER_MARK = "\ufeff";
+
 /** Parse `text` and rebuild it in the normal layout, or throw a
  * {@link NormalLayoutRefusal} saying why it has none. */
 export function readNormalTree(text: string): NormalTree {
@@ -304,6 +310,9 @@ export function readNormalTree(text: string): NormalTree {
     const hex = lineBreak.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
     const unpaired = lineBreak === "\r" ? " with no line feed after it" : "";
     throw new NormalLayoutRefusal(`The document holds a raw U+${hex} character${unpaired}, which the engine reads as a line break; remove it, or write it as \\u${hex} inside double quotes.`);
+  }
+  if (text.indexOf(BYTE_ORDER_MARK, 1) !== -1) {
+    throw new NormalLayoutRefusal("The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.");
   }
   const doc = parseDocument(text, { intAsBigInt: true, keepSourceTokens: true, stringKeys: true, uniqueKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
@@ -372,15 +381,17 @@ const RECENT_ANSWERS_KEPT = 8;
  * Refused: YAML the parser reports any error or warning for (a duplicate key,
  * a tab in an indent, an unknown tag, two documents in one text); a raw
  * U+000D that no U+000A follows, or a raw U+0085, U+2028 or U+2029, anywhere
- * in the text; a `%YAML` version other than 1.2 or a `%TAG` directive; an
- * anchor or an alias; any tag but `!!str` on a scalar; a double-quoted scalar
- * that escapes a line break; a top level that is not a map; a `rules` value
- * that is not a map; a rule key that is not a string or a 64-bit integer; two
- * rules with one name. The engine refuses each of these too, apart from a few
- * rare spellings it reads and this page does not (a `%YAML 1.1` directive, a
+ * in the text; a raw U+FEFF anywhere but as the text's first character; a
+ * `%YAML` version other than 1.2 or a `%TAG` directive; an anchor or an
+ * alias; any tag but `!!str` on a scalar; a double-quoted scalar that escapes
+ * a line break; a top level that is not a map; a `rules` value that is not a
+ * map; a rule key that is not a string or a 64-bit integer; two rules with
+ * one name. The engine refuses each of these too, apart from a few rare
+ * spellings it reads and this page does not (a `%YAML 1.1` directive, a
  * float rule key, a raw U+000D, U+0085, U+2028 or U+2029, which it reads as a
- * line break, and an escaped line break, whose following empty lines it reads
- * differently from the `yaml` library).
+ * line break, a raw U+FEFF after the first character, which it skips at the
+ * start of a line, and an escaped line break, whose following empty lines it
+ * reads differently from the `yaml` library).
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);
