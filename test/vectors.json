@@ -35,6 +35,12 @@
     "saltHex": "0x1111111111111111111111111111111111111111111111111111111111111111",
     "yaml": "rules:\n  route_incoming:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: \"0x1111111111111111111111111111111111111111\"\n        value: \"50 USDC\"\n"
   },
+  "formRulesWithEmailNotify": {
+    "dca": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_dca_5afe03:\n    trigger:\n      type: calendar\n      day_of_week: [mon]\n      time_of_day: \"09:00\"\n      timezone: UTC\n    actions:\n      - type: exchange\n        in: \"25 USDT\"\n        out: ETH\n      - type: notify\n        channel: email\n        message: \"Your DCA automation fired.\"\n    start: \"2027-01-04T09:00:00.000Z\"\n    expiry: \"2027-06-01T00:00:00.000Z\"\n",
+    "inbox": "ana@example.org",
+    "routing": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_routing_5afe01:\n    trigger:\n      type: incoming_tx\n      value: \"0.. USDC\"\n    actions:\n      - type: send_one\n        to: \"0x1111111111111111111111111111111111111111\"\n        value: \"50 USDC\"\n      - type: notify\n        channel: email\n        message: \"Your Routing automation fired.\"\n",
+    "swap": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_swap_5afe02:\n    trigger:\n      type: incoming_tx\n      value: \"0.. USDT\"\n    actions:\n      - type: exchange\n        in: \"trigger.value * 50%\"\n        out: WBTC\n      - type: notify\n        channel: email\n        message: \"Your Swap automation fired.\"\n"
+  },
   "grantHash": {
     "authority": "0x0000000000000000000000000000000000000000000000000000000000000000",
     "delegate": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

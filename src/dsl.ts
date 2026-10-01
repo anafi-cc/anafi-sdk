@@ -15,6 +15,50 @@ import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, typ
 const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
 
 /**
+ * The message each form's rule emails when it fires — the `message` of the
+ * `notify` its builder emits under `notifyByEmail`. One fixed text per form:
+ * the reader accepts the notify back only with its form's own text, and the
+ * engine sends it verbatim under a subject that names the rule by its
+ * internal name alone, so the text is what names the kind of automation.
+ */
+export const FORM_NOTIFY_MESSAGES = {
+  routing: "Your Routing automation fired.",
+  swap: "Your Swap automation fired.",
+  dca: "Your DCA automation fired.",
+} as const;
+
+/**
+ * The `notify` a form's rule ends its actions with when it emails each fire:
+ * the email channel and `message`. It names no inbox; the engine mails the
+ * document's `global.notification_email`.
+ */
+export function emailNotifyAction(message: string): DslMap {
+  return { type: "notify", channel: "email", message };
+}
+
+/** How many characters of leading whitespace `line` has. */
+function indentOf(line: string): number {
+  return line.length - line.trimStart().length;
+}
+
+/**
+ * A rule's action lines with its first `notify` item taken out — that item's
+ * `- type: notify` line and every line indented under it — and whether there
+ * was one. Each form reader parses its own action from what is left, then its
+ * re-emission check settles whether the notify was the form's own (the email
+ * channel, the form's message, after the action): any other rebuilds to
+ * different bytes and the reader answers `null`.
+ */
+export function actionLinesWithoutNotify(actionLines: readonly string[]): { lines: string[]; notifyByEmail: boolean } {
+  const at = actionLines.findIndex((line) => /^\s*-\s*type:\s*notify\s*$/.test(line));
+  if (at === -1) return { lines: [...actionLines], notifyByEmail: false };
+  const itemIndent = indentOf(actionLines[at]);
+  let end = at + 1;
+  while (end < actionLines.length && actionLines[end].trim() !== "" && indentOf(actionLines[end]) > itemIndent) end += 1;
+  return { lines: [...actionLines.slice(0, at), ...actionLines.slice(end)], notifyByEmail: true };
+}
+
+/**
  * The Routing rule as DSL YAML.
  *
  * Deliberately the narrow shape the engine can actually redeem: an
@@ -42,6 +86,9 @@ const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
  * `global.token_allowlist` where a document sets one. The firing's
  * `trigger.value` carries whichever token arrived, so a `trigger.value * <N>%`
  * payee pays out in that same token.
+ *
+ * Under `notifyByEmail` the send is followed by {@link emailNotifyAction}
+ * with the Routing message ({@link FORM_NOTIFY_MESSAGES}).
  */
 export function buildRoutingDsl(form: RoutingForm): string {
   const trigger: DslMap =
@@ -63,7 +110,8 @@ export function buildRoutingDsl(form: RoutingForm): string {
           // the rule fires on any token the chain carries, native coin included.
           { type: "incoming_tx" }
         : { type: "incoming_tx", value: valueRangeText(form.condition, form.token) };
-  return printRuleDocument(form.ruleName, { trigger, actions: [sendAction(form)] });
+  const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.routing)] : [];
+  return printRuleDocument(form.ruleName, { trigger, actions: [sendAction(form), ...notify] });
 }
 
 /**
@@ -130,8 +178,9 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
  * `null` means "this document is not one this form can represent", which is a
  * real and expected answer rather than a failure: the chain accepts any DSL,
  * and a rule hand-authored in the console (multiple rules, a trigger this form
- * has no control for, an action other than a single `send_one`, a token outside
- * {@link RoutingToken}) is a document the form would have to lie about. A
+ * has no control for, an action other than one send and the form's own email
+ * notify, a token outside {@link RoutingToken}) is a document the form would
+ * have to lie about. A
  * caller must render the plaintext read-only in that case rather than seed a
  * form from a partial parse — seeding from a partial parse would let a user
  * "edit" a rule into something quietly different from what they were shown, and
@@ -178,7 +227,9 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
-  const actionLines = lines.slice(split + 1);
+  // The form's email notify, when there is one, is read off first; the send
+  // is then the one action left.
+  const { lines: actionLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
 
   const find = (where: string[], re: RegExp): RegExpMatchArray | null => {
     for (const line of where) {
@@ -198,7 +249,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   const trigger = parseTrigger(triggerLines, native);
   if (trigger === null) return null;
 
-  const form: RoutingForm = { ruleName, token: trigger.token, condition: trigger.condition, recipients };
+  const form: RoutingForm = { ruleName, token: trigger.token, condition: trigger.condition, recipients, notifyByEmail };
 
   // Everything above finds the lines it is looking for and ignores every other
   // one, which is not enough on its own: the DSL admits fields this form has no

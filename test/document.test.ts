@@ -6,6 +6,7 @@ import {
   buildSwapDsl,
   documentDestinations,
   documentHasNoRules,
+  documentNotificationEmail,
   documentWithNotificationEmail,
   normalizeDocument,
   parseDcaDsl,
@@ -21,6 +22,7 @@ import {
 
 const ROUTING: RoutingForm = {
   ruleName: "dapp_routing_8ff1ae",
+  notifyByEmail: false,
   token: "USDC",
   condition: { kind: "any" },
   recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" }],
@@ -28,6 +30,7 @@ const ROUTING: RoutingForm = {
 
 const SWAP: SwapForm = {
   ruleName: "dapp_swap_0a2b3c",
+  notifyByEmail: false,
   trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" },
   watchedToken: "USDC",
   amount: "100",
@@ -37,6 +40,7 @@ const SWAP: SwapForm = {
 
 const DCA: DcaForm = {
   ruleName: "dapp_dca_9d8e7f",
+  notifyByEmail: false,
   fromToken: "USDT",
   toToken: "ETH",
   amount: "25",
@@ -290,5 +294,22 @@ describe("documentWithNotificationEmail", () => {
     expect(() => documentWithNotificationEmail(RULES, " Alice@Example.Test ")).toThrow(/canonical/);
     expect(() => documentWithNotificationEmail(`global: 5\n${RULES}`, "new@example.test")).toThrow(/not a mapping/);
     expect(() => documentWithNotificationEmail("rules: [unclosed", "new@example.test")).toThrow(/not valid YAML/);
+  });
+});
+
+describe("documentNotificationEmail", () => {
+  const RULES = "rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n";
+
+  it("reads the inbox a document names, in any layout, spelled as written", () => {
+    expect(documentNotificationEmail(`global:\n  notification_email: "ana@example.org"\n${RULES}`)).toBe("ana@example.org");
+    expect(documentNotificationEmail(`global: {notification_email: Ana@Example.org} # inbox\n${RULES}`)).toBe("Ana@Example.org");
+  });
+
+  it("answers null for no inbox, a value that is not a string, and a text the normalizer refuses", () => {
+    expect(documentNotificationEmail(RULES)).toBeNull();
+    expect(documentNotificationEmail(`global:\n  token_allowlist: [USDC]\n${RULES}`)).toBeNull();
+    expect(documentNotificationEmail(`global:\n  notification_email:\n${RULES}`)).toBeNull();
+    expect(documentNotificationEmail(`global:\n  notification_email: 5\n${RULES}`)).toBeNull();
+    expect(documentNotificationEmail("rules: [unclosed")).toBeNull();
   });
 });

@@ -1,4 +1,12 @@
-import { parseTokenAmountOrShareText, parseValueRangeText, tokenAmountOrShareText, valueRangeText } from "./dsl";
+import {
+  actionLinesWithoutNotify,
+  emailNotifyAction,
+  FORM_NOTIFY_MESSAGES,
+  parseTokenAmountOrShareText,
+  parseValueRangeText,
+  tokenAmountOrShareText,
+  valueRangeText,
+} from "./dsl";
 import { printRuleDocument, type DslMap } from "./normalLayout";
 import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
@@ -19,7 +27,9 @@ import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type 
  * filter) from hiding in a document that then reads back as though the field
  * were absent. The same compatibility note carries over too: the readers'
  * regexes follow the normal layout, so a change to that layout changes them
- * with it.
+ * with it. And the same email notify: under `notifyByEmail` each builder ends
+ * the actions with `dsl.ts`'s `emailNotifyAction` and its form's message, and
+ * each reader reads it back.
  */
 
 /** The one exchange action. `in` carries a space, so it prints in double
@@ -65,7 +75,8 @@ export function buildSwapDsl(form: SwapForm): string {
           // its native coin.
           { type: "incoming_tx" }
         : { type: "incoming_tx", value: valueRangeText(form.trigger, form.watchedToken) };
-  return printRuleDocument(form.ruleName, { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken)] });
+  const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.swap)] : [];
+  return printRuleDocument(form.ruleName, { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify] });
 }
 
 /** The one rule name, at the two-space indent every builder here and in
@@ -134,7 +145,8 @@ export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken
   if (split === -1) return null;
 
   const trigger = parseSwapTrigger(lines.slice(0, split));
-  const action = parseExchangeAction(lines.slice(split + 1));
+  const { lines: actionLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
+  const action = parseExchangeAction(actionLines);
   if (!trigger || !action) return null;
   if (trigger.trigger.kind === "atTime" && action.amountUnit === "percent") return null;
 
@@ -145,6 +157,7 @@ export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken
     amount: action.amount,
     amountUnit: action.amountUnit,
     toToken: action.out,
+    notifyByEmail,
   };
   return buildSwapDsl(form) === yaml ? form : null;
 }
@@ -260,9 +273,10 @@ function normalisedInstant(at: string): string {
  * has no `trigger.value` for a share to be a share of.
  */
 export function buildDcaDsl(form: DcaForm): string {
+  const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.dca)] : [];
   return printRuleDocument(form.ruleName, {
     trigger: dcaTrigger(form),
-    actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken)],
+    actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken), ...notify],
     start: normalisedInstant(form.startAt),
     ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
   });
@@ -301,7 +315,9 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
-  const tailLines = lines.slice(split + 1);
+  // The actions, then the rule's own `start:`/`expiry:` bounds, with the
+  // form's email notify read off first.
+  const { lines: tailLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
 
   if (!triggerLines.some((l) => /^\s*type:\s*calendar\s*$/.test(l))) return null;
   // A zone that is an identifier (`UTC`) prints plain in normal text; any
@@ -342,6 +358,7 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
     startAt: start[1],
     timezone,
     expiresAt: expiry ? expiry[1] : "",
+    notifyByEmail,
   };
   return buildDcaDsl(form) === yaml ? form : null;
 }

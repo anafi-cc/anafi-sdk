@@ -233,7 +233,7 @@ function scalarText(read: ReadScalar): string {
 
 /** The keys of a map inside a rule, in the order every builder writes them.
  * Any other key follows them, in document order. */
-const RULE_KEY_ORDER = ["type", "trigger", "actions", "to", "value", "recipients", "in", "out", "timestamps", "day_of_week", "day_of_month", "time_of_day", "timezone", "start", "expiry"];
+const RULE_KEY_ORDER = ["type", "trigger", "actions", "to", "value", "recipients", "in", "out", "channel", "message", "timestamps", "day_of_week", "day_of_month", "time_of_day", "timezone", "start", "expiry"];
 
 /** A key's index in {@link RULE_KEY_ORDER}, or the list's length — after
  * every listed key — for a key not in it or a key that is no string (`null`). */

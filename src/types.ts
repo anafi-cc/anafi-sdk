@@ -266,6 +266,9 @@ export interface SwapForm {
   /** The asset bought. Must differ from the asset sold; an identical pair
    * names no pool and the engine refuses it. */
   toToken: RoutingToken;
+  /** Whether the rule emails its account's inbox each time it fires — see
+   * {@link RoutingForm.notifyByEmail}. */
+  notifyByEmail: boolean;
 }
 
 /**
@@ -327,6 +330,9 @@ export interface DcaForm {
    * removed, which the calendar trigger, unlike the old enumerated-instant
    * encoding, genuinely supports. */
   expiresAt: string;
+  /** Whether the rule emails its account's inbox each time it fires — see
+   * {@link RoutingForm.notifyByEmail}. */
+  notifyByEmail: boolean;
 }
 
 /**
@@ -362,4 +368,11 @@ export interface RoutingForm {
    * empty list, so "no payee yet" and "one unfilled payee" are the same state
    * and validation has one shape instead of two. */
   recipients: RoutingRecipient[];
+  /** Whether the rule emails its account's inbox each time it fires: a
+   * `notify` on the email channel after the rule's own action, carrying the
+   * form's fixed message ({@link FORM_NOTIFY_MESSAGES}). The rule names no
+   * inbox: every `notify` of a document mails its `global.notification_email`,
+   * which the engine refuses at staging unless it is the inbox the account
+   * verified. */
+  notifyByEmail: boolean;
 }

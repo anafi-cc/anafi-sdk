@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildRoutingDsl } from "../src/dsl";
+import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
 import type { DcaForm, SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
   ruleName: "swap",
+  notifyByEmail: false,
   trigger: { kind: "atTime", timestamp: "2026-08-12T14:30:00Z" },
   watchedToken: "USDT",
   amount: "100",
@@ -69,6 +70,7 @@ describe("parseSwapDsl", () => {
   it("declines a Routing document — a send is not a swap", () => {
     const routing = buildRoutingDsl({
       ruleName: "route_incoming",
+      notifyByEmail: false,
       token: "USDC",
       condition: { kind: "any" },
       recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" }],
@@ -105,6 +107,7 @@ describe("parseSwapDsl", () => {
  * form equal to itself. */
 const DAILY_DCA: DcaForm = {
   ruleName: "dca",
+  notifyByEmail: false,
   fromToken: "USDT",
   toToken: "ETH",
   amount: "100",
@@ -284,9 +287,9 @@ describe("parseDcaDsl", () => {
 
 describe("the exchange pairs and the normal layout", () => {
   const SWAPS: SwapForm[] = [
-    { ruleName: "swap_at", trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, watchedToken: "USDC", amount: "100", amountUnit: "USDC", toToken: "ETH" },
-    { ruleName: "swap_any", trigger: { kind: "anyTx" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "USDT" },
-    { ruleName: "swap_range", trigger: { kind: "between", min: "1", max: "2" }, watchedToken: "USDC", amount: "10", amountUnit: "USDC", toToken: "ETH" },
+    { ruleName: "swap_at", notifyByEmail: false, trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, watchedToken: "USDC", amount: "100", amountUnit: "USDC", toToken: "ETH" },
+    { ruleName: "swap_any", notifyByEmail: false, trigger: { kind: "anyTx" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "USDT" },
+    { ruleName: "swap_range", notifyByEmail: false, trigger: { kind: "between", min: "1", max: "2" }, watchedToken: "USDC", amount: "10", amountUnit: "USDC", toToken: "ETH" },
   ];
   const DCAS: DcaForm[] = [
     DAILY_DCA,
@@ -316,5 +319,52 @@ describe("the exchange pairs and the normal layout", () => {
     expect(parseDcaDsl(old)).toBeNull();
     const normal = normalizeDocument(old);
     expect(normal.ok && parseDcaDsl(normal.text)).toEqual(DAILY_DCA);
+  });
+});
+
+describe("the Swap and DCA rules' email notify", () => {
+  const notifyLines = (message: string) => `      - type: notify\n        channel: email\n        message: "${message}"\n`;
+
+  it("emits the Swap's notify after its exchange, with the Swap message", () => {
+    expect(buildSwapDsl({ ...AT_TIME_SWAP, notifyByEmail: true })).toBe(
+      `rules:\n  swap:\n    trigger:\n      type: at_fixed_time\n      timestamps: ["2026-08-12T14:30:00Z"]\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n${notifyLines(FORM_NOTIFY_MESSAGES.swap)}`,
+    );
+  });
+
+  // The rule's own bounds follow its actions, so the notify sits between the
+  // exchange and `start:`.
+  it("emits the DCA's notify after its exchange and before the rule's bounds", () => {
+    expect(buildDcaDsl({ ...DAILY_DCA, expiresAt: "2026-12-01T09:00:00.000Z", notifyByEmail: true })).toBe(
+      `rules:\n  dca:\n    trigger:\n      type: calendar\n      day_of_week: [mon, tue, wed, thu, fri, sat, sun]\n      time_of_day: "09:00"\n      timezone: UTC\n    actions:\n      - type: exchange\n        in: "100 USDT"\n        out: ETH\n${notifyLines(FORM_NOTIFY_MESSAGES.dca)}    start: "2026-09-01T09:00:00.000Z"\n    expiry: "2026-12-01T09:00:00.000Z"\n`,
+    );
+  });
+
+  it.each<SwapForm>([
+    { ...AT_TIME_SWAP, notifyByEmail: true },
+    { ...AT_TIME_SWAP, trigger: { kind: "anyTx" }, amountUnit: "percent", amount: "50", notifyByEmail: true },
+  ])("reads a notifying $trigger.kind Swap back with the switch on, in normal text", (form) => {
+    const yaml = buildSwapDsl(form);
+    expect(normalizeDocument(yaml)).toEqual({ ok: true, text: yaml });
+    expect(parseSwapDsl(yaml, "USDT")).toEqual(form);
+  });
+
+  it.each<DcaForm>([
+    { ...DAILY_DCA, notifyByEmail: true },
+    { ...HOURLY_DCA, expiresAt: "2026-12-01T09:00:00.000Z", notifyByEmail: true },
+  ])("reads a notifying $cadence DCA back with the switch on, in normal text", (form) => {
+    const yaml = buildDcaDsl(form);
+    expect(normalizeDocument(yaml)).toEqual({ ok: true, text: yaml });
+    expect(parseDcaDsl(yaml)).toEqual(form);
+  });
+
+  // Each form reads back only its own notify: the other form's text, or a
+  // channel other than email, is a notify this form did not write.
+  it("declines a notify it did not write", () => {
+    const swap = buildSwapDsl({ ...AT_TIME_SWAP, notifyByEmail: true });
+    expect(parseSwapDsl(swap.replace(FORM_NOTIFY_MESSAGES.swap, FORM_NOTIFY_MESSAGES.dca), "USDT")).toBeNull();
+    expect(parseSwapDsl(swap.replace("channel: email", "channel: telegram"), "USDT")).toBeNull();
+    const dca = buildDcaDsl({ ...DAILY_DCA, notifyByEmail: true });
+    expect(parseDcaDsl(dca.replace(FORM_NOTIFY_MESSAGES.dca, "Bought"))).toBeNull();
+    expect(parseDcaDsl(`${dca}${notifyLines(FORM_NOTIFY_MESSAGES.dca)}`)).toBeNull();
   });
 });

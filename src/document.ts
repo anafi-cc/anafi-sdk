@@ -158,6 +158,18 @@ export function documentDestinations(yaml: string): string[] | null {
 }
 
 /**
+ * The inbox `yaml` names as its `global.notification_email`, spelled as the
+ * document spells it — or `null` for a document that names none, names a
+ * value that is not a string, or that `normalizeDocument` refuses.
+ */
+export function documentNotificationEmail(yaml: string): string | null {
+  const normal = normalizeDocument(yaml);
+  if (!normal.ok) return null;
+  const email = (normalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
+  return typeof email === "string" ? email : null;
+}
+
+/**
  * Returns `yaml` in the normal layout with `global.notification_email` set to
  * `canonicalEmail`.
  *
@@ -172,7 +184,7 @@ export function documentWithNotificationEmail(yaml: string, canonicalEmail: stri
   }
   const normal = normalizeDocument(yaml);
   if (!normal.ok) throw new Error(normal.reason);
-  const current = (normalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
-  if (typeof current === "string" && canonicalNotificationEmail(current) === canonicalEmail) return normal.text;
+  const current = documentNotificationEmail(normal.text);
+  if (current !== null && canonicalNotificationEmail(current) === canonicalEmail) return normal.text;
   return normalTextWithGlobalString(normal.text, "notification_email", canonicalEmail);
 }
