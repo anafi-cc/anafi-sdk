@@ -54,7 +54,7 @@ export type DiscoveryCompletenessRead = DiscoveryCompleteness | typeof UNRECOGNI
 
 /** One account the discovery surface offers for an EOA. */
 export interface AccountSuggestion {
-  /** The chain it lives on, as its canonical token (`anvil`, `xlayer-mainnet`). */
+  /** The chain it lives on, as its canonical token (`anvil`, `xlayer`). */
   network: string;
   address: Hex;
   kind: AccountKind;

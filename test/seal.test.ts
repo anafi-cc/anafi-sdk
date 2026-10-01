@@ -81,7 +81,7 @@ describe("dslSealInfo", () => {
 
   it("binds the chain — the same address on another network is a different tag", () => {
     expect(dslSealInfo("anvil", "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).not.toEqual(
-      dslSealInfo("xlayer-mainnet", "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+      dslSealInfo("xlayer", "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
     );
   });
 
@@ -101,9 +101,9 @@ describe("dslSealInfo", () => {
     // The casts are the point: in-repo callers cannot reach these at all, and
     // the guard is what a plain-JS consumer of the published package hits. A
     // near miss is the dangerous one — it seals cleanly and then opens nowhere.
-    expect(() => dslSealInfo("xlayermainnet" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
+    expect(() => dslSealInfo("x-layer" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
     expect(() => dslSealInfo("anvil/x" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
     expect(() => dslSealInfo("" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
-    expect(() => dslSealInfo("XLayer-Mainnet" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
+    expect(() => dslSealInfo("XLayer" as Network, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toThrow();
   });
 });

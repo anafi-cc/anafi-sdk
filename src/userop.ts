@@ -86,10 +86,10 @@ const AMOY_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("100"), maxPriori
 export const USER_OP_FEE_CAPS: Record<Network, UserOpFeeCaps> = {
   anvil: LOW_BASE_FEE_CAPS,
   "ethereum-sepolia": LOW_BASE_FEE_CAPS,
-  "ethereum-mainnet": LOW_BASE_FEE_CAPS,
-  "xlayer-mainnet": LOW_BASE_FEE_CAPS,
+  "ethereum": LOW_BASE_FEE_CAPS,
+  "xlayer": LOW_BASE_FEE_CAPS,
   "xlayer-testnet": LOW_BASE_FEE_CAPS,
-  "polygon-mainnet": POLYGON_FEE_CAPS,
+  "polygon": POLYGON_FEE_CAPS,
   "polygon-amoy": AMOY_FEE_CAPS,
 };
 

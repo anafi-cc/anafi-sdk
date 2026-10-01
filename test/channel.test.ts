@@ -77,7 +77,7 @@ describe("sealRequest", () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
     const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
-    const elsewhere = dslSealInfo("xlayer-mainnet", AA);
+    const elsewhere = dslSealInfo("xlayer", AA);
     await expect(openRequestAndSealReply(keyPair.privateKey, sealed, elsewhere, new Uint8Array())).rejects.toThrow();
   });
 });
