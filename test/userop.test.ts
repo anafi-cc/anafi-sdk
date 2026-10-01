@@ -133,4 +133,9 @@ describe("USER_OP_FEE_CAPS", () => {
     }
   });
 
+  it("prices a Polygon op for Polygon's base fee, not X Layer's", () => {
+    const built = baseOp({ feeCaps: USER_OP_FEE_CAPS["polygon-mainnet"], sender: "0x1111111111111111111111111111111111111111", nonce: 0n, callData: "0x", paymaster: null, callGasLimit: GAS_PROFILE.callGasLimit });
+    expect(BigInt(built.maxFeePerGas)).toBe(1_000_000_000_000n);
+    expect(BigInt(built.maxPriorityFeePerGas)).toBe(30_000_000_000n);
+  });
 });

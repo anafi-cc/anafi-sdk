@@ -66,6 +66,10 @@ export interface UserOpFeeCaps {
  * a small fraction of a gwei, and inert on the local devnet. */
 const LOW_BASE_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("2"), maxPriorityFeePerGas: parseGwei("1") };
 
+/** Polygon PoS: a base fee in the hundreds of gwei and an enforced minimum tip
+ * in the tens, so a thousand-gwei ceiling over the tip its transactions carry. */
+const POLYGON_FEE_CAPS: UserOpFeeCaps = { maxFeePerGas: parseGwei("1000"), maxPriorityFeePerGas: parseGwei("30") };
+
 /**
  * Each chain's fee caps, mirroring `UserOpFeeCaps::for_network`
  * (`core/client/src/userop.rs`) and pinned against it by `test/vectors.json`'s
@@ -81,6 +85,8 @@ export const USER_OP_FEE_CAPS: Record<Network, UserOpFeeCaps> = {
   "ethereum-mainnet": LOW_BASE_FEE_CAPS,
   "xlayer-mainnet": LOW_BASE_FEE_CAPS,
   "xlayer-testnet": LOW_BASE_FEE_CAPS,
+  "polygon-mainnet": POLYGON_FEE_CAPS,
+  "polygon-amoy": POLYGON_FEE_CAPS,
 };
 
 /** Builds the unsigned operation skeleton a sponsor may only augment. */
