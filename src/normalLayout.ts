@@ -178,6 +178,18 @@ function isUnterminatedBlockScalar(node: Scalar): boolean {
   return header !== undefined && "source" in header && !header.source.includes("-");
 }
 
+/** Whether `node` is a block scalar whose header carries an explicit
+ * indentation indicator (`|2`, `>1-`, `|+3`). On a line holding only spaces
+ * the `yaml` library drops every space before applying the indicator, where
+ * libyaml skips exactly the indicated indent and keeps the rest as content:
+ * `|2-` over a line of four spaces reads as `""` here and `"  "` there. */
+function isBlockScalarWithIndentIndicator(node: Scalar): boolean {
+  const token = node.srcToken;
+  if (token?.type !== "block-scalar") return false;
+  const header = token.props.find((prop) => prop.type === "block-scalar-header");
+  return header !== undefined && "source" in header && /[1-9]/.test(header.source);
+}
+
 /** A parsed scalar as `serde_yaml` reads it: a string with its value, or
  * another kind with its source text. */
 type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScalarKind, "string">; source: string };
@@ -188,7 +200,8 @@ type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScala
  * {@link serdePlainScalarKind} and carries its source text, which for a
  * string is its value. Throws the refusal for any tag but `!!str`, for a
  * double-quoted scalar that escapes a line break, and for a block scalar
- * {@link isUnterminatedBlockScalar} matches.
+ * {@link isUnterminatedBlockScalar} or
+ * {@link isBlockScalarWithIndentIndicator} matches.
  */
 function readScalar(node: Scalar): ReadScalar {
   if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
@@ -197,6 +210,9 @@ function readScalar(node: Scalar): ReadScalar {
   }
   if (isUnterminatedBlockScalar(node)) {
     throw new NormalLayoutRefusal("The document ends inside a | or > block value with no line break after its last line; end the block with a line break.");
+  }
+  if (isBlockScalarWithIndentIndicator(node)) {
+    throw new NormalLayoutRefusal("The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.");
   }
   if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
   const source = node.source ?? "";
@@ -402,7 +418,8 @@ const RECENT_ANSWERS_KEPT = 8;
  * `%YAML` version other than 1.2 or a `%TAG` directive; an anchor or an
  * alias; any tag but `!!str` on a scalar; a double-quoted scalar that escapes
  * a line break; a `|` or `>` block scalar without `-` in its header whose
- * last line ends the text with no line break; a top level that is not a map;
+ * last line ends the text with no line break; a `|` or `>` block scalar
+ * with an indentation digit in its header; a top level that is not a map;
  * a `rules` value that is not a map; a rule key that is not a string or a
  * 64-bit integer; two rules with one name. The engine refuses each of these
  * too, apart from a few rare spellings it reads and this page does not (a
@@ -410,7 +427,9 @@ const RECENT_ANSWERS_KEPT = 8;
  * U+2029, which it reads as a line break, a raw U+FEFF after the first
  * character, which it skips at the start of a line, an escaped line break,
  * whose following empty lines it reads differently from the `yaml` library,
- * and that block scalar, which it reads with no final line break).
+ * that block scalar, which it reads with no final line break, and a block
+ * scalar with an indentation digit, whose lines of only spaces it reads
+ * differently from the `yaml` library).
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);

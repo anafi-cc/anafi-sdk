@@ -235,6 +235,31 @@ rules:
     expect(normal(text)).toBe(expected);
   });
 
+  // On a line of only spaces, the `yaml` library drops every space before it
+  // applies an explicit indentation indicator, where libyaml skips exactly the
+  // indicated indent and keeps the rest: each row's engine reading is noted.
+  const RULE_BODY = "    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n";
+  it.each([
+    ["|2- value over a line of spaces (engine: two spaces)", "rules: {}\nx: |2-\n    \n"],
+    ["|2 value over a line of spaces (engine: two spaces and a line break)", "rules: {}\nx: |2\n    \n"],
+    ["|2+ value over a line of spaces (engine: two spaces and a line break)", "rules: {}\nx: |2+\n    \n"],
+    ["|2+ rule name over a line of spaces (engine: two spaces and a line break)", `rules:\n  ? |2+\n      \n  :\n${RULE_BODY}`],
+    ["|2- rule name over a line of spaces (engine: two spaces)", `rules:\n  ? |2-\n      \n  :\n${RULE_BODY}`],
+    ["|2 rule name over a line of spaces (engine: two spaces and a line break)", `rules:\n  ? |2\n      \n  :\n${RULE_BODY}`],
+    ["|2- notify message over a line of spaces (engine: two spaces)", "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |2-\n            \n"],
+    ["|2 value with text, which the two read alike", "rules: {}\nx: |2\n  abc\n"],
+    [">-1, the digit after the chomping indicator", "rules: {}\nx: >-1\n abc\n"],
+  ])("refuses a block value with an indentation digit: %s", (_, text) => {
+    expect(refusal(text)).toBe("The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.");
+  });
+
+  it.each([
+    ["| value whose header comment holds a digit", "rules: {}\nx: | # 2 spaces\n  abc\n", 'rules: {}\nx: "abc\\n"\n'],
+    ["|- rule name", `rules:\n  ? |-\n    abc\n  :\n${RULE_BODY}`, "rules:\n  abc:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n"],
+  ])("keeps a block value with no indentation digit: %s", (_, text, expected) => {
+    expect(normal(text)).toBe(expected);
+  });
+
   it("refuses a raw NEL in a rule name, which the engine reads as a folded line break", () => {
     const typed = `rules:\n  ? "a${String.fromCodePoint(0x85)}    b"\n  :\n    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n`;
     expect(refusal(typed)).toBe("The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.");
