@@ -165,6 +165,19 @@ const STR_TAG = "tag:yaml.org,2002:str";
  * into a space, so the two read such a value differently. */
 const ESCAPED_LINE_BREAK = /(?<!\\)(?:\\\\)*\\\r?\n/;
 
+/** Whether `node` is a block scalar that clips or keeps its final line break
+ * (no `-` in its header) and whose last line ends the text with no line
+ * break. libyaml copies only the line breaks it reads, so it reads no final
+ * line break there, where the `yaml` library adds one. A block scalar that
+ * stops before a later line always ends in a line break in its source, and
+ * one with no line after its header reads as empty in both. */
+function isUnterminatedBlockScalar(node: Scalar): boolean {
+  const token = node.srcToken;
+  if (token?.type !== "block-scalar" || token.source === "" || token.source.endsWith("\n")) return false;
+  const header = token.props.find((prop) => prop.type === "block-scalar-header");
+  return header !== undefined && "source" in header && !header.source.includes("-");
+}
+
 /** A parsed scalar as `serde_yaml` reads it: a string with its value, or
  * another kind with its source text. */
 type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScalarKind, "string">; source: string };
@@ -173,13 +186,17 @@ type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScala
  * `node` as `serde_yaml` reads it. A `!!str`, quoted or block scalar reads as
  * a string with its parsed value. A plain scalar is classified by
  * {@link serdePlainScalarKind} and carries its source text, which for a
- * string is its value. Throws the refusal for any tag but `!!str`, and for a
- * double-quoted scalar that escapes a line break.
+ * string is its value. Throws the refusal for any tag but `!!str`, for a
+ * double-quoted scalar that escapes a line break, and for a block scalar
+ * {@link isUnterminatedBlockScalar} matches.
  */
 function readScalar(node: Scalar): ReadScalar {
   if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
   if (node.type === Scalar.QUOTE_DOUBLE && node.srcToken && "source" in node.srcToken && ESCAPED_LINE_BREAK.test(node.srcToken.source)) {
     throw new NormalLayoutRefusal("The document ends a line inside a double-quoted value with a backslash; write the value on one line.");
+  }
+  if (isUnterminatedBlockScalar(node)) {
+    throw new NormalLayoutRefusal("The document ends inside a | or > block value with no line break after its last line; end the block with a line break.");
   }
   if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
   const source = node.source ?? "";
@@ -384,14 +401,16 @@ const RECENT_ANSWERS_KEPT = 8;
  * in the text; a raw U+FEFF anywhere but as the text's first character; a
  * `%YAML` version other than 1.2 or a `%TAG` directive; an anchor or an
  * alias; any tag but `!!str` on a scalar; a double-quoted scalar that escapes
- * a line break; a top level that is not a map; a `rules` value that is not a
- * map; a rule key that is not a string or a 64-bit integer; two rules with
- * one name. The engine refuses each of these too, apart from a few rare
- * spellings it reads and this page does not (a `%YAML 1.1` directive, a
- * float rule key, a raw U+000D, U+0085, U+2028 or U+2029, which it reads as a
- * line break, a raw U+FEFF after the first character, which it skips at the
- * start of a line, and an escaped line break, whose following empty lines it
- * reads differently from the `yaml` library).
+ * a line break; a `|` or `>` block scalar without `-` in its header whose
+ * last line ends the text with no line break; a top level that is not a map;
+ * a `rules` value that is not a map; a rule key that is not a string or a
+ * 64-bit integer; two rules with one name. The engine refuses each of these
+ * too, apart from a few rare spellings it reads and this page does not (a
+ * `%YAML 1.1` directive, a float rule key, a raw U+000D, U+0085, U+2028 or
+ * U+2029, which it reads as a line break, a raw U+FEFF after the first
+ * character, which it skips at the start of a line, an escaped line break,
+ * whose following empty lines it reads differently from the `yaml` library,
+ * and that block scalar, which it reads with no final line break).
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);

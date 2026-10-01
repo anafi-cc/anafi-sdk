@@ -206,6 +206,35 @@ rules:
     expect(normal('a: "x\\\\\n\n  y"\n')).toBe('a: "x\\\\\\ny"\n');
   });
 
+  // libyaml copies only the line breaks it reads, so a block value that clips
+  // or keeps its final line break reads without one when the text ends with
+  // no line break; the `yaml` library adds it.
+  it.each([
+    ["|", "rules: {}\nx: |\n  abc"],
+    [">", "rules: {}\nx: >\n  abc"],
+    ["|+", "rules: {}\nx: |+\n  abc"],
+    [">+", "rules: {}\nx: >+\n  abc"],
+    ["| ending in an indented blank line", "x: |\n  abc\n     "],
+    ["|+ holding only blanks", "x: |+\n  "],
+    ["| in a rule's message", "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |\n          hello"],
+  ])("refuses a block value that ends the text with no line break: %s", (_, text) => {
+    expect(refusal(text)).toBe("The document ends inside a | or > block value with no line break after its last line; end the block with a line break.");
+  });
+
+  it.each([
+    ["|", "x: |\n  abc\n", 'x: "abc\\n"\n'],
+    [">", "x: >\n  abc\n", 'x: "abc\\n"\n'],
+    ["|+", "x: |+\n  abc\n\n", 'x: "abc\\n\\n"\n'],
+    [">+", "x: >+\n  abc\n", 'x: "abc\\n"\n'],
+    ["|- with no final line break", "x: |-\n  abc", "x: abc\n"],
+    ["| with no line after its header", "x: |", 'x: ""\n'],
+    ["plain value with no final line break", "x: abc", "x: abc\n"],
+    ["double-quoted value with no final line break", 'x: "a b"', 'x: "a b"\n'],
+    ["single-quoted value with no final line break", "x: 'a b'", 'x: "a b"\n'],
+  ])("keeps a %s as the engine reads it", (_, text, expected) => {
+    expect(normal(text)).toBe(expected);
+  });
+
   it("refuses a raw NEL in a rule name, which the engine reads as a folded line break", () => {
     const typed = `rules:\n  ? "a${String.fromCodePoint(0x85)}    b"\n  :\n    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n`;
     expect(refusal(typed)).toBe("The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.");
