@@ -1,7 +1,6 @@
 import { keccak256 } from "viem";
 import { describe, expect, it, vi } from "vitest";
-import { accountMatchesSafeAdapter, readClassifiedAccountAdapter, readLiveConfiguredAdapters } from "../src/adapters";
-import type { AccountKind } from "../src/accounts";
+import { accountMatchesSafeAdapter, readLiveConfiguredAdapters } from "../src/adapters";
 import type { Hex } from "../src/types";
 
 const REGISTRY = `0x${"11".repeat(20)}` as Hex;
@@ -32,26 +31,6 @@ describe("live configured adapter intersection", () => {
 });
 
 describe("structural classification order", () => {
-  it("rejects an account kind it does not serve", async () => {
-    const client = {
-      getBlockNumber: vi.fn().mockResolvedValue(10n),
-      getCode: vi.fn().mockResolvedValue(PROXY_CODE),
-      readContract: vi.fn(async ({ functionName }: { functionName: string }) => {
-        throw new Error(`unexpected ${functionName}`);
-      }),
-    };
-    await expect(
-      readClassifiedAccountAdapter({
-        publicClient: client,
-        registry: REGISTRY,
-        configured: { safe: SAFE_ADAPTER },
-        account: ACCOUNT,
-        kind: "unknown" as AccountKind,
-      }),
-    ).rejects.toThrow(/unsupported account kind/);
-    expect(client.readContract).not.toHaveBeenCalled();
-  });
-
   it("does not trust masterCopy until Safe proxy runtime is admitted", async () => {
     const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
       if (functionName === "admittedSafeProxyCodehashes") return false;

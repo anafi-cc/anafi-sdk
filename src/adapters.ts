@@ -1,6 +1,5 @@
 import { keccak256 } from "viem";
 import { ANAFI_REGISTRY_ABI, ANAFI_SAFE_ADAPTER_ABI, SAFE_ABI } from "./abi";
-import type { AccountKind } from "./accounts";
 import type { Hex } from "./types";
 
 /** Configured adapter rows for one chain. */
@@ -81,11 +80,7 @@ export async function readClassifiedAccountAdapter(params: {
   registry: Hex;
   configured: DelegationAdapters;
   account: Hex;
-  kind: AccountKind;
 }): Promise<Hex | null> {
-  if (params.kind !== "safe_module") {
-    throw new Error(`unsupported account kind: ${String(params.kind)}`);
-  }
   const blockNumber = await params.publicClient.getBlockNumber({ cacheTime: 0 });
   const live = await readLiveConfiguredAdapters(params.publicClient, params.registry, params.configured, blockNumber);
   if (!live.safe) return null;

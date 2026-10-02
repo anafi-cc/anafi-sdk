@@ -120,7 +120,7 @@ export interface AnafiClient {
   predictSafe(eoa: Hex): Promise<Hex>;
   isWalletDeployed(aa: Hex): Promise<boolean>;
   readLiveDelegationAdapters(): Promise<DelegationAdapters>;
-  readAccountAdapter(aa: Hex, kind: AccountKind): Promise<Hex | null>;
+  readAccountAdapter(aa: Hex): Promise<Hex | null>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
   recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState>;
   /** Requests a one-time code for the canonical form of `email`. */
@@ -346,13 +346,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return readLiveConfiguredAdapters(cfg.publicClient, cfg.addresses.anafiRegistry, cfg.delegationAdapters);
   }
 
-  async function readAccountAdapter(aa: Hex, kind: AccountKind): Promise<Hex | null> {
+  async function readAccountAdapter(aa: Hex): Promise<Hex | null> {
     return readClassifiedAccountAdapter({
       publicClient: cfg.publicClient,
       registry: cfg.addresses.anafiRegistry,
       configured: cfg.delegationAdapters,
       account: aa,
-      kind,
     });
   }
 
