@@ -225,7 +225,7 @@ function canonicalTenantJson(tenant: TenantStatus): string {
  * in declaration order too. Handing it to {@link canonicalJson} would sort them
  * alphabetically — `commitment`, `status`, `version`, `yaml` — into a preimage
  * the engine never signed. That function sorts because the one value it walks,
- * `grant_json`, really is a serde `Map`.
+ * a `grant_json` that only an older engine's reply carries, is a serde `Map`.
  */
 function canonicalDslJson(dsl: RecoveredDsl): string {
   const fields: readonly [string, unknown][] = [
