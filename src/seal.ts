@@ -24,10 +24,6 @@ export const suite = new CipherSuite({
  * `DSL_SEAL_INFO_PREFIX`). Never a complete tag on its own — {@link dslSealInfo}
  * is what a seal uses.
  *
- * A DSL is the only thing this SDK ever seals. A delegation grant is public
- * chain state — the wallet publishes the whole signed struct in `activateGrant`
- * calldata — so there is no grant-seal tag.
- *
  * The prefix carries no version. The tag already changes shape whenever what it
  * names changes, which is what puts the account-only tag that preceded this one
  * permanently out of reach.

@@ -8,8 +8,8 @@ const EOA: Hex = `0x${"ee".repeat(20)}`;
 const SUGGESTION: AccountSuggestion = {
   network: "anvil",
   address: `0x${"11".repeat(20)}`,
-  kind: "df",
-  source: "connected_account",
+  kind: "safe_module",
+  source: "predicted_safe",
   deployed: true,
 };
 

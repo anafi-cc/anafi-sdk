@@ -34,9 +34,7 @@ function publicClient(engineKey: Hex): AnafiPublicClient {
       throw new Error(`unexpected read ${functionName}`);
     }),
     getCode: vi.fn(),
-    getStorageAt: vi.fn(),
     getBlockNumber: vi.fn(),
-    getLogs: vi.fn(),
   };
 }
 
@@ -170,8 +168,6 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
     addresses: {
       anafiRegistry: VECTOR_ACCOUNT,
       dslRegistry: VECTOR_ACCOUNT,
-      entryPoint: VECTOR_ACCOUNT,
-      paymaster: VECTOR_ACCOUNT,
     },
     delegationAdapters: { safe: ADAPTER },
     publicClient: publicClient(bytesToHex(enginePublicKey) as Hex),

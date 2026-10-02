@@ -1,14 +1,5 @@
-import { bytesToHex, getAbiItem, hexToBytes, isAddress, isHex, zeroAddress, type AbiEvent } from "viem";
-import {
-  ANAFI_DF_ADAPTER_ABI,
-  ANAFI_DSL_REGISTRY_ABI,
-  ANAFI_REGISTRY_ABI,
-  DELEGATION_MANAGER_ABI,
-  EIP712_DOMAIN_ABI,
-  ENTRY_POINT_ABI,
-  SAFE_ABI,
-  SAFE_PROXY_FACTORY_ABI,
-} from "./abi";
+import { bytesToHex, hexToBytes, isAddress, isHex, zeroAddress } from "viem";
+import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "./abi";
 import {
   accountMatchesSafeAdapter,
   readClassifiedAccountAdapter,
@@ -20,7 +11,6 @@ import { discoverAccounts as fetchAccountSuggestions, type AccountKind, type Dis
 import { getActivity, type ActivityItem } from "./activity";
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
-import { buildDelegation, delegationGrantHash, delegationTypedData, type DelegationDomain, type DelegationWire } from "./grant";
 import {
   canonicalNotificationEmail,
   NotificationEmailNotVerifiedError,
@@ -54,26 +44,11 @@ import {
 } from "./safe";
 import { dslSealInfo, type SealedEnvelope } from "./seal";
 import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network } from "./types";
-import {
-  activateGrantOp,
-  assertSponsoredUnchanged,
-  commitOp,
-  erc20TransferCalldata,
-  revokeOp,
-  sendOp,
-  switchGrantOp,
-  USER_OP_FEE_CAPS,
-  userOpTypedData,
-  type UserOpV07,
-  type WalletDomain,
-} from "./userop";
 
 /** Framework contract addresses used independently of delegation adapters. */
 export interface AnafiClientAddresses {
   anafiRegistry: Hex;
   dslRegistry: Hex;
-  entryPoint: Hex;
-  paymaster: Hex;
   safe?: SafeLegAddresses;
 }
 
@@ -90,15 +65,7 @@ export interface SafeLegAddresses {
 }
 
 /** The viem public-client methods used by the SDK. */
-export interface AnafiPublicClient extends AdapterPublicClient {
-  getLogs(args: {
-    address: Hex;
-    event: AbiEvent;
-    args?: Record<string, unknown>;
-    fromBlock?: bigint;
-    toBlock?: bigint | "latest";
-  }): Promise<unknown[]>;
-}
+export type AnafiPublicClient = AdapterPublicClient;
 
 /** Wallet signatures used by on-chain writes and SIWE sign-ins. */
 export interface AnafiWalletClient {
@@ -128,72 +95,11 @@ export interface ProvisionWalletResult {
   txHash?: Hex;
 }
 
-/** The single wallet-signature step in a sponsored DF UserOp flow. */
-export type CommitStep = "userop";
-/** The signature steps in a DF grant activation flow. */
-export type ActivateStep = "grant" | "userop";
-
-/** Parameters for adapter-bound DF DSL commits. */
-export interface CommitDslParams {
-  aa: Hex;
-  adapter: Hex;
-  yaml: string;
-  salt: Hex;
-  onStep?: (step: CommitStep) => void;
-}
-
-/** Parameters for creating or replacing an empty-caveat DF grant. */
-export interface ActivateGrantParams {
-  aa: Hex;
-  adapter: Hex;
-  salt: bigint;
-  predecessor?: DelegationWire;
-  onStep?: (step: ActivateStep) => void;
-}
-
-/** Parameters for revoking a previously recovered DF grant. */
-export interface RevokeGrantParams {
-  aa: Hex;
-  delegation: DelegationWire;
-}
-
-/** Parameters for a backend-sponsored transfer from a supported DF account. */
-export interface SendParams {
-  aa: Hex;
-  recipient: Hex;
-  amount: bigint;
-  token?: Hex;
-}
-
 /** Result of a DSL commit, including the actual inner execution outcome. */
 export interface DslCommitSubmitResult {
   txHash: Hex;
   kind: "committed" | "inner_reverted";
-  revertReason?: Hex;
   warnings: string[];
-}
-
-/** Result of activating or replacing a DF grant. */
-export interface GrantActivationSubmitResult {
-  txHash: Hex;
-  outcome: "activated" | "inner_reverted";
-  delegationGrantHash?: Hex;
-  revertReason?: Hex;
-}
-
-/** Result of revoking a DF grant. */
-export interface GrantRevocationSubmitResult {
-  txHash: Hex;
-  kind: "revoked" | "inner_reverted";
-  delegationGrantHash?: Hex;
-  revertReason?: Hex;
-}
-
-/** Result of a standalone sponsored transfer. */
-export interface SendSubmitResult {
-  txHash: Hex;
-  kind: "sent" | "inner_reverted";
-  revertReason?: Hex;
 }
 
 /** The on-chain DSL commitment and per-account version. */
@@ -221,14 +127,9 @@ export interface AnafiClient {
   requestNotificationEmailCode(params: { aa: Hex; adapter: Hex; email: string; eoa: Hex }): Promise<NotificationEmailCodeRequestReply>;
   /** Proves possession of the code token and emailed six-digit code. */
   verifyNotificationEmailCode(params: { aa: Hex; codeToken: string; code: string }): Promise<NotificationEmailCodeVerifyReply>;
-  readActiveGrant(aa: Hex, adapter: Hex): Promise<DelegationWire | null>;
   provisionWallet(eoa: Hex): Promise<ProvisionWalletResult>;
   /** Provisions the connected owner's predicted 1-of-1 Safe and verifies the returned identity. */
   provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult>;
-  commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult>;
-  activateGrant(params: ActivateGrantParams): Promise<{ delegation: DelegationWire; result: GrantActivationSubmitResult }>;
-  revokeGrant(params: RevokeGrantParams): Promise<GrantRevocationSubmitResult>;
-  send(params: SendParams): Promise<SendSubmitResult>;
   getActivity(aa: Hex): Promise<ActivityItem[]>;
   discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
   readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
@@ -251,7 +152,6 @@ export interface AnafiClient {
   }): Promise<DslCommitSubmitResult>;
 }
 
-type Eip712DomainResult = readonly [Hex, string, string, bigint, Hex, Hex, readonly bigint[]];
 type StagedDsl = {
   adapter: Hex;
   commitment: Hex;
@@ -271,7 +171,6 @@ const REQUEST_TIMEOUT_MS = 180_000;
 const SIWE_REQUEST_TTL_MS = 300_000;
 const SAFE_MODULE_PAGE_SIZE = 50n;
 const SAFE_MODULE_PAGE_LIMIT = 20;
-const ZERO_BYTES32 = `0x${"00".repeat(32)}` as Hex;
 
 function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
@@ -318,7 +217,7 @@ function stagedDslResponse(value: unknown): StagedDsl {
 function provisionWalletResponse(value: unknown): ProvisionWalletResult {
   const body = responseRecord(value, "provisionWallet");
   if (typeof body.aa !== "string" || !isAddress(body.aa, { strict: false })) throw new Error("provisionWallet: invalid account address");
-  if (body.accountKind !== "df" && body.accountKind !== "safe_module") throw new Error("provisionWallet: invalid account kind");
+  if (body.accountKind !== "safe_module") throw new Error("provisionWallet: invalid account kind");
   if (body.kind !== "deployed" && body.kind !== "already_deployed") throw new Error("provisionWallet: invalid outcome");
   const account = body.aa as Hex;
   const txHash = body.txHash === undefined ? undefined : responseHex(body.txHash, "provisionWallet.txHash");
@@ -352,9 +251,6 @@ function assertNetworkMatchesChainId(network: Network, chainId: number): void {
 export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   assertNetworkMatchesChainId(cfg.network, cfg.chainId);
   const fetchImpl = cfg.fetchImpl ?? fetch;
-  // This chain's fee fields, chosen here because they are inside what the
-  // user signs: every op below carries them, and none asks the backend.
-  const feeCaps = USER_OP_FEE_CAPS[cfg.network];
 
   async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
     const url = `${cfg.backendUrl}${path}`;
@@ -408,64 +304,18 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     })) as Hex;
   }
 
-  async function readEip712Domain(address: Hex, label: string): Promise<WalletDomain> {
-    const [, name, version, chainIdValue, verifyingContract] = (await cfg.publicClient.readContract({
-      address,
-      abi: EIP712_DOMAIN_ABI,
-      functionName: "eip712Domain",
-    })) as Eip712DomainResult;
-    const chainId = Number(chainIdValue);
-    if (chainId !== cfg.chainId) {
-      throw new Error(`${label} eip712Domain() chainId ${chainId} does not match configured chainId ${cfg.chainId}`);
-    }
-    if (!sameAddress(verifyingContract, address)) {
-      throw new Error(`${label} eip712Domain() verifies ${verifyingContract}, not ${address}`);
-    }
-    return { name, version, chainId, verifyingContract };
-  }
-
-  async function readNonce(aa: Hex): Promise<bigint> {
-    return (await cfg.publicClient.readContract({
-      address: cfg.addresses.entryPoint,
-      abi: ENTRY_POINT_ABI,
-      functionName: "getNonce",
-      args: [aa, 0n],
-    })) as bigint;
-  }
-
   function requireSafeAddresses(): SafeLegAddresses {
     if (!cfg.addresses.safe) throw new Error("this deployment configures no Safe singleton, proxy factory or MultiSend");
     return cfg.addresses.safe;
   }
 
-  function configuredDf(adapter: Hex): { adapter: Hex; delegationManager: Hex } {
-    const row = cfg.delegationAdapters.df;
-    if (!row || !sameAddress(row.adapter, adapter)) throw new Error(`${adapter} is not this chain's configured DF adapter`);
-    return row;
-  }
-
-  async function assertDfManager(adapter: Hex, blockNumber?: bigint): Promise<Hex> {
-    const row = configuredDf(adapter);
-    const manager = (await cfg.publicClient.readContract({
-      address: adapter,
-      abi: ANAFI_DF_ADAPTER_ABI,
-      functionName: "delegationManager",
-      blockNumber,
-    })) as Hex;
-    if (!sameAddress(manager, row.delegationManager)) {
-      throw new Error(`DF adapter ${adapter} reports manager ${manager}, not configured manager ${row.delegationManager}`);
-    }
-    return row.delegationManager;
-  }
-
-  async function isAdapterLive(adapter: Hex, kind: AccountKind): Promise<boolean> {
+  async function isAdapterLive(adapter: Hex): Promise<boolean> {
     const live = await readLiveDelegationAdapters();
-    const liveAdapter = kind === "safe_module" ? live.safe : live.df?.adapter;
-    return liveAdapter !== undefined && sameAddress(liveAdapter, adapter);
+    return live.safe !== undefined && sameAddress(live.safe, adapter);
   }
 
-  async function assertAdapterLive(adapter: Hex, kind: AccountKind): Promise<void> {
-    if (!(await isAdapterLive(adapter, kind))) throw new Error(`${adapter} is not the live configured ${kind} adapter`);
+  async function assertAdapterLive(adapter: Hex): Promise<void> {
+    if (!(await isAdapterLive(adapter))) throw new Error(`${adapter} is not the live configured safe_module adapter`);
   }
 
   async function predictSafe(eoa: Hex): Promise<Hex> {
@@ -617,9 +467,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!sameAddress(provisioned.aa, predicted)) {
       throw new Error(`provisioning returned ${provisioned.aa}, not predicted Safe ${predicted}`);
     }
-    if (provisioned.accountKind !== "safe_module") {
-      throw new Error(`provisioning returned account kind ${provisioned.accountKind}, not safe_module`);
-    }
     return provisioned;
   }
 
@@ -660,160 +507,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const staged = stagedDslResponse(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
     verifyDslEcho("stageDsl", staged, adapter, salt, yaml);
     return { staged, warnings: await openDslWarnings(secret, staged.sealedWarnings) };
-  }
-
-  async function sponsorSignSubmit(route: string, unsignedOp: UserOpV07, onStep?: () => void): Promise<unknown> {
-    const sponsored = (await postJson(`${route}/sponsor`, { unsignedOp })) as { userOp: UserOpV07 };
-    assertSponsoredUnchanged(unsignedOp, sponsored.userOp, cfg.addresses.paymaster);
-    onStep?.();
-    const domain = await readEip712Domain(unsignedOp.sender, "DeleGator");
-    const signature = await cfg.walletClient.signTypedData(userOpTypedData(sponsored.userOp, domain, cfg.addresses.entryPoint));
-    return postJson(`${route}/submit`, { userOp: { ...sponsored.userOp, signature } });
-  }
-
-  async function signGrant(aa: Hex, adapter: Hex, salt: bigint): Promise<DelegationWire> {
-    const manager = await assertDfManager(adapter);
-    const [authority, domain] = await Promise.all([
-      cfg.publicClient.readContract({ address: manager, abi: DELEGATION_MANAGER_ABI, functionName: "ROOT_AUTHORITY" }) as Promise<Hex>,
-      readEip712Domain(manager, "DelegationManager") as Promise<DelegationDomain>,
-    ]);
-    const unsigned = buildDelegation({ delegate: adapter, delegator: aa, authority, salt });
-    const signature = await cfg.walletClient.signTypedData(delegationTypedData(unsigned, domain));
-    return { ...unsigned, signature };
-  }
-
-  async function readActiveGrant(aa: Hex, adapter: Hex): Promise<DelegationWire | null> {
-    configuredDf(adapter);
-    const blockNumber = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
-    const manager = await assertDfManager(adapter, blockNumber);
-    const [hash, activationBlock] = (await Promise.all([
-      cfg.publicClient.readContract({
-        address: adapter,
-        abi: ANAFI_DF_ADAPTER_ABI,
-        functionName: "latestActivatedGrantHash",
-        args: [aa],
-        blockNumber,
-      }),
-      cfg.publicClient.readContract({
-        address: adapter,
-        abi: ANAFI_DF_ADAPTER_ABI,
-        functionName: "latestActivatedGrantBlock",
-        args: [aa],
-        blockNumber,
-      }),
-    ])) as [Hex, bigint];
-    if (hash.toLowerCase() === ZERO_BYTES32) {
-      if (activationBlock !== 0n) throw new Error(`DF adapter reports no grant hash but activation block ${activationBlock}`);
-      return null;
-    }
-    if (activationBlock === 0n) throw new Error(`DF adapter reports grant ${hash} without its activation block`);
-
-    const event = getAbiItem({ abi: ANAFI_DF_ADAPTER_ABI, name: "GrantActivated" }) as AbiEvent;
-    const logs = (await cfg.publicClient.getLogs({
-      address: adapter,
-      event,
-      args: { delegator: aa, delegationGrantHash: hash },
-      fromBlock: activationBlock,
-      toBlock: activationBlock,
-    })) as { args?: { delegator?: Hex; delegationGrantHash?: Hex; delegation?: DelegationWire } }[];
-    if (logs.length !== 1 || !logs[0].args?.delegation) {
-      throw new Error(`DF adapter grant ${hash} at block ${activationBlock} did not resolve to exactly one activation log`);
-    }
-    const grant = logs[0].args.delegation;
-    if (!sameAddress(grant.delegator, aa) || !sameAddress(grant.delegate, adapter)) {
-      throw new Error(`DF activation log for ${hash} is bound to another delegator or adapter`);
-    }
-    const computedHash = delegationGrantHash(grant);
-    if (computedHash.toLowerCase() !== hash.toLowerCase()) throw new Error(`DF activation log grant hashes to ${computedHash}, not ${hash}`);
-    const disabled = (await cfg.publicClient.readContract({
-      address: manager,
-      abi: DELEGATION_MANAGER_ABI,
-      functionName: "disabledDelegations",
-      args: [hash],
-      blockNumber,
-    })) as boolean;
-    return disabled ? null : grant;
-  }
-
-  async function commitDsl(params: CommitDslParams): Promise<DslCommitSubmitResult> {
-    await assertAdapterLive(params.adapter, "df");
-    const classified = await readAccountAdapter(params.aa, "df");
-    if (!classified || !sameAddress(classified, params.adapter)) throw new Error(`${params.aa} is not served by DF adapter ${params.adapter}`);
-    const { staged, warnings } = await stageDsl(params.aa, params.adapter, params.yaml, params.salt);
-    const unsignedOp = commitOp({
-      feeCaps,
-      aa: params.aa,
-      nonce: await readNonce(params.aa),
-      dslRegistry: cfg.addresses.dslRegistry,
-      adapter: params.adapter,
-      paymaster: cfg.addresses.paymaster,
-      commitment: staged.commitment,
-      validUntil: BigInt(staged.attestationValidUntil),
-      engineSig: staged.engineSig,
-    });
-    const submitted = (await sponsorSignSubmit(`/api/wallets/${params.aa}/dsl/commit`, unsignedOp, () =>
-      safeOnStep(params.onStep, "userop"))) as Omit<DslCommitSubmitResult, "warnings">;
-    return { ...submitted, warnings };
-  }
-
-  async function activateGrant(params: ActivateGrantParams): Promise<{ delegation: DelegationWire; result: GrantActivationSubmitResult }> {
-    await assertAdapterLive(params.adapter, "df");
-    const classified = await readAccountAdapter(params.aa, "df");
-    if (!classified || !sameAddress(classified, params.adapter)) throw new Error(`${params.aa} is not served by DF adapter ${params.adapter}`);
-    if (params.predecessor && !sameAddress(params.predecessor.delegate, params.adapter)) {
-      throw new Error(`predecessor delegates to ${params.predecessor.delegate}, not ${params.adapter}`);
-    }
-    safeOnStep(params.onStep, "grant");
-    const delegation = await signGrant(params.aa, params.adapter, params.salt);
-    const nonce = await readNonce(params.aa);
-    const unsignedOp = params.predecessor
-      ? switchGrantOp({
-          feeCaps,
-          aa: params.aa,
-          nonce,
-          adapter: params.adapter,
-          delegationManager: configuredDf(params.adapter).delegationManager,
-          paymaster: cfg.addresses.paymaster,
-          oldDelegation: params.predecessor,
-          newDelegation: delegation,
-        })
-      : activateGrantOp({ feeCaps, aa: params.aa, nonce, adapter: params.adapter, paymaster: cfg.addresses.paymaster, delegation });
-    const result = (await sponsorSignSubmit(`/api/wallets/${params.aa}/grant/activate`, unsignedOp, () =>
-      safeOnStep(params.onStep, "userop"))) as GrantActivationSubmitResult;
-    return { delegation, result };
-  }
-
-  async function revokeGrant(params: RevokeGrantParams): Promise<GrantRevocationSubmitResult> {
-    const row = configuredDf(params.delegation.delegate);
-    if (!sameAddress(params.delegation.delegator, params.aa)) throw new Error("recovered grant belongs to another delegator");
-    await assertDfManager(row.adapter);
-    if (!(await isAdapterLive(row.adapter, "df"))) {
-      throw new Error(
-        `This deployment will not pay for the revoke because DF adapter ${row.adapter} is not live. Use the self-funded path instead: call disableDelegation at the canonical DelegationManager from the account itself.`,
-      );
-    }
-    const unsignedOp = revokeOp({
-      feeCaps,
-      aa: params.aa,
-      nonce: await readNonce(params.aa),
-      delegationManager: row.delegationManager,
-      paymaster: cfg.addresses.paymaster,
-      delegation: params.delegation,
-    });
-    return (await sponsorSignSubmit(`/api/wallets/${params.aa}/grant/revoke`, unsignedOp)) as GrantRevocationSubmitResult;
-  }
-
-  async function sendFromWallet(params: SendParams): Promise<SendSubmitResult> {
-    const unsignedOp = sendOp({
-      feeCaps,
-      aa: params.aa,
-      nonce: await readNonce(params.aa),
-      paymaster: cfg.addresses.paymaster,
-      target: params.token ?? params.recipient,
-      value: params.token ? 0n : params.amount,
-      inner: params.token ? erc20TransferCalldata(params.recipient, params.amount) : "0x",
-    });
-    return (await sponsorSignSubmit(`/api/wallets/${params.aa}/send`, unsignedOp)) as SendSubmitResult;
   }
 
   async function readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean> {
@@ -874,7 +567,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!cfg.delegationAdapters.safe || !sameAddress(cfg.delegationAdapters.safe, adapter)) {
       throw new Error(`${adapter} is not this chain's configured Safe adapter`);
     }
-    if (requireLive) await assertAdapterLive(adapter, "safe_module");
+    if (requireLive) await assertAdapterLive(adapter);
     const blockNumber = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
     if (!(await accountMatchesSafeAdapter(cfg.publicClient, safe, adapter, blockNumber))) {
       throw new Error(`${safe} is not a Safe admitted by adapter ${adapter}`);
@@ -890,7 +583,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
   async function disableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult> {
     await assertSafeAdapter(params.safe, params.adapter, false);
-    if (!(await isAdapterLive(params.adapter, "safe_module"))) {
+    if (!(await isAdapterLive(params.adapter))) {
       throw new Error(
         `This deployment will not pay for the revoke because Safe adapter ${params.adapter} is not live. Use the self-funded path instead: disable the module from the Safe itself, for example in its own wallet UI.`,
       );
@@ -970,13 +663,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     recover,
     requestNotificationEmailCode,
     verifyNotificationEmailCode,
-    readActiveGrant,
     provisionWallet,
     provisionPredictedSafe,
-    commitDsl,
-    activateGrant,
-    revokeGrant,
-    send: sendFromWallet,
     getActivity: (aa) => getActivity(cfg.backendUrl, aa, fetchImpl),
     discoverAccounts: (eoa) => fetchAccountSuggestions(cfg.backendUrl, eoa, fetchImpl),
     readSafeModuleEnabled,

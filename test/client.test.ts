@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
 import { predictSafeAddress } from "../src/safe";
 import { dslCommitment } from "../src/dsl";
-import { buildDelegation, delegationGrantHash, type DelegationWire } from "../src/grant";
 import type { Hex } from "../src/types";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
 import { openRequestAndSealReply } from "./channelHarness";
@@ -15,11 +14,8 @@ const SAFE = `0x${"aa".repeat(20)}` as Hex;
 const EOA = `0x${"ee".repeat(20)}` as Hex;
 const REGISTRY = `0x${"11".repeat(20)}` as Hex;
 const DSL_REGISTRY = `0x${"12".repeat(20)}` as Hex;
-const ENTRY_POINT = `0x${"13".repeat(20)}` as Hex;
-const PAYMASTER = `0x${"14".repeat(20)}` as Hex;
 const SAFE_ADAPTER = `0x${"21".repeat(20)}` as Hex;
-const DF_ADAPTER = `0x${"22".repeat(20)}` as Hex;
-const MANAGER = `0x${"23".repeat(20)}` as Hex;
+const OTHER_ADAPTER = `0x${"22".repeat(20)}` as Hex;
 const SINGLETON = `0x${"31".repeat(20)}` as Hex;
 const SINGLETON_L2 = `0x${"34".repeat(20)}` as Hex;
 const TO_L2_SETUP = `0x${"35".repeat(20)}` as Hex;
@@ -30,7 +26,6 @@ const YAML = "rules: {}";
 const SALT = `0x${"44".repeat(32)}` as Hex;
 const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
 const OWNER_SIG = `0x${"66".repeat(65)}` as Hex;
-const ROOT_AUTHORITY = `0x${"ff".repeat(32)}` as Hex;
 const SAFE_MODULE_SENTINEL = "0x0000000000000000000000000000000000000001" as Hex;
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -70,13 +65,12 @@ function safePublicClient(
     moduleEnabled = true,
     moduleError,
     deployed = true,
-    liveAdapters = [SAFE_ADAPTER, DF_ADAPTER],
+    liveAdapters = [SAFE_ADAPTER, OTHER_ADAPTER],
     engineEncKey = `0x${"11".repeat(32)}` as Hex,
   } = options;
   return {
     readContract: vi.fn(async ({ address, functionName, args }) => {
       if (functionName === "delegationAdapters") return liveAdapters;
-      if (functionName === "delegationManager") return MANAGER;
       if (functionName === "engineEncKey") return engineEncKey;
       if (functionName === "proxyCreationCode") return "0x60006000";
       if (functionName === "admittedSafeProxyCodehashes") return args?.[0] === keccak256(SAFE_RUNTIME);
@@ -93,9 +87,7 @@ function safePublicClient(
       throw new Error(`unexpected read ${address}.${functionName}`);
     }),
     getCode: vi.fn(async () => (deployed ? SAFE_RUNTIME : undefined)),
-    getStorageAt: vi.fn(),
     getBlockNumber: vi.fn().mockResolvedValue(10n),
-    getLogs: vi.fn(),
   };
 }
 
@@ -109,11 +101,9 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
       addresses: {
         anafiRegistry: REGISTRY,
         dslRegistry: DSL_REGISTRY,
-        entryPoint: ENTRY_POINT,
-        paymaster: PAYMASTER,
         safe: { singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP, proxyFactory: PROXY_FACTORY, multiSend: MULTI_SEND },
       },
-      delegationAdapters: { safe: SAFE_ADAPTER, df: { adapter: DF_ADAPTER, delegationManager: MANAGER } },
+      delegationAdapters: { safe: SAFE_ADAPTER },
       publicClient,
       walletClient: wallet,
       fetchImpl,
@@ -124,7 +114,7 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
 
 describe("Safe sponsored orchestration", () => {
   it("rejects a wrong-adapter stage echo before requesting an owner signature", async () => {
-    const fetchImpl = routedFetch({ "/dsl/commit/stage": staged(DF_ADAPTER) });
+    const fetchImpl = routedFetch({ "/dsl/commit/stage": staged(OTHER_ADAPTER) });
     const { client, wallet } = makeClient(safePublicClient(), fetchImpl);
     await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).rejects.toThrow(/echoed adapter/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
@@ -200,7 +190,7 @@ describe("Safe sponsored orchestration", () => {
   });
 
   it("rejects a delisted Safe adapter before requesting an owner signature", async () => {
-    const { client, wallet } = makeClient(safePublicClient({ liveAdapters: [DF_ADAPTER] }), routedFetch({}));
+    const { client, wallet } = makeClient(safePublicClient({ liveAdapters: [OTHER_ADAPTER] }), routedFetch({}));
 
     await expect(client.disableSafeModule({ safe: SAFE, adapter: SAFE_ADAPTER })).rejects.toThrow(
       /deployment will not pay for the revoke.*Safe itself.*wallet UI/,
@@ -224,59 +214,6 @@ describe("Safe sponsored orchestration", () => {
     const predicted = await client.predictSafe(EOA);
     await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).rejects.toThrow(/provisioning returned/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
-  });
-});
-
-describe("DF sponsored orchestration", () => {
-  it("rejects a delisted DF adapter before requesting an account signature", async () => {
-    const delegation = {
-      ...buildDelegation({ delegate: DF_ADAPTER, delegator: SAFE, authority: ROOT_AUTHORITY, salt: 1n }),
-      signature: OWNER_SIG,
-    };
-    const { client, wallet } = makeClient(safePublicClient({ liveAdapters: [SAFE_ADAPTER] }), routedFetch({}));
-
-    await expect(client.revokeGrant({ aa: SAFE, delegation })).rejects.toThrow(
-      /deployment will not pay for the revoke.*disableDelegation.*canonical DelegationManager.*account itself/,
-    );
-    expect(wallet.signTypedData).not.toHaveBeenCalled();
-  });
-});
-
-describe("DF grant read-back", () => {
-  function activeGrantPublicClient(grant: DelegationWire, hash: Hex): AnafiPublicClient {
-    return {
-      readContract: vi.fn(async ({ address, functionName }) => {
-        if (functionName === "delegationManager") return MANAGER;
-        if (functionName === "latestActivatedGrantHash") return hash;
-        if (functionName === "latestActivatedGrantBlock") return 7n;
-        if (functionName === "disabledDelegations") return false;
-        throw new Error(`unexpected read ${address}.${functionName}`);
-      }),
-      getCode: vi.fn(),
-      getStorageAt: vi.fn(),
-      getBlockNumber: vi.fn().mockResolvedValue(10n),
-      getLogs: vi.fn().mockResolvedValue([{ args: { delegator: SAFE, delegationGrantHash: hash, delegation: grant } }]),
-    };
-  }
-
-  it("reconstructs the exact adapter activation at one snapshot block", async () => {
-    const grant = { ...buildDelegation({ delegate: DF_ADAPTER, delegator: SAFE, authority: ROOT_AUTHORITY, salt: 1n }), signature: OWNER_SIG };
-    const hash = delegationGrantHash(grant);
-    const publicClient = activeGrantPublicClient(grant, hash);
-    const { client } = makeClient(publicClient, routedFetch({}));
-    await expect(client.readActiveGrant(SAFE, DF_ADAPTER)).resolves.toEqual(grant);
-    expect(publicClient.getLogs).toHaveBeenCalledWith(expect.objectContaining({ address: DF_ADAPTER, fromBlock: 7n, toBlock: 7n }));
-    const blockReads = (publicClient.readContract as ReturnType<typeof vi.fn>).mock.calls.map(([args]) => args.blockNumber);
-    expect(blockReads.every((block) => block === 10n)).toBe(true);
-  });
-
-  it("throws on a contradictory hash with no matching activation log", async () => {
-    const grant = { ...buildDelegation({ delegate: DF_ADAPTER, delegator: SAFE, authority: ROOT_AUTHORITY, salt: 1n }), signature: OWNER_SIG };
-    const hash = delegationGrantHash(grant);
-    const publicClient = activeGrantPublicClient(grant, hash);
-    publicClient.getLogs = vi.fn().mockResolvedValue([]);
-    const { client } = makeClient(publicClient, routedFetch({}));
-    await expect(client.readActiveGrant(SAFE, DF_ADAPTER)).rejects.toThrow(/exactly one activation log/);
   });
 });
 

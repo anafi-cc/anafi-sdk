@@ -12,12 +12,12 @@ import type { Hex } from "./types";
  */
 
 /** Which delegation leg an account serves — `core/common`'s `AccountKind`. */
-export type AccountKind = "df" | "safe_module";
+export type AccountKind = "safe_module";
 
 /** Where a discovery suggestion came from. Advisory provenance, not
  * authority: a derived address that may not exist yet reads very differently
  * from one a vendor index named. */
-export type AccountSuggestionSource = "connected_account" | "predicted_safe" | "safe_transaction_service";
+export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_service";
 
 /** Whether a response lists everything the deployment would have offered, and
  * what stopped it when it does not. Reported rather than inferred from the
@@ -101,11 +101,11 @@ const SERIALISED_COMPLETENESS_VALUES: readonly DiscoveryCompleteness[] = ["every
 
 /** Which account kinds the backend serialises, listed once for the same reason
  * the completeness values above are. */
-const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["df", "safe_module"];
+const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["safe_module"];
 
 /** Which suggestion sources the backend serialises, listed once for the same
  * reason the completeness values above are. */
-const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = ["connected_account", "predicted_safe", "safe_transaction_service"];
+const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = ["predicted_safe", "safe_transaction_service"];
 
 /**
  * The most rows of a discovery body this package will read.
@@ -161,8 +161,8 @@ function readAccountSuggestions(suggestions: unknown): AccountSuggestionsRead {
  * viem's `getAddress` throws on anything else — checksum casing is *not*
  * required, since plain lowercase hex is what the backend writes. The kind and
  * the source are membership tests against the serialised sets above: a value
- * outside either is a row no consumer can branch on, and the branch a `kind`
- * drives is which door a grant is read through.
+ * outside either is a row no consumer can act on, since a `kind` decides which
+ * door a grant is read through.
  *
  * A dropped row costs the *answer* its exhaustive claim rather than only
  * itself — see {@link AccountSuggestionsRead.everyRowRead}.

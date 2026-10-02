@@ -14,9 +14,7 @@
     "build": "tsup",
     "prepare": "tsup",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "verify:onchain-typed-data": "vite-node scripts/verify-onchain-typed-data.ts",
-    "repro:fold-cadence-race": "vite-node scripts/repro-fold-cadence-race.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@hpke/chacha20poly1305": "^1.6.0",

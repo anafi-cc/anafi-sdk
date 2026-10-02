@@ -68,6 +68,18 @@ describe("Safe adapter calls", () => {
     expect(decodeFunctionData({ abi: SAFE_ABI, data: leg.calldata })).toMatchObject({ functionName: "disableModule", args: [vector.prevModule, vector.adapter] });
   });
 
+  it("matches the generated adapter-bound commit vector", () => {
+    const vector = vectors.dslCommitCall;
+    const leg = buildSafeDslCommitLeg({
+      dslRegistry: batchVector.dslRegistry as Hex,
+      adapter: vector.adapter as Hex,
+      commitment: vector.commitment as Hex,
+      validUntil: BigInt(vector.validUntil),
+      engineSig: vector.engineSig as Hex,
+    });
+    expect(leg.calldata).toBe(vector.expected);
+  });
+
   it("uses a plain Safe call for one leg", () => {
     const leg = buildSafeEnableModuleLeg(SAFE, ADAPTER);
     expect(buildSafeCallTransaction(leg.target, leg.calldata, 0n).operation).toBe(SAFE_OPERATION_CALL);

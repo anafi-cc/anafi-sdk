@@ -51,10 +51,10 @@ export type TenantLifecycle = "none" | "active" | "parked";
 /**
  * Why a tenant was parked (`core/common/src/tenant_status.rs`'s
  * `ParkedReason`): a later commit the engine refused, the adapter delisted by
- * the registry, the module disabled at the account's own door, the delegation
- * disabled at the manager, or a fire-time grant read that answered "off".
+ * the registry, the module disabled at the account's own door, or a fire-time
+ * grant read that answered "off".
  */
-export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "delegation_disabled" | "grant_off_at_fire";
+export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "grant_off_at_fire";
 
 /**
  * One account's tenant lifecycle as the engine reports it
@@ -99,10 +99,8 @@ export interface RecoveredUserState {
   dsl: RecoveredDsl | null;
   /** The active delegation grant's on-chain hash, `0x` hex. */
   grant_hash: string | null;
-  /** The active grant's stored JSON, carrying the full signed struct —
-   * including the `salt` a revoke names it by. Typed as unknown JSON because
-   * the engine stores it opaquely; a caller that wants the struct parses it
-   * into a `DelegationWire` itself. */
+  /** The active grant's stored JSON. Typed as unknown JSON because the engine
+   * stores it opaquely. */
   grant_json: unknown;
   /** Where the wallet stands in the engine's tenant lifecycle. Every engine
    * that serves it sends it; it is optional here only so a reply from an
@@ -155,10 +153,10 @@ function byCodePoint(a: string, b: string): number {
  * `JSON.stringify` leaves in insertion order, and non-integer numbers, whose
  * digits serde renders differently (`1.0`, not `1`).
  *
- * A non-integer number is refused rather than guessed at: the grant JSON this
- * walks is a serialized `DelegationGrant`, whose every field is a string, so a
- * float here means the wire shape changed and a silently-wrong digest would
- * surface only as "the engine's signature does not verify".
+ * A non-integer number is refused rather than guessed at: the reply carries no
+ * non-integer number, so a float here means the wire shape changed and a
+ * silently-wrong digest would surface only as "the engine's signature does not
+ * verify".
  */
 function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
@@ -284,7 +282,7 @@ export async function assertRecoverResponseSignedByEngine(params: { nonce: strin
 }
 
 const TENANT_LIFECYCLES: readonly TenantLifecycle[] = ["none", "active", "parked"];
-const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "delegation_disabled", "grant_off_at_fire"];
+const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "grant_off_at_fire"];
 
 /**
  * Validates lifecycle fields only after their enclosing recovery reply's

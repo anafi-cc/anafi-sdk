@@ -1,12 +1,6 @@
 import { parseAbi } from "viem";
 
-/** Delegation Framework structs in their Solidity ABI field order. */
-export const DELEGATION_STRUCTS = [
-  "struct Caveat { address enforcer; bytes terms; bytes args; }",
-  "struct Delegation { address delegate; address delegator; bytes32 authority; Caveat[] caveats; uint256 salt; bytes signature; }",
-] as const;
-
-/** Framework-free Anafi registry reads used by every account leg. */
+/** Anafi registry reads: the engine's keys and the live adapter list. */
 export const ANAFI_REGISTRY_ABI = parseAbi([
   "function engineEncKey() view returns (bytes32)",
   "function engineSigKey() view returns (address)",
@@ -17,45 +11,6 @@ export const ANAFI_DSL_REGISTRY_ABI = parseAbi([
   "function commitDsl(bytes32 hash, uint256 validUntil, bytes engineSig, address adapter)",
   "function commitments(address aa) view returns (bytes32 hash, uint64 version)",
 ]);
-
-/** The stock Delegation Framework account execution surface. */
-export const MULTISIG_DELEGATOR_ABI = parseAbi([
-  ...DELEGATION_STRUCTS,
-  "function execute(bytes32 mode, bytes executionCalldata) payable",
-  "function disableDelegation(Delegation delegation)",
-  "function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)",
-]);
-
-/** ERC-5267 domain reader shared by DeleGators and DelegationManager. */
-export const EIP712_DOMAIN_ABI = parseAbi([
-  "function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)",
-]);
-
-/** Canonical manager calls required to sign and revoke DF grants. */
-export const DELEGATION_MANAGER_ABI = parseAbi([
-  ...DELEGATION_STRUCTS,
-  "function ROOT_AUTHORITY() view returns (bytes32)",
-  "function disabledDelegations(bytes32 delegationHash) view returns (bool)",
-  "function disableDelegation(Delegation delegation)",
-]);
-
-/** The DF adapter's classification, activation and read-back surface. */
-export const ANAFI_DF_ADAPTER_ABI = parseAbi([
-  ...DELEGATION_STRUCTS,
-  "function activateGrant(Delegation delegation)",
-  "event GrantActivated(address indexed delegator, bytes32 indexed delegationGrantHash, Delegation delegation)",
-  "function delegationManager() view returns (address)",
-  "function admittedDeleGatorCodehashes(bytes32 codehash) view returns (bool)",
-  "function admittedDeleGatorProxyCodehashes(bytes32 codehash) view returns (bool)",
-  "function latestActivatedGrantHash(address delegator) view returns (bytes32)",
-  "function latestActivatedGrantBlock(address delegator) view returns (uint64)",
-]);
-
-/** ERC-4337 EntryPoint nonce reader for backend-supported DF UserOp routes. */
-export const ENTRY_POINT_ABI = parseAbi(["function getNonce(address sender, uint192 key) view returns (uint256)"]);
-
-/** ERC-20 transfer calldata used by the standalone send route. */
-export const ERC20_ABI = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
 
 /** Safe owner, module-list and transaction methods used by the SDK. */
 export const SAFE_ABI = parseAbi([
