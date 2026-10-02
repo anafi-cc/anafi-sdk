@@ -63,6 +63,17 @@ describe("recoverResponseDigest", () => {
     expect(recoverResponseDigest("nonce-a", forward)).toBe(recoverResponseDigest("nonce-a", reverse));
   });
 
+  it("refuses a reply that carries only one half of the grant pair", () => {
+    // An engine writes both halves or neither, so a lone half is a shape no
+    // engine signed; hashing it would surface only later, as "the signature
+    // does not verify".
+    const { grant_json: _grantJson, ...hashOnly } = PINNED_STATE_WITH_GRANT_PAIR;
+    const { grant_hash: _grantHash, ...jsonOnly } = PINNED_STATE_WITH_GRANT_PAIR;
+    expect(() => recoverResponseDigest("nonce-a", hashOnly)).toThrow(/only one half of the grant pair/);
+    expect(() => recoverResponseDigest("nonce-a", jsonOnly)).toThrow(/only one half of the grant pair/);
+    expect(() => recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).toThrow(/only one half of the grant pair/);
+  });
+
   it("binds the request's nonce, so an older reply cannot answer a newer prompt", () => {
     expect(recoverResponseDigest("nonce-a", PINNED_STATE)).not.toBe(recoverResponseDigest("nonce-b", PINNED_STATE));
   });

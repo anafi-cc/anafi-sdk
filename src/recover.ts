@@ -188,9 +188,14 @@ function canonicalJson(value: unknown): string {
  * reply whose keys happened to arrive in another order would re-encode
  * differently and produce a digest that verifies against nothing. Each
  * optional field is written exactly when the reply carried it, which is the
- * preimage the engine that sent it signed.
+ * preimage the engine that sent it signed. The grant pair is written whole or
+ * not at all, so a reply carrying only one half of it is refused: no engine
+ * signs that shape.
  */
 function canonicalStateJson(state: RecoveredUserState): string {
+  if ((state.grant_hash === undefined) !== (state.grant_json === undefined)) {
+    throw new Error("recover response carries only one half of the grant pair (grant_hash, grant_json); the digest encoding cannot reproduce it");
+  }
   const tenant = state.tenant === undefined ? "" : `,"tenant":${canonicalTenantJson(state.tenant)}`;
   const verifiedNotificationEmailField =
     state.verified_notification_email === undefined
