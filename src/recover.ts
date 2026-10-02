@@ -97,11 +97,15 @@ export interface RecoveredUserState {
   /** The wallet's DSL — running or retired — or `null` if it never
    * had one. */
   dsl: RecoveredDsl | null;
-  /** The active delegation grant's on-chain hash, `0x` hex. */
-  grant_hash: string | null;
-  /** The active grant's stored JSON. Typed as unknown JSON because the engine
-   * stores it opaquely. */
-  grant_json: unknown;
+  /** Present, always beside {@link RecoveredUserState.grant_json}, only in a
+   * reply from an engine whose signed state carries the grant pair; `null` for
+   * a Safe, whose grant is its own module list. Optional so such a reply still
+   * verifies: absent means the engine signed a state without the pair. */
+  grant_hash?: string | null;
+  /** The other half of the grant pair — see
+   * {@link RecoveredUserState.grant_hash}. Typed as unknown JSON because an
+   * engine that sends it treats it as opaque. */
+  grant_json?: unknown;
   /** Where the wallet stands in the engine's tenant lifecycle. Every engine
    * that serves it sends it; it is optional here only so a reply from an
    * engine older than the field still parses and verifies, and absent means
@@ -182,7 +186,9 @@ function canonicalJson(value: unknown): string {
  * emits a struct's fields in **declaration** order, while `JSON.stringify`
  * emits an object's own keys in insertion order — so a state parsed from a
  * reply whose keys happened to arrive in another order would re-encode
- * differently and produce a digest that verifies against nothing.
+ * differently and produce a digest that verifies against nothing. Each
+ * optional field is written exactly when the reply carried it, which is the
+ * preimage the engine that sent it signed.
  */
 function canonicalStateJson(state: RecoveredUserState): string {
   const tenant = state.tenant === undefined ? "" : `,"tenant":${canonicalTenantJson(state.tenant)}`;
@@ -190,7 +196,11 @@ function canonicalStateJson(state: RecoveredUserState): string {
     state.verified_notification_email === undefined
       ? ""
       : `,"verified_notification_email":${canonicalJson(state.verified_notification_email)}`;
-  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)},"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}${tenant}${verifiedNotificationEmailField}}`;
+  const grantPairField =
+    state.grant_hash === undefined && state.grant_json === undefined
+      ? ""
+      : `,"grant_hash":${canonicalJson(state.grant_hash)},"grant_json":${canonicalJson(state.grant_json)}`;
+  return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)}${grantPairField}${tenant}${verifiedNotificationEmailField}}`;
 }
 
 /**

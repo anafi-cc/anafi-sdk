@@ -9,10 +9,21 @@ import type { Hex } from "../src/types";
  */
 const PINNED_STATE: RecoveredUserState = {
   dsl: { status: "active", yaml: "rules: {}", version: 1, commitment: `0x${"11".repeat(32)}` },
-  grant_hash: `0x${"22".repeat(32)}`,
-  grant_json: { delegate: "0xabc" },
   tenant: { state: "parked", adapter: `0x${"ab".repeat(20)}`, since_block: 777, reason: "module_disabled" },
   verified_notification_email: "alice@example.com",
+};
+
+/**
+ * {@link PINNED_STATE} as an engine whose signed state carries the grant pair
+ * renders it, with the pair between `dsl` and `tenant` where that engine
+ * declares it.
+ */
+const PINNED_STATE_WITH_GRANT_PAIR: RecoveredUserState = {
+  dsl: PINNED_STATE.dsl,
+  grant_hash: `0x${"22".repeat(32)}`,
+  grant_json: { delegate: "0xabc" },
+  tenant: PINNED_STATE.tenant,
+  verified_notification_email: PINNED_STATE.verified_notification_email,
 };
 
 const ENGINE_KEY: Hex = `0x${"42".repeat(32)}`;
@@ -33,7 +44,13 @@ describe("recoverResponseDigest", () => {
     // asserts, over the state fixture above; that test also freezes the exact
     // JSON serde emits, which is this digest's preimage. Change either side
     // and one of the two goes red.
-    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x3351167cd62b98a12a6187d0015b73784012348a48d80c720f21183040c84af8");
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a");
+  });
+
+  it("reproduces the preimage of an engine whose state carries the grant pair", () => {
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE_WITH_GRANT_PAIR)).toBe(
+      "0x3351167cd62b98a12a6187d0015b73784012348a48d80c720f21183040c84af8",
+    );
   });
 
   it("is insensitive to the grant JSON's key insertion order", () => {
@@ -41,8 +58,8 @@ describe("recoverResponseDigest", () => {
     // whatever order it built them in. A verifier that re-encoded in insertion
     // order would reject every reply whose object keys happened to arrive
     // unsorted.
-    const forward = { ...PINNED_STATE, grant_json: { alpha: 1, beta: 2 } };
-    const reverse = { ...PINNED_STATE, grant_json: { beta: 2, alpha: 1 } };
+    const forward = { ...PINNED_STATE_WITH_GRANT_PAIR, grant_json: { alpha: 1, beta: 2 } };
+    const reverse = { ...PINNED_STATE_WITH_GRANT_PAIR, grant_json: { beta: 2, alpha: 1 } };
     expect(recoverResponseDigest("nonce-a", forward)).toBe(recoverResponseDigest("nonce-a", reverse));
   });
 
@@ -59,8 +76,10 @@ describe("recoverResponseDigest", () => {
     // breaking the digest could tell a wallet its rules were live when nothing
     // would fire. `core/engine/src/sign.rs` pins the same case.
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_json: { delegate: "0xdef" } })).not.toBe(base);
+    const withGrantPair = recoverResponseDigest("nonce-a", PINNED_STATE_WITH_GRANT_PAIR);
+    expect(withGrantPair).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_hash: null })).not.toBe(withGrantPair);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_json: { delegate: "0xdef" } })).not.toBe(withGrantPair);
     // `parked` against `active` is the other half of "is my automation
     // running?", so the lifecycle is under the signature too.
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, state: "active", reason: null } })).not.toBe(base);
@@ -69,7 +88,7 @@ describe("recoverResponseDigest", () => {
   });
 
   it("reproduces the preimage of an engine older than the email field", () => {
-    const { verified_notification_email: _verifiedNotificationEmail, ...previousState } = PINNED_STATE;
+    const { verified_notification_email: _verifiedNotificationEmail, ...previousState } = PINNED_STATE_WITH_GRANT_PAIR;
     expect(recoverResponseDigest("nonce-a", previousState)).toBe(
       "0x905a87c2fc74abec3c0d66aa2951c59b9a7fb6f40b0d6e1c803db02341c83b44",
     );
@@ -83,7 +102,7 @@ describe("recoverResponseDigest", () => {
       tenant: _tenant,
       verified_notification_email: _verifiedNotificationEmail,
       ...olderState
-    } = PINNED_STATE;
+    } = PINNED_STATE_WITH_GRANT_PAIR;
     expect(recoverResponseDigest("nonce-a", olderState)).toBe(
       "0xb7679691de2da2e914458593a5bb0650424d3be2598d2e57dffb64f9b78a78cc",
     );
@@ -92,8 +111,6 @@ describe("recoverResponseDigest", () => {
   it("encodes an absent verified email as null rather than dropping the field", () => {
     const empty: RecoveredUserState = {
       dsl: null,
-      grant_hash: null,
-      grant_json: null,
       tenant: { state: "none", adapter: null, since_block: null, reason: null },
       verified_notification_email: null,
     };

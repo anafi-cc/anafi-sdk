@@ -41,13 +41,6 @@
     "routing": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_routing_5afe01:\n    trigger:\n      type: incoming_tx\n      value: \"0.. USDC\"\n    actions:\n      - type: send_one\n        to: \"0x1111111111111111111111111111111111111111\"\n        value: \"50 USDC\"\n      - type: notify\n        channel: email\n        message: \"Your Routing automation fired.\"\n",
     "swap": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_swap_5afe02:\n    trigger:\n      type: incoming_tx\n      value: \"0.. USDT\"\n    actions:\n      - type: exchange\n        in: \"trigger.value * 50%\"\n        out: WBTC\n      - type: notify\n        channel: email\n        message: \"Your Swap automation fired.\"\n"
   },
-  "grantHash": {
-    "authority": "0x0000000000000000000000000000000000000000000000000000000000000000",
-    "delegate": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "delegator": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "expected": "0x9d1ecf8bc08625dbd7cd6ac5d12a4c677b19c49e15e950b2dfa3dc1dd6532476",
-    "salt": "7"
-  },
   "networkChainIds": {
     "anvil": "31337",
     "ethereum": "1",
@@ -83,23 +76,5 @@
     "multiSend": "0x8888888888888888888888888888888888888888",
     "nonce": "3",
     "safe": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-  },
-  "userOpMaxFeePerGasWei": {
-    "anvil": "2000000000",
-    "ethereum": "2000000000",
-    "ethereum-sepolia": "2000000000",
-    "polygon": "1000000000000",
-    "polygon-amoy": "100000000000",
-    "xlayer": "2000000000",
-    "xlayer-testnet": "2000000000"
-  },
-  "userOpMaxPriorityFeePerGasWei": {
-    "anvil": "1000000000",
-    "ethereum": "1000000000",
-    "ethereum-sepolia": "1000000000",
-    "polygon": "30000000000",
-    "polygon-amoy": "30000000000",
-    "xlayer": "1000000000",
-    "xlayer-testnet": "1000000000"
   }
 }
