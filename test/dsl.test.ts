@@ -755,3 +755,23 @@ describe("the form rules with an email notify, against the Rust vector", () => {
     expect(parseDcaDsl(ruleOf(vector.dca))?.notifyByEmail).toBe(true);
   });
 });
+
+describe("the case-kept symbols in a Routing rule", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+
+  it("round-trips a range and an amount in a dotted symbol", () => {
+    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDC.e", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }] };
+    expect(parseRoutingDsl(buildRoutingDsl(form), "POL")).toEqual(form);
+  });
+
+  it("does not read the dot as any character", () => {
+    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDC.e", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }] };
+    const yaml = buildRoutingDsl(form).replaceAll("USDC.e", "USDCxe");
+    expect(parseRoutingDsl(yaml, "POL")).toBeNull();
+  });
+
+  it("reads USDT0 as USDT0, not as USDT followed by a digit", () => {
+    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDT0", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDT0" }] };
+    expect(parseRoutingDsl(buildRoutingDsl(form), "OKB")).toEqual(form);
+  });
+});

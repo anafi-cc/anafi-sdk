@@ -33,7 +33,8 @@ import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type 
  */
 
 /** The one exchange action. `in` carries a space, so it prints in double
- * quotes; `out` is a token symbol, so it prints plain. */
+ * quotes; `out` is a token symbol, which prints plain unless it carries
+ * punctuation (`USDC.e`), as the normal layout prints any string scalar. */
 function exchangeAction(inText: string, out: RoutingToken): DslMap {
   return { type: "exchange", in: inText, out };
 }
@@ -111,10 +112,12 @@ function parseExchangeAction(actionLines: string[]): { amount: string; amountUni
   if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
   if (!actionLines.some((l) => /^\s*-\s*type:\s*exchange\s*$/.test(l))) return null;
   const inText = actionLines.map((l) => l.match(/^\s*in:\s*"([^"]*)"\s*$/)).find((m) => m);
-  const outText = actionLines.map((l) => l.match(/^\s*out:\s*(\w+)\s*$/)).find((m) => m);
+  // `out:` is plain for an identifier symbol and double-quoted for the dotted
+  // `USDC.e`, as the normal layout prints a string scalar.
+  const outText = actionLines.map((l) => l.match(/^\s*out:\s*(?:"([^"]*)"|([A-Za-z_]\w*))\s*$/)).find((m) => m);
   if (!inText || !outText) return null;
   const inValue = parseTokenAmountOrShareText(inText[1]);
-  const out = asRoutingToken(outText[1]);
+  const out = asRoutingToken(outText[1] ?? outText[2]);
   if (!inValue || !out) return null;
   return { ...inValue, out };
 }

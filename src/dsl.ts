@@ -9,10 +9,10 @@ import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, typ
  * Spelled out, adding a token to {@link RoutingToken} compiles cleanly and then
  * makes every rule naming it read back as "not a document this form can
  * represent" — a silent narrowing rather than a build error. Derived, the
- * readers follow the type. Every symbol is plain uppercase letters, so none
- * needs regex-escaping; a token whose symbol carries punctuation would.
+ * readers follow the type. Each symbol is regex-escaped, because one carries
+ * punctuation: `USDC.e`'s dot would otherwise match any character.
  */
-const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.join("|");
+const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.map((symbol) => symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 
 /**
  * The message each form's rule emails when it fires — the `message` of the

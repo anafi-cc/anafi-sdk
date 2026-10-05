@@ -368,3 +368,38 @@ describe("the Swap and DCA rules' email notify", () => {
     expect(parseDcaDsl(`${dca}${notifyLines(FORM_NOTIFY_MESSAGES.dca)}`)).toBeNull();
   });
 });
+
+describe("the case-kept symbols", () => {
+  it("round-trips a swap into the mixed-case symbols, which print plain", () => {
+    for (const toToken of ["xETH", "wSPYx", "wNVDAx", "PAXGy"] as const) {
+      const form: SwapForm = { ...AT_TIME_SWAP, amountUnit: "USDT0", watchedToken: "USDT0", toToken };
+      const yaml = buildSwapDsl(form);
+      expect(yaml).toContain(`        out: ${toToken}\n`);
+      expect(parseSwapDsl(yaml, "USDT0")).toEqual(form);
+    }
+  });
+
+  // The normal layout double-quotes any string scalar that is not an
+  // identifier, so the dot puts USDC.e in quotes on the `out:` line.
+  it("round-trips a swap into the dotted symbol, which prints in double quotes", () => {
+    const form: SwapForm = { ...AT_TIME_SWAP, amountUnit: "USDT0", watchedToken: "USDT0", toToken: "USDC.e" };
+    const yaml = buildSwapDsl(form);
+    expect(yaml).toContain(`        out: "USDC.e"\n`);
+    expect(parseSwapDsl(yaml, "USDT0")).toEqual(form);
+  });
+
+  it("round-trips a DCA between two case-kept symbols, the dotted one included", () => {
+    for (const form of [
+      { ...DAILY_DCA, fromToken: "USDG", toToken: "xBTC" },
+      { ...DAILY_DCA, fromToken: "USDC", toToken: "USDC.e" },
+      { ...DAILY_DCA, fromToken: "USDC.e", toToken: "WETH" },
+    ] satisfies DcaForm[]) {
+      expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
+    }
+  });
+
+  it("declines a re-cased symbol rather than reading it as the token it resembles", () => {
+    const yaml = buildSwapDsl({ ...AT_TIME_SWAP, toToken: "xETH" }).replace("out: xETH", "out: XETH");
+    expect(parseSwapDsl(yaml, "USDT0")).toBeNull();
+  });
+});

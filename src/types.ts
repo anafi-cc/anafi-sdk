@@ -64,39 +64,47 @@ export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "be
 /**
  * A token symbol a routing rule may name — the *on-chain* subset of the DSL's
  * token universe (`core/dsl/src/build.rs`'s `MVP_TOKENS`), mirroring the
- * engine's own `Token` enum in `core/engine/src/token.rs`. A symbol
- * names an **asset**, not a contract: `ETH` covers X Layer's `xETH` xAsset and
- * `USDT` covers X Layer's USDT0, exactly as the engine's registry reads them.
- * Emit these spellings and no others into a rule's YAML — the engine's parser
- * accepts exactly this closed list.
+ * engine's own `Token` enum in `core/engine/src/token.rs` less Circle's EURC
+ * and Monerium's EURe, which no picker offers. A symbol is the token
+ * contract's own `symbol()`, case kept, and names one kind of asset: `xETH`
+ * (X Layer), `WETH` (Polygon PoS) and `ETH` (the Ethereum networks' coin) are
+ * three tokens. Emit these spellings and no others into a rule's YAML — the
+ * engine's parser accepts exactly this closed list, case included.
  *
  * Which of these are usable on a given chain — and which one is that chain's
  * native coin — is a property of the *(token, network)* pair
  * (`Token::is_native_on`), not of the token: ETH is native on Anvil and the
- * Ethereum networks but an ordinary bridged ERC-20 on X Layer, whose native
- * coin is OKB, and on Polygon PoS, whose native coin is POL. This package therefore carries no chain-wide "the native token"
- * constant; every reader that needs one takes it from the caller, and the
- * webapp's per-chain table (`frontend/webapp/src/config.ts`) is where each
- * chain names its own token set.
+ * Ethereum networks, OKB on X Layer and POL on Polygon PoS. This package
+ * therefore carries no chain-wide "the native token" constant; every reader
+ * that needs one takes it from the caller, and the webapp's per-chain table
+ * (`frontend/webapp/src/config.ts`) is where each chain names its own token
+ * set.
  */
 export type RoutingToken =
   | "ETH"
   | "WBTC"
-  | "SOL"
+  | "xSOL"
   | "USDC"
   | "USDT"
   | "OKB"
   | "LINK"
-  | "USDE"
+  | "USDe"
   | "USDG"
   | "PYUSD"
-  | "SUSDE"
-  | "RSETH"
-  | "UNIBTC"
-  | "FRXUSD"
+  | "sUSDe"
+  | "rsETH"
+  | "uniBTC"
+  | "frxUSD"
   | "POL"
   | "AAVE"
-  | "USDCE";
+  | "USDC.e"
+  | "USDT0"
+  | "WETH"
+  | "xETH"
+  | "xBTC"
+  | "wSPYx"
+  | "wNVDAx"
+  | "PAXGy";
 
 /** What a trigger watching every token answers instead of naming one.
  *
@@ -119,48 +127,63 @@ export type WatchedAsset = RoutingToken | typeof ANY_WATCHED_TOKEN;
 export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "ETH",
   "WBTC",
-  "SOL",
+  "xSOL",
   "USDC",
   "USDT",
   "OKB",
   "LINK",
-  "USDE",
+  "USDe",
   "USDG",
   "PYUSD",
-  "SUSDE",
-  "RSETH",
-  "UNIBTC",
-  "FRXUSD",
+  "sUSDe",
+  "rsETH",
+  "uniBTC",
+  "frxUSD",
   "POL",
   "AAVE",
-  "USDCE",
+  "USDC.e",
+  "USDT0",
+  "WETH",
+  "xETH",
+  "xBTC",
+  "wSPYx",
+  "wNVDAx",
+  "PAXGy",
 ];
 
-/** Decimals per token symbol, mirroring the engine's `Token::decimals`
- * (`core/engine/src/token.rs`): per-symbol rather than
- * per-(token, network), which holds because every network the engine
- * registers a symbol on deploys it at the same scale — the engine pins that
- * assumption with its own test. Native coins are 18; `SOL` keeps Solana's
- * 9-decimal lamport scale (mirrored by X Layer's `xSOL`); bitcoin's 8 for
- * WBTC/uniBTC; the 6-decimal stablecoin convention for USDC/USDT/USDG/PYUSD. */
+/** Decimals per token symbol, mirroring the engine's
+ * `Token::conventional_decimals` (`core/engine/src/token.rs`): per-symbol
+ * rather than per-(token, network), which holds because each symbol names one
+ * asset and every chain the engine registers it on deploys it at this scale —
+ * the engine checks each registered contract's own `decimals()` at boot.
+ * Native coins and most ERC-20s are 18; xSOL keeps Solana's 9-decimal lamport
+ * scale; bitcoin's 8 for WBTC/xBTC/uniBTC; the 6-decimal stablecoin convention
+ * for USDC/USDC.e/USDT/USDT0/USDG/PYUSD. */
 export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   ETH: 18,
+  WETH: 18,
+  xETH: 18,
   OKB: 18,
   POL: 18,
   WBTC: 8,
-  UNIBTC: 8,
-  SOL: 9,
+  xBTC: 8,
+  uniBTC: 8,
+  xSOL: 9,
   USDC: 6,
+  "USDC.e": 6,
   USDT: 6,
+  USDT0: 6,
   USDG: 6,
   PYUSD: 6,
   LINK: 18,
-  USDE: 18,
-  SUSDE: 18,
-  RSETH: 18,
-  FRXUSD: 18,
+  USDe: 18,
+  sUSDe: 18,
+  rsETH: 18,
+  frxUSD: 18,
   AAVE: 18,
-  USDCE: 6,
+  wSPYx: 18,
+  wNVDAx: 18,
+  PAXGy: 18,
 };
 
 /**
