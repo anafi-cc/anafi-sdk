@@ -306,10 +306,12 @@ describe("parseRoutingDsl", () => {
   });
 
   // The form's own token follows the caller's chain rather than a baked-in
-  // ETH, and `USDT` (the USDT0 contract on X Layer) is an ordinary literal
-  // token like any other. The watched asset is a separate question: a
-  // value-less trigger names no token at all, so it watches every one the
-  // chain carries rather than that placeholder.
+  // ETH, and `USDT` is an ordinary literal token like any other: the parser
+  // reads the SDK vocabulary, not a chain's table, so a symbol X Layer carries
+  // no contract for (its Tether is `USDT0`) round-trips all the same. The
+  // watched asset is a separate question: a value-less trigger names no token
+  // at all, so it watches every one the chain carries rather than that
+  // placeholder.
   it("round-trips X Layer's vocabulary under its own native coin", () => {
     const form: RoutingForm = {
       ruleName: "route_incoming",
