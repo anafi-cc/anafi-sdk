@@ -274,7 +274,7 @@ export interface SwapForm {
 /**
  * The token the engine's swap venue pivots every pair through —
  * `SWAP_PIVOT` in `core/engine/src/chain_registry/xlayer/mod.rs`, which is
- * `Token::Usdt` (USDT0).
+ * `Token::Usdg` (USDG).
  *
  * Routing consequence, from that venue's `pool_path_of_distinct_pair`: a pair
  * with this token on either side crosses that token's own pool directly, one
@@ -282,7 +282,7 @@ export interface SwapForm {
  * `exchange` surfaces state which case a rule is in, so the symbol is named
  * here once rather than spelled at each of them.
  */
-export const SWAP_PIVOT_TOKEN: RoutingToken = "USDT";
+export const SWAP_PIVOT_TOKEN: RoutingToken = "USDG";
 
 /** How often a DCA fires. All four are `calendar` schedules anchored on the
  * first execution's own wall clock: `hourly` on the DSL's wildcard hour
