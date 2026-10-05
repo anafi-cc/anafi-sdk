@@ -64,7 +64,7 @@ export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "be
 /**
  * A token symbol a routing rule may name — the *on-chain* subset of the DSL's
  * token universe (`core/dsl/src/build.rs`'s `MVP_TOKENS`), mirroring the
- * engine's own `Token` enum in `core/engine/src/token.rs` less Circle's EURC
+ * shared `Token` enum in `core/common/src/token.rs` less Circle's EURC
  * and Monerium's EURe, which no picker offers. A symbol is the token
  * contract's own `symbol()`, case kept, and names one kind of asset: `xETH`
  * (X Layer), `WETH` (Polygon PoS) and `ETH` (the Ethereum networks' coin) are
@@ -151,8 +151,8 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "PAXGy",
 ];
 
-/** Decimals per token symbol, mirroring the engine's
- * `Token::conventional_decimals` (`core/engine/src/token.rs`): per-symbol
+/** Decimals per token symbol, mirroring
+ * `Token::conventional_decimals` (`core/common/src/token.rs`): per-symbol
  * rather than per-(token, network), which holds because each symbol names one
  * asset and every chain the engine registers it on deploys it at this scale —
  * the engine checks each registered contract's own `decimals()` at boot.
@@ -296,10 +296,10 @@ export interface SwapForm {
 
 /**
  * The token the engine's swap venue pivots every pair through —
- * `SWAP_PIVOT` in `core/engine/src/chain_registry/xlayer/mod.rs`, which is
+ * `SWAP_PIVOT` in `core/common/src/swap_routes/xlayer.rs`, which is
  * `Token::Usdg` (USDG).
  *
- * Routing consequence, from that venue's `pool_path_of_distinct_pair`: a pair
+ * Routing consequence, from `SwapRoutes::pool_path`: a pair
  * with this token on either side crosses that token's own pool directly, one
  * hop; any other pair goes `in → pivot → out` in one atomic `exactInput`. Both
  * `exchange` surfaces state which case a rule is in, so the symbol is named
