@@ -502,6 +502,115 @@ describe("parseRoutingDsl", () => {
   });
 });
 
+describe("buildRoutingDsl / parseRoutingDsl — bank payees", () => {
+  const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
+  const LANDLORD = { iban: "DE89370400440532013000", holder: { kind: "person" as const, firstName: "Erika", lastName: "Mustermann" }, country: "DE", memo: "Rent" };
+  const SAVINGS = { iban: "GB82WEST12345698765432", holder: { kind: "company" as const, companyName: "Musterhaus GmbH" }, country: "GB", memo: "" };
+
+  it("emits each bank payee as an off_ramp after the send and before the notify", () => {
+    const form: RoutingForm = {
+      ruleName: "split",
+      notifyByEmail: true,
+      token: "EURe",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: "" as `0x${string}`, amount: "50", amountUnit: "percent", bank: LANDLORD },
+        { destination: DEST, amount: "10", amountUnit: "EURe" },
+      ],
+    };
+    expect(buildRoutingDsl(form)).toBe(
+      [
+        "rules:",
+        "  split:",
+        "    trigger:",
+        "      type: incoming_tx",
+        '      value: "0.. EURe"',
+        "    actions:",
+        "      - type: send_one",
+        `        to: "${DEST}"`,
+        '        value: "10 EURe"',
+        "      - type: off_ramp",
+        "        to:",
+        "          iban: DE89370400440532013000",
+        "          first_name: Erika",
+        "          last_name: Mustermann",
+        "          country: DE",
+        '        value: "trigger.value * 50%"',
+        "        provider: monerium",
+        "        memo: Rent",
+        "      - type: notify",
+        "        channel: email",
+        '        message: "Your Routing automation fired."',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it.each<RoutingForm>([
+    // Bank payees alone: no send at all, one off_ramp each.
+    {
+      ruleName: "sweep",
+      notifyByEmail: false,
+      token: "EURe",
+      condition: { kind: "any" },
+      recipients: [
+        { destination: "" as `0x${string}`, amount: "100", amountUnit: "EURe", bank: LANDLORD },
+        { destination: "" as `0x${string}`, amount: "25", amountUnit: "percent", bank: SAVINGS },
+      ],
+    },
+    // A batch and a bank payee, on-chain rows first as the builder emits them.
+    {
+      ruleName: "mixed",
+      notifyByEmail: true,
+      token: "EURe",
+      condition: { kind: "below", max: "500" },
+      recipients: [
+        { destination: DEST, amount: "1", amountUnit: "POL" },
+        { destination: DEST, amount: "10", amountUnit: "percent" },
+        { destination: "" as `0x${string}`, amount: "12.34", amountUnit: "EURe", bank: SAVINGS },
+      ],
+    },
+  ])("round-trips $ruleName", (form) => {
+    expect(parseRoutingDsl(buildRoutingDsl(form), "POL")).toEqual(form);
+  });
+
+  const offRampOnly = (value: string) =>
+    [
+      "rules:",
+      "  r:",
+      "    trigger:",
+      "      type: incoming_tx",
+      '      value: "0.. EURe"',
+      "    actions:",
+      "      - type: off_ramp",
+      "        to:",
+      "          iban: DE89370400440532013000",
+      "          first_name: Erika",
+      "          last_name: Mustermann",
+      "          country: DE",
+      `        value: "${value}"`,
+      "        provider: monerium",
+      "",
+    ].join("\n");
+
+  it("reads a lone off_ramp back as a bank payee", () => {
+    expect(parseRoutingDsl(offRampOnly("1500 EURe"), "POL")?.recipients).toEqual([
+      { destination: "", amount: "1500", amountUnit: "EURe", bank: { ...LANDLORD, memo: "" } },
+    ]);
+  });
+
+  it("refuses an off_ramp value in another token, or a bare trigger.value", () => {
+    expect(parseRoutingDsl(offRampOnly("5 USDC"), "POL")).toBeNull();
+    expect(parseRoutingDsl(offRampOnly("trigger.value"), "POL")).toBeNull();
+  });
+
+  it("refuses a send after an off_ramp — the builder never emits that order", () => {
+    const lines = offRampOnly("10 EURe").split("\n");
+    lines.splice(-1, 0, "      - type: send_one", `        to: "${DEST}"`, '        value: "1 EURe"');
+    expect(parseRoutingDsl(lines.join("\n"), "POL")).toBeNull();
+  });
+});
+
 // The one trigger fact a surface that lets a user *write* the document still
 // needs — the asset its balance line is denominated in — for the documents
 // `parseRoutingDsl` refuses outright.

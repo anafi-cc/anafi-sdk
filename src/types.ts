@@ -104,7 +104,8 @@ export type RoutingToken =
   | "xBTC"
   | "wSPYx"
   | "wNVDAx"
-  | "PAXGy";
+  | "PAXGy"
+  | "EURe";
 
 /** What a trigger watching every token answers instead of naming one.
  *
@@ -149,6 +150,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "wSPYx",
   "wNVDAx",
   "PAXGy",
+  "EURe",
 ];
 
 /** Decimals per token symbol, mirroring
@@ -184,6 +186,7 @@ export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   wSPYx: 18,
   wNVDAx: 18,
   PAXGy: 18,
+  EURe: 18,
 };
 
 /**
@@ -204,9 +207,46 @@ export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
  */
 export type RoutingAmountUnit = RoutingToken | "percent";
 
+/** Whose bank account an off-ramp pays, the way the DSL's `off_ramp` `to:`
+ * and Monerium's counterpart name it: a natural person by first and last name
+ * apart, or a company by its registered name. */
+export type BankHolder = { kind: "person"; firstName: string; lastName: string } | { kind: "company"; companyName: string };
+
+/**
+ * The bank account an off-ramp payee is paid into — the `to:` block of the
+ * DSL's `off_ramp` action (`core/dsl/examples/12_off_ramp.yaml`), plus the
+ * transfer's reference line.
+ */
+export interface BankPayee {
+  /** Canonical spelling — uppercase, no spaces — the only one the DSL
+   * accepts. */
+  iban: string;
+  holder: BankHolder;
+  /** ISO 3166-1 alpha-2 country of the account holder. */
+  country: string;
+  /** The SEPA transfer's reference line; `""` for none. */
+  memo: string;
+}
+
+/** The one provider an off-ramp payee is paid through, and the token it
+ * burns: Monerium redeems its own EURe for euros. */
+export const OFF_RAMP_PROVIDER = "monerium";
+export const OFF_RAMP_TOKEN: RoutingToken = "EURe";
+
 /** One payee of a routing rule: where a fire sends, how much, and of what. */
 export interface RoutingRecipient {
+  /** The on-chain address this payee is sent to. Ignored while {@link bank}
+   * is set, but kept rather than cleared, so switching the row back to the
+   * on-chain rail restores the address that was chosen. */
   destination: Hex;
+  /**
+   * Set when this payee is paid off chain instead: the row becomes an
+   * `off_ramp` action through Monerium, which burns the amount in EURe from
+   * the wallet and pays the same number of euros to this bank account by
+   * SEPA. Its {@link amountUnit} is then `EURe` or `"percent"` (a share of an
+   * EURe trigger) — the DSL refuses an off-ramp value in any other token.
+   */
+  bank?: BankPayee;
   /** The number as typed, in whatever {@link amountUnit} says it counts —
    * token display units, or percentage points. `buildRoutingDsl` emits it
    * verbatim inside the `value:` text, which is where the engine parses it. */
@@ -367,6 +407,11 @@ export interface DcaForm {
  * every payee is paid or none is (`core/engine/src/redeem/resolve.rs`).
  * Expressing a split as several one-payee rules instead would lose exactly
  * that guarantee.
+ *
+ * A payee with a {@link RoutingRecipient.bank} is paid by an `off_ramp` action
+ * of its own instead, which the engine places with Monerium beside the
+ * redemption — so the all-or-nothing guarantee covers the on-chain payees
+ * only.
  */
 export interface RoutingForm {
   ruleName: string;

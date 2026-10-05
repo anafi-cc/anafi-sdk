@@ -1,6 +1,19 @@
 import { concat, hexToBytes, isAddress, keccak256, toHex } from "viem";
 import { printRuleDocument, type DslMap } from "./normalLayout";
-import { ANY_WATCHED_TOKEN, ROUTING_TOKENS, type Hex, type RoutingCondition, type RoutingForm, type RoutingRecipient, type RoutingToken, type WatchedAsset } from "./types";
+import {
+  ANY_WATCHED_TOKEN,
+  OFF_RAMP_PROVIDER,
+  OFF_RAMP_TOKEN,
+  ROUTING_TOKENS,
+  type BankHolder,
+  type BankPayee,
+  type Hex,
+  type RoutingCondition,
+  type RoutingForm,
+  type RoutingRecipient,
+  type RoutingToken,
+  type WatchedAsset,
+} from "./types";
 
 /**
  * The alternation a token symbol is recognised by, derived from
@@ -87,8 +100,11 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
  * `trigger.value` carries whichever token arrived, so a `trigger.value * <N>%`
  * payee pays out in that same token.
  *
- * Under `notifyByEmail` the send is followed by {@link emailNotifyAction}
- * with the Routing message ({@link FORM_NOTIFY_MESSAGES}).
+ * A payee with a bank account ({@link RoutingRecipient.bank}) is not part of
+ * the send: each is an `off_ramp` action of its own, emitted after it — see
+ * {@link offRampAction}. Under `notifyByEmail` the actions end with
+ * {@link emailNotifyAction} and the Routing message
+ * ({@link FORM_NOTIFY_MESSAGES}).
  */
 export function buildRoutingDsl(form: RoutingForm): string {
   const trigger: DslMap =
@@ -110,8 +126,11 @@ export function buildRoutingDsl(form: RoutingForm): string {
           // the rule fires on any token the chain carries, native coin included.
           { type: "incoming_tx" }
         : { type: "incoming_tx", value: valueRangeText(form.condition, form.token) };
+  const onChain = form.recipients.filter((r) => !r.bank);
+  const send = onChain.length === 0 ? [] : [sendAction(onChain)];
+  const offRamps = form.recipients.flatMap((r) => (r.bank ? [offRampAction(r, r.bank)] : []));
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.routing)] : [];
-  return printRuleDocument(form.ruleName, { trigger, actions: [sendAction(form), ...notify] });
+  return printRuleDocument(form.ruleName, { trigger, actions: [...send, ...offRamps, ...notify] });
 }
 
 /**
@@ -124,14 +143,40 @@ export function buildRoutingDsl(form: RoutingForm): string {
  * something the rule does not mean, and `send_one` is the shape every existing
  * rule and test already reads.
  */
-function sendAction(form: RoutingForm): DslMap {
-  const [first, ...rest] = form.recipients;
+function sendAction(recipients: readonly RoutingRecipient[]): DslMap {
+  const [first, ...rest] = recipients;
   if (rest.length === 0) {
     return { type: "send_one", to: first.destination, value: tokenAmountOrShareText(first.amount, first.amountUnit) };
   }
   return {
     type: "send_batch",
-    recipients: form.recipients.map((r) => ({ to: r.destination, value: tokenAmountOrShareText(r.amount, r.amountUnit) })),
+    recipients: recipients.map((r) => ({ to: r.destination, value: tokenAmountOrShareText(r.amount, r.amountUnit) })),
+  };
+}
+
+/**
+ * One bank payee as the DSL's `off_ramp` action: Monerium burns the value in
+ * EURe from the wallet and pays the same number of euros to `bank` by SEPA.
+ *
+ * The value keeps the send's two spellings: a literal `"<n> EURe"`, or
+ * `"trigger.value * <n>%"` — which the DSL's typechecker accepts only when the
+ * trigger's range names EURe, since an off-ramp's value must be an amount of
+ * the token its provider redeems (`core/dsl/src/typecheck.rs`).
+ *
+ * One action per payee rather than one for them all: the action has a single
+ * `to:`. The engine places each as its own order
+ * (`core/engine/src/fold.rs`'s `enqueue_off_ramp_action`), apart from the
+ * send's redemption, so a bank payee is not inside a `send_batch`'s
+ * all-or-nothing guarantee.
+ */
+function offRampAction(recipient: RoutingRecipient, bank: BankPayee): DslMap {
+  const holder: DslMap = bank.holder.kind === "person" ? { first_name: bank.holder.firstName, last_name: bank.holder.lastName } : { company_name: bank.holder.companyName };
+  return {
+    type: "off_ramp",
+    provider: OFF_RAMP_PROVIDER,
+    value: tokenAmountOrShareText(recipient.amount, recipient.amountUnit),
+    to: { iban: bank.iban, ...holder, country: bank.country },
+    ...(bank.memo === "" ? {} : { memo: bank.memo }),
   };
 }
 
@@ -178,9 +223,9 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
  * `null` means "this document is not one this form can represent", which is a
  * real and expected answer rather than a failure: the chain accepts any DSL,
  * and a rule hand-authored in the console (multiple rules, a trigger this form
- * has no control for, an action other than one send and the form's own email
- * notify, a token outside {@link RoutingToken}) is a document the form would
- * have to lie about. A
+ * has no control for, an action other than one send, its `off_ramp`s and the
+ * form's own email notify, a token outside {@link RoutingToken}) is a document
+ * the form would have to lie about. A
  * caller must render the plaintext read-only in that case rather than seed a
  * form from a partial parse — seeding from a partial parse would let a user
  * "edit" a rule into something quietly different from what they were shown, and
@@ -240,10 +285,8 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   };
 
   if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/)) return null;
-  // Exactly one action, and it must be one of the two sends this form builds.
-  if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
 
-  const recipients = find(actionLines, /^\s*-\s*type:\s*send_one\s*$/) ? parseSendOne(actionLines) : parseSendBatch(actionLines);
+  const recipients = parseActions(actionLines);
   if (!recipients) return null;
 
   const trigger = parseTrigger(triggerLines, native);
@@ -314,6 +357,61 @@ export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset
   const trigger = parseTrigger(triggerLines, native);
   if (!trigger) return null;
   return trigger.condition.kind === "anyTx" ? ANY_WATCHED_TOKEN : trigger.token;
+}
+
+/**
+ * The payees of a rule's actions: at most one send (`send_one`/`send_batch`),
+ * first, then any number of `off_ramp`s — the order {@link buildRoutingDsl}
+ * emits them in — and at least one payee overall. Each action is read against
+ * its own lines only, so one action's `value:` cannot pose as another's.
+ */
+function parseActions(actionLines: string[]): RoutingForm["recipients"] | null {
+  const blocks: { type: string; lines: string[] }[] = [];
+  for (const line of actionLines) {
+    const head = line.match(/^\s*-\s*type:\s*(\w+)\s*$/);
+    if (head) blocks.push({ type: head[1], lines: [line] });
+    else if (blocks.length > 0) blocks[blocks.length - 1].lines.push(line);
+    else if (line.trim() !== "") return null;
+  }
+  const recipients: RoutingForm["recipients"] = [];
+  for (const [i, block] of blocks.entries()) {
+    let read: RoutingForm["recipients"] | null;
+    if (block.type === "off_ramp") read = parseOffRamp(block.lines);
+    else if (i > 0) return null;
+    else if (block.type === "send_one") read = parseSendOne(block.lines);
+    else if (block.type === "send_batch") read = parseSendBatch(block.lines);
+    else return null;
+    if (!read) return null;
+    recipients.push(...read);
+  }
+  return recipients.length === 0 ? null : recipients;
+}
+
+/** One `off_ramp` action — see {@link offRampAction} — as its bank payee.
+ * Its value must be EURe or a share; the payee's `destination` is blank,
+ * since an off-ramp names no address. A field reads quoted or plain, since
+ * normal text quotes only what needs it; the caller's re-emission check is
+ * what holds the document to the exact spelling. */
+function parseOffRamp(lines: string[]): RoutingForm["recipients"] | null {
+  const pick = (key: string): string | null => {
+    const re = new RegExp(`^\\s*(?:-\\s+)?${key}:\\s*(?:"([^"]*)"|([^"\\s][^"]*?))\\s*$`);
+    const m = lines.map((l) => l.match(re)).find((found) => found);
+    return m ? (m[1] ?? m[2]) : null;
+  };
+  if (pick("provider") !== OFF_RAMP_PROVIDER) return null;
+  const valueText = pick("value");
+  const iban = pick("iban");
+  const country = pick("country");
+  const firstName = pick("first_name");
+  const lastName = pick("last_name");
+  const companyName = pick("company_name");
+  const person = firstName !== null && lastName !== null;
+  if (valueText === null || iban === null || country === null || person === (companyName !== null)) return null;
+  const value = parseTokenAmountOrShareText(valueText);
+  if (!value || (value.amountUnit !== OFF_RAMP_TOKEN && value.amountUnit !== "percent")) return null;
+  const holder: BankHolder = person ? { kind: "person", firstName, lastName } : { kind: "company", companyName: companyName as string };
+  const memo = pick("memo") ?? "";
+  return [{ destination: "" as Hex, ...value, bank: { iban, holder, country, memo } }];
 }
 
 function parseSendOne(actionLines: string[]): RoutingForm["recipients"] | null {
