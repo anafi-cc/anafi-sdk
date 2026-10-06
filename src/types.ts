@@ -1,6 +1,17 @@
 export type Hex = `0x${string}`;
 
 /**
+ * A wallet's DSL identity as `AnafiDslRegistry.commitments(aa)` holds it: the
+ * committed document's commitment and the registry's per-wallet version, which
+ * rises by one on every commit. The registry's "nothing committed" pair
+ * (version 0, the zero hash) is never an `OnChainDsl`; every reader maps it to `null`.
+ */
+export interface OnChainDsl {
+  hash: Hex;
+  version: number;
+}
+
+/**
  * Every chain Anafi names — the values behind {@link Network}, for a caller
  * that enumerates the set or tests a runtime string against it. Rust's
  * `Network::ALL` (`core/common/src/network.rs`) owns the set, and

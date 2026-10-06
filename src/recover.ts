@@ -31,8 +31,11 @@ export interface RecoveredDsl {
   status: RecoveredDslStatus;
   /** The document's YAML plaintext. */
   yaml: string;
-  /** The document's version, as the engine's store numbers it. */
-  version: number;
+  /** The registry version this document landed at; `null` when the engine
+   * adopted it before it recorded versions and the chain has since moved on.
+   * A chain number, never chain identity on its own: match a document to the
+   * chain by {@link RecoveredDsl.commitment}. */
+  version: number | null;
   /** The document's on-chain commitment, `0x` hex — the value to compare
    * against `AnafiDslRegistry.commitments(aa)` before trusting the plaintext. */
   commitment: string | null;

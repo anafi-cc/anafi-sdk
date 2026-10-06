@@ -8,6 +8,7 @@ import {
   type BankHolder,
   type BankPayee,
   type Hex,
+  type OnChainDsl,
   type RoutingCondition,
   type RoutingForm,
   type RoutingRecipient,
@@ -557,28 +558,58 @@ export function dslUploadPayload(salt: Hex, yaml: string): Uint8Array {
   return new Uint8Array([...saltBytes, ...new TextEncoder().encode(yaml)]);
 }
 
-/** The bare lane's tag: a staged push carrying no owner sign-in. */
-const DSL_STAGE_LANE_BARE = 0x00;
+/** The bare lane's tag for a frame that names the parent it was built on. */
+const DSL_STAGE_LANE_BARE_WITH_PARENT = 0x02;
+
+/** Byte length of the parent section: `parent_version` (u64 big-endian) then `parent_hash`. */
+const DSL_STAGE_PARENT_LENGTH = 8 + 32;
 
 /**
  * The sealed bare staged-push preimage:
- * `0x00 || adapter[20] || salt[32] || yaml_utf8`.
+ * `0x02 || adapter[20] || parent_version[u64 be] || parent_hash[32] || salt[32] || yaml_utf8`.
  *
  * The adapter binds the staged attestation to the delegation leg that will
- * carry the matching commit. It is framing only: {@link dslCommitment} remains
- * `keccak256(salt || yaml)`.
+ * carry the matching commit. `parent` is the registry identity the document was
+ * built on, and the engine refuses to attest unless the chain still holds it;
+ * `null` (a wallet's first document) is written as version 0 and the zero hash.
+ * Both are framing only: {@link dslCommitment} remains `keccak256(salt || yaml)`.
  */
-export function dslStagePayload(adapter: Hex, salt: Hex, yaml: string): Uint8Array {
+export function dslStagePayload(adapter: Hex, salt: Hex, yaml: string, parent: OnChainDsl | null): Uint8Array {
   if (!isAddress(adapter, { strict: false })) {
     throw new Error(`adapter must be a 20-byte address, got "${adapter}"`);
   }
+  if (parent !== null) {
+    if (!Number.isSafeInteger(parent.version) || parent.version < 0) throw new Error(`parent version must be a non-negative integer, got ${parent.version}`);
+    assertBytes32Hex(parent.hash, "parent hash");
+  }
   const document = dslUploadPayload(salt, yaml);
   const adapterBytes = hexToBytes(adapter);
-  const frame = new Uint8Array(1 + adapterBytes.length + document.length);
-  frame[0] = DSL_STAGE_LANE_BARE;
+  const frame = new Uint8Array(1 + adapterBytes.length + DSL_STAGE_PARENT_LENGTH + document.length);
+  frame[0] = DSL_STAGE_LANE_BARE_WITH_PARENT;
   frame.set(adapterBytes, 1);
-  frame.set(document, 1 + adapterBytes.length);
+  const parentOffset = 1 + adapterBytes.length;
+  if (parent !== null) {
+    new DataView(frame.buffer).setBigUint64(parentOffset, BigInt(parent.version));
+    frame.set(hexToBytes(parent.hash), parentOffset + 8);
+  }
+  frame.set(document, parentOffset + DSL_STAGE_PARENT_LENGTH);
   return frame;
+}
+
+/**
+ * The engine refused to attest a staged document because the registry no
+ * longer holds the parent the document was built on: another commit landed
+ * since. `current` is the identity the chain holds now, `null` for a wallet
+ * that has never committed. Redo the document on `current`; it cannot land as is.
+ */
+export class DslStaleParentError extends Error {
+  readonly current: OnChainDsl | null;
+
+  constructor(engineMessage: string, current: OnChainDsl | null) {
+    super(`the engine refused the document: ${engineMessage}`);
+    this.name = "DslStaleParentError";
+    this.current = current;
+  }
 }
 
 /** The on-chain commitment: `keccak256(salt ‖ yaml)`. */

@@ -1,7 +1,9 @@
+import { keccak256, stringToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount, sign } from "viem/accounts";
 import { assertRecoveredTenantValid, assertRecoverResponseSignedByEngine, recoverResponseDigest, type RecoveredUserState } from "../src/recover";
 import type { Hex } from "../src/types";
+import vectors from "./vectors.json";
 
 /**
  * The same state `core/engine/src/sign.rs`'s own `recovered_user_state()`
@@ -127,6 +129,16 @@ describe("recoverResponseDigest", () => {
     };
     const { verified_notification_email: _verifiedNotificationEmail, ...withoutEmail } = empty;
     expect(recoverResponseDigest("n", empty)).not.toBe(recoverResponseDigest("n", withoutEmail));
+  });
+
+  it("reproduces the engine's bytes for a document whose registry version is unknown", () => {
+    // `json` is what serde emits for a state whose `version` is `None`, generated
+    // by `core/client/tests/vectors.rs`. The digest is keccak over the nonce and
+    // exactly those bytes, so re-encoding the parsed reply must give them back.
+    const { json } = vectors.recoverReplyNullVersion;
+    const state = JSON.parse(json) as RecoveredUserState;
+    expect(state.dsl?.version).toBeNull();
+    expect(recoverResponseDigest("nonce-a", state)).toBe(keccak256(stringToHex(`nonce-a${json}`)));
   });
 });
 

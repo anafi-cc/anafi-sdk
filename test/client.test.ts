@@ -5,10 +5,11 @@ import { SAFE_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiPublicClient } from "../src/client";
 import { predictSafeAddress } from "../src/safe";
-import { dslCommitment } from "../src/dsl";
+import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
 import type { Hex } from "../src/types";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
 import { openRequestAndSealReply } from "./channelHarness";
+import vectors from "./vectors.json";
 
 const SAFE = `0x${"aa".repeat(20)}` as Hex;
 const EOA = `0x${"ee".repeat(20)}` as Hex;
@@ -116,7 +117,7 @@ describe("Safe sponsored orchestration", () => {
   it("rejects a wrong-adapter stage echo before requesting an owner signature", async () => {
     const fetchImpl = routedFetch({ "/dsl/commit/stage": staged(OTHER_ADAPTER) });
     const { client, wallet } = makeClient(safePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).rejects.toThrow(/echoed adapter/);
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow(/echoed adapter/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -126,7 +127,7 @@ describe("Safe sponsored orchestration", () => {
       "/safe/sponsor_exec": { txHash: "0xdead", success: false },
     });
     const { client } = makeClient(safePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).resolves.toEqual({
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).resolves.toEqual({
       txHash: "0xdead",
       kind: "inner_reverted",
       warnings: [],
@@ -136,7 +137,7 @@ describe("Safe sponsored orchestration", () => {
   it("propagates a module-state RPC failure rather than treating it as disabled", async () => {
     const fetchImpl = routedFetch({});
     const { client, wallet } = makeClient(safePublicClient({ moduleError: new Error("rpc unavailable") }), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).rejects.toThrow("rpc unavailable");
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow("rpc unavailable");
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -212,7 +213,7 @@ describe("Safe sponsored orchestration", () => {
     const fetchImpl = routedFetch({ "/api/wallets/provision": { aa: provisionedElsewhere, accountKind: "safe_module", kind: "deployed" } });
     const { client, wallet } = makeClient(publicClient, fetchImpl);
     const predicted = await client.predictSafe(EOA);
-    await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })).rejects.toThrow(/provisioning returned/);
+    await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow(/provisioning returned/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 });
@@ -251,40 +252,129 @@ describe("recover request binding", () => {
 });
 
 describe("sealed staging refusals", () => {
-  async function clientRefusedWith(reason?: string) {
+  const EMAIL_REFUSAL_MESSAGE = "the document names an email this wallet has not verified";
+
+  /** A client whose stage relay opens each push as the engine and answers `status` with `refusal` sealed. */
+  async function clientRefusedWith(refusal: string, status: number) {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePublicKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
+    const stagedFrames: Uint8Array[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (!url.endsWith("/dsl/commit/stage")) throw new Error(`unrouted fetch ${url}`);
       const body = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
-      const refusal = { message: "the document names an email this wallet has not verified", ...(reason === undefined ? {} : { reason }) };
-      const exchange = await openRequestAndSealReply(
-        keyPair.privateKey,
-        body.sealed,
-        dslSealInfo("anvil", SAFE),
-        new TextEncoder().encode(JSON.stringify(refusal)),
-      );
-      return jsonResponse({ error: "invalid_dsl", sealed_error: exchange.response }, 422);
+      const exchange = await openRequestAndSealReply(keyPair.privateKey, body.sealed, dslSealInfo("anvil", SAFE), new TextEncoder().encode(refusal));
+      stagedFrames.push(exchange.request);
+      return jsonResponse({ error: "invalid_dsl", sealed_error: exchange.response }, status);
     }) as unknown as typeof fetch;
-    return makeClient(safePublicClient({ engineEncKey: enginePublicKey }), fetchImpl).client;
+    const { client, wallet } = makeClient(safePublicClient({ engineEncKey: enginePublicKey }), fetchImpl);
+    return { client, wallet, stagedFrames };
+  }
+
+  function emailRefusal(reason?: string): string {
+    return JSON.stringify({ message: EMAIL_REFUSAL_MESSAGE, ...(reason === undefined ? {} : { reason }) });
   }
 
   it("throws the exported email-verification error for the typed refusal reason", async () => {
-    const client = await clientRefusedWith("notification_email_not_verified");
+    const { client } = await clientRefusedWith(emailRefusal("notification_email_not_verified"), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(NotificationEmailNotVerifiedError);
-    expect((error as Error).message).toContain("the document names an email this wallet has not verified");
+    expect((error as Error).message).toContain(EMAIL_REFUSAL_MESSAGE);
   });
 
   it("leaves every untyped staging refusal on the existing plain-Error path", async () => {
-    const client = await clientRefusedWith();
+    const { client } = await clientRefusedWith(emailRefusal(), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(NotificationEmailNotVerifiedError);
-    expect((error as Error).message).toContain("the document names an email this wallet has not verified");
+    expect(error).not.toBeInstanceOf(DslStaleParentError);
+    expect((error as Error).message).toContain(EMAIL_REFUSAL_MESSAGE);
+  });
+
+  it("seals the parent the caller built on into the staged frame", async () => {
+    const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
+    const { client, stagedFrames } = await clientRefusedWith(emailRefusal(), 422);
+    await client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent }).catch(() => undefined);
+    expect(bytesToHex(stagedFrames[0])).toBe(bytesToHex(dslStagePayload(SAFE_ADAPTER, SALT, YAML, parent)));
+  });
+
+  it("types a 409 stale-parent refusal with the chain's current document, before any owner prompt", async () => {
+    const { json, currentHash, currentVersion } = vectors.dslStageRefusalStaleParent;
+    const { client, wallet } = await clientRefusedWith(json, 409);
+    const error = await client
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DslStaleParentError);
+    expect((error as DslStaleParentError).current).toEqual({ hash: currentHash, version: Number(currentVersion) });
+    expect((error as Error).message).toContain("the automation changed since this document was built");
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  it("reads a stale-parent refusal naming no document as a wallet that never committed", async () => {
+    const { client } = await clientRefusedWith(vectors.dslStageRefusalStaleParent.noDocumentJson, 409);
+    const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
+    const error = await client
+      .armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent })
+      .then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DslStaleParentError);
+    expect((error as DslStaleParentError).current).toBeNull();
+  });
+});
+
+describe("readDslCommitmentAt", () => {
+  it("reads the registry at the block it reports, and maps an uncommitted wallet to null", async () => {
+    const commitment = { hash: `0x${"5a".repeat(32)}` as Hex, version: 4 };
+    const readBlocks: (bigint | undefined)[] = [];
+    const publicClient: AnafiPublicClient = {
+      ...safePublicClient(),
+      getBlockNumber: vi.fn().mockResolvedValue(812n),
+      readContract: vi.fn(async ({ functionName, args, blockNumber }) => {
+        if (functionName !== "commitments") throw new Error(`unexpected read ${functionName}`);
+        readBlocks.push(blockNumber);
+        return args?.[0] === SAFE ? [commitment.hash, BigInt(commitment.version)] : [`0x${"00".repeat(32)}`, 0n];
+      }) as unknown as AnafiPublicClient["readContract"],
+    };
+    const { client } = makeClient(publicClient, routedFetch({}));
+    await expect(client.readDslCommitmentAt(SAFE)).resolves.toEqual({ dsl: commitment, block: 812n });
+    await expect(client.readDslCommitmentAt(EOA)).resolves.toEqual({ dsl: null, block: 812n });
+    expect(readBlocks).toEqual([812n, 812n]);
+  });
+});
+
+describe("readEngineSyncedHeight", () => {
+  /** A client whose `GET /health/deep` answers `body` with `status`, or fails with `failure`. */
+  function clientAnsweringHealth(answer: { status: number; body: unknown } | { failure: Error }) {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("http://backend/health/deep");
+      expect(init?.method ?? "GET").toBe("GET");
+      if ("failure" in answer) throw answer.failure;
+      return new Response(typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body), { status: answer.status });
+    }) as unknown as typeof fetch;
+    return makeClient(safePublicClient(), fetchImpl).client;
+  }
+
+  it("reads the engine's fold cursor from the deep health body", async () => {
+    const client = clientAnsweringHealth({ status: 200, body: { status: "ok", engine: { reachable: true, synced_block_height: 4812 } } });
+    await expect(client.readEngineSyncedHeight()).resolves.toBe(4812n);
+  });
+
+  it("answers null, never a height, for every reply that does not carry one", async () => {
+    const answers = [
+      { status: 200, body: { engine: { reachable: true, synced_block_height: null } } },
+      { status: 200, body: { engine: { reachable: false } } },
+      { status: 200, body: { status: "ok" } },
+      { status: 200, body: { engine: { synced_block_height: -1 } } },
+      { status: 200, body: { engine: { synced_block_height: 1.5 } } },
+      { status: 200, body: { engine: { synced_block_height: "4812" } } },
+      { status: 200, body: "not json" },
+      { status: 503, body: { status: "degraded", engine: { reachable: true, synced_block_height: 4812 } } },
+      { failure: new TypeError("Failed to fetch") },
+    ];
+    for (const answer of answers) {
+      await expect(clientAnsweringHealth(answer).readEngineSyncedHeight()).resolves.toBeNull();
+    }
   });
 });

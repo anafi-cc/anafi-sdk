@@ -6,7 +6,7 @@ import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, FORM
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
 import { ANY_WATCHED_TOKEN } from "../src/types";
-import type { DcaForm, RoutingForm, RoutingToken, SwapForm } from "../src/types";
+import type { DcaForm, Hex, OnChainDsl, RoutingForm, RoutingToken, SwapForm } from "../src/types";
 
 describe("dslCommitment", () => {
   it("matches the Rust vector", () => {
@@ -85,25 +85,45 @@ describe("dslUploadPayload", () => {
 });
 
 describe("dslStagePayload", () => {
-  it("matches the generated adapter-bound bare-frame vector", () => {
-    const { adapter, saltHex, yaml, expected } = vectors.dslStagePayload;
-    expect(bytesToHex(dslStagePayload(adapter as `0x${string}`, saltHex as `0x${string}`, yaml))).toBe(expected);
+  /** The parent a vector entry names, as the SDK's identity: `(0, zero)` is no document. */
+  function vectorParent(entry: { parentVersion: string; parentHash: string }): OnChainDsl | null {
+    return entry.parentVersion === "0" ? null : { hash: entry.parentHash as Hex, version: Number(entry.parentVersion) };
+  }
+
+  it("matches the generated bare-frame vector built on a parent", () => {
+    const entry = vectors.dslStagePayload;
+    expect(bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, vectorParent(entry)))).toBe(entry.expected);
   });
 
-  it("frames adapter, salt and YAML without changing the commitment preimage", () => {
-    const { adapter, saltHex, yaml } = vectors.dslStagePayload;
-    const staged = dslStagePayload(adapter as `0x${string}`, saltHex as `0x${string}`, yaml);
-    expect(staged[0]).toBe(0x00);
-    expect(bytesToHex(staged.slice(1, 21))).toBe(adapter);
-    expect(bytesToHex(staged.slice(21, 53))).toBe(saltHex);
-    expect(new TextDecoder().decode(staged.slice(53))).toBe(yaml);
-    expect(dslCommitment(saltHex as `0x${string}`, yaml)).toBe(vectors.dslCommitment.expected);
+  it("encodes no parent as version 0 and the zero hash, matching the generated vector", () => {
+    const entry = vectors.dslStagePayloadNoParent;
+    expect(vectorParent(entry)).toBeNull();
+    expect(bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, null))).toBe(entry.expected);
   });
 
-  it("rejects malformed adapter and salt before decoding", () => {
+  it("frames adapter, parent, salt and YAML without changing the commitment preimage", () => {
+    const entry = vectors.dslStagePayload;
+    const staged = dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, vectorParent(entry));
+    expect(staged[0]).toBe(0x02);
+    expect(bytesToHex(staged.slice(1, 21))).toBe(entry.adapter);
+    expect(new DataView(staged.buffer, staged.byteOffset + 21, 8).getBigUint64(0)).toBe(3n);
+    expect(bytesToHex(staged.slice(29, 61))).toBe(entry.parentHash);
+    expect(bytesToHex(staged.slice(61, 93))).toBe(entry.saltHex);
+    expect(new TextDecoder().decode(staged.slice(93))).toBe(entry.yaml);
+    expect(dslCommitment(entry.saltHex as Hex, entry.yaml)).toBe(vectors.dslCommitment.expected);
+  });
+
+  it("rejects a malformed adapter, salt or parent hash before decoding", () => {
     const { adapter, saltHex } = vectors.dslStagePayload;
-    expect(() => dslStagePayload("0x1111", saltHex as `0x${string}`, "yaml")).toThrow(/adapter/);
-    expect(() => dslStagePayload(adapter as `0x${string}`, "0x1111", "yaml")).toThrow(/salt/);
+    expect(() => dslStagePayload("0x1111", saltHex as Hex, "yaml", null)).toThrow(/adapter/);
+    expect(() => dslStagePayload(adapter as Hex, "0x1111", "yaml", null)).toThrow(/salt/);
+    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: "0x22", version: 1 })).toThrow(/parent hash/);
+  });
+
+  it("refuses a parent version the frame's u64 cannot carry", () => {
+    const { adapter, saltHex, parentHash } = vectors.dslStagePayload;
+    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: -1 })).toThrow(/parent version/);
+    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: 1.5 })).toThrow(/parent version/);
   });
 });
 

@@ -10,7 +10,7 @@ import {
 import { discoverAccounts as fetchAccountSuggestions, type AccountKind, type DiscoverAccountsResponse } from "./accounts";
 import { getActivity, type ActivityItem } from "./activity";
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
-import { assertBytes32Hex, dslCommitment, dslStagePayload } from "./dsl";
+import { assertBytes32Hex, dslCommitment, dslStagePayload, DslStaleParentError } from "./dsl";
 import {
   canonicalNotificationEmail,
   NotificationEmailNotVerifiedError,
@@ -43,7 +43,7 @@ import {
   type SafeTransaction,
 } from "./safe";
 import { dslSealInfo, type SealedEnvelope } from "./seal";
-import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network } from "./types";
+import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network, type OnChainDsl } from "./types";
 
 /** Framework contract addresses used independently of delegation adapters. */
 export interface AnafiClientAddresses {
@@ -102,16 +102,16 @@ export interface DslCommitSubmitResult {
   warnings: string[];
 }
 
-/** The on-chain DSL commitment and per-account version. */
-export interface OnChainDsl {
-  hash: Hex;
-  version: number;
-}
-
 /** Backend relay result for an owner-authorized Safe execution. */
 export interface SponsoredSafeExecResult {
   txHash: Hex;
   success: boolean;
+}
+
+/** A wallet's registry identity together with the block it was read at, so the two describe one chain state. */
+export interface OnChainDslAtBlock {
+  dsl: OnChainDsl | null;
+  block: bigint;
 }
 
 /** Public SDK operations for adapter-bound accounts. */
@@ -122,6 +122,17 @@ export interface AnafiClient {
   readLiveDelegationAdapters(): Promise<DelegationAdapters>;
   readAccountAdapter(aa: Hex): Promise<Hex | null>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
+  /** Reads `commitments(aa)` at the current block, and returns that block with it. */
+  readDslCommitmentAt(aa: Hex): Promise<OnChainDslAtBlock>;
+  /**
+   * The last block the engine's fold has processed, as the backend's
+   * `GET /health/deep` relays it (`engine.synced_block_height`). `null` on
+   * every answer that carries no such height — the backend or the engine hop
+   * unreachable, a degraded `503`, an engine predating the gauge or before its
+   * first fold turn, a malformed body — so a caller never reads an unknown
+   * position as a known one.
+   */
+  readEngineSyncedHeight(): Promise<bigint | null>;
   recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState>;
   /** Requests a one-time code for the canonical form of `email`. */
   requestNotificationEmailCode(params: { aa: Hex; adapter: Hex; email: string; eoa: Hex }): Promise<NotificationEmailCodeRequestReply>;
@@ -141,6 +152,8 @@ export interface AnafiClient {
     adapter: Hex;
     yaml: string;
     salt: Hex;
+    /** The registry identity the document was built on; `null` when built on no document. */
+    parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult>;
   commitDslFromSafe(params: {
@@ -148,6 +161,8 @@ export interface AnafiClient {
     adapter: Hex;
     yaml: string;
     salt: Hex;
+    /** The registry identity the document was built on; `null` when built on no document. */
+    parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult>;
 }
@@ -163,6 +178,8 @@ type StagedDsl = {
 
 const REASONABLE_ATTESTATION_WINDOW_SECS = 3600;
 const REQUEST_TIMEOUT_MS = 180_000;
+/** How long a `GET /health/deep` may take: the backend caps its own engine probe well inside this. */
+const ENGINE_HEALTH_TIMEOUT_MS = 10_000;
 /**
  * How long an email-code sign-in's `Expiration Time` lies after its `Issued At`: the engine's
  * replay guard accepts a sign-in for `anafi_common::REQUEST_TTL_SECS` (300 s) after
@@ -189,6 +206,20 @@ function responseSealed(value: unknown, label: string): SealedResponse {
   const body = responseRecord(value, label);
   if (!isByteArray(body.nonce) || !isByteArray(body.ct)) throw new Error(`${label}: invalid sealed response`);
   return { nonce: body.nonce, ct: body.ct };
+}
+
+/**
+ * Reads a stale-parent refusal's `current_document` — the registry identity the
+ * chain held when the engine refused — mapping an absent or `null` field and
+ * the registry's "nothing committed" pair (version 0) to `null`.
+ */
+function staleParentCurrentDocument(value: unknown, label: string): OnChainDsl | null {
+  if (value === undefined || value === null) return null;
+  const document = responseRecord(value, label);
+  if (!Number.isSafeInteger(document.version) || Number(document.version) < 0) throw new Error(`${label}: invalid version`);
+  const hash = responseHex(document.hash, `${label}.hash`);
+  assertBytes32Hex(hash, `${label}.hash`);
+  return document.version === 0 ? null : { hash, version: Number(document.version) };
 }
 
 function stagedDslResponse(value: unknown): StagedDsl {
@@ -273,11 +304,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
             const message = refusal.message;
             if (typeof message === "string" && message.length > 0) {
               if (refusal.reason === "notification_email_not_verified") throw new NotificationEmailNotVerifiedError(message);
+              if (response.status === 409 && refusal.reason === "stale_parent") {
+                throw new DslStaleParentError(message, staleParentCurrentDocument(refusal.current_document, `POST ${url} current_document`));
+              }
               throw new Error(`the engine refused the document: ${message}`);
             }
           }
         } catch (error) {
-          if (error instanceof NotificationEmailNotVerifiedError) throw error;
+          if (error instanceof NotificationEmailNotVerifiedError || error instanceof DslStaleParentError) throw error;
           if (error instanceof Error && error.message.startsWith("the engine refused")) throw error;
         }
       }
@@ -355,14 +389,39 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     });
   }
 
-  async function readDslCommitment(aa: Hex): Promise<OnChainDsl | null> {
+  async function readDslCommitmentAtBlock(aa: Hex, blockNumber: bigint | undefined): Promise<OnChainDsl | null> {
     const [hash, version] = (await cfg.publicClient.readContract({
       address: cfg.addresses.dslRegistry,
       abi: ANAFI_DSL_REGISTRY_ABI,
       functionName: "commitments",
       args: [aa],
+      ...(blockNumber === undefined ? {} : { blockNumber }),
     })) as [Hex, bigint];
     return version === 0n ? null : { hash, version: Number(version) };
+  }
+
+  async function readDslCommitment(aa: Hex): Promise<OnChainDsl | null> {
+    return readDslCommitmentAtBlock(aa, undefined);
+  }
+
+  async function readDslCommitmentAt(aa: Hex): Promise<OnChainDslAtBlock> {
+    const block = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+    return { dsl: await readDslCommitmentAtBlock(aa, block), block };
+  }
+
+  async function readEngineSyncedHeight(): Promise<bigint | null> {
+    try {
+      const response = await fetchImpl(`${cfg.backendUrl}/health/deep`, { signal: AbortSignal.timeout(ENGINE_HEALTH_TIMEOUT_MS) });
+      if (!response.ok) return null;
+      const body: unknown = await response.json();
+      if (typeof body !== "object" || body === null || !("engine" in body)) return null;
+      const { engine } = body;
+      if (typeof engine !== "object" || engine === null || !("synced_block_height" in engine)) return null;
+      const height = engine.synced_block_height;
+      return typeof height === "number" && Number.isSafeInteger(height) && height >= 0 ? BigInt(height) : null;
+    } catch {
+      return null;
+    }
   }
 
   async function recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState> {
@@ -469,8 +528,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return provisioned;
   }
 
-  async function sealDsl(account: Hex, adapter: Hex, yaml: string, salt: Hex): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
-    return sealRequest(await readEngineEncKey(), dslSealInfo(cfg.network, account), dslStagePayload(adapter, salt, yaml));
+  async function sealDsl(
+    account: Hex,
+    adapter: Hex,
+    yaml: string,
+    salt: Hex,
+    parent: OnChainDsl | null,
+  ): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
+    return sealRequest(await readEngineEncKey(), dslSealInfo(cfg.network, account), dslStagePayload(adapter, salt, yaml, parent));
   }
 
   async function openDslWarnings(secret: ResponseSecret, sealedWarnings: SealedResponse | undefined): Promise<string[]> {
@@ -501,8 +566,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  async function stageDsl(account: Hex, adapter: Hex, yaml: string, salt: Hex): Promise<{ staged: StagedDsl; warnings: string[] }> {
-    const { sealed, secret } = await sealDsl(account, adapter, yaml, salt);
+  async function stageDsl(
+    account: Hex,
+    adapter: Hex,
+    yaml: string,
+    salt: Hex,
+    parent: OnChainDsl | null,
+  ): Promise<{ staged: StagedDsl; warnings: string[] }> {
+    const { sealed, secret } = await sealDsl(account, adapter, yaml, salt, parent);
     const staged = stagedDslResponse(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
     verifyDslEcho("stageDsl", staged, adapter, salt, yaml);
     return { staged, warnings: await openDslWarnings(secret, staged.sealedWarnings) };
@@ -599,10 +670,11 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     adapter: Hex;
     yaml: string;
     salt: Hex;
+    parent: OnChainDsl | null;
     enableAdapter: boolean;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult> {
-    const { staged, warnings } = await stageDsl(params.safe, params.adapter, params.yaml, params.salt);
+    const { staged, warnings } = await stageDsl(params.safe, params.adapter, params.yaml, params.salt, params.parent);
     const commitLeg = buildSafeDslCommitLeg({
       dslRegistry: cfg.addresses.dslRegistry,
       adapter: params.adapter,
@@ -626,6 +698,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     adapter: Hex;
     yaml: string;
     salt: Hex;
+    parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult> {
     if (!(await isWalletDeployed(params.safe))) {
@@ -642,6 +715,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     adapter: Hex;
     yaml: string;
     salt: Hex;
+    parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult> {
     await assertSafeAdapter(params.safe, params.adapter, true);
@@ -659,6 +733,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readLiveDelegationAdapters,
     readAccountAdapter,
     readDslCommitment,
+    readDslCommitmentAt,
+    readEngineSyncedHeight,
     recover,
     requestNotificationEmailCode,
     verifyNotificationEmailCode,
