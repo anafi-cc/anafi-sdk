@@ -5,6 +5,7 @@ import {
   buildRoutingDsl,
   buildSwapDsl,
   documentDestinations,
+  documentHasOffRampAction,
   documentHasNoRules,
   documentNotificationEmail,
   documentWithNotificationEmail,
@@ -226,6 +227,48 @@ describe("documentDestinations", () => {
     const unquoted = "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: 0x1111111111111111111111111111111111111111, value: 1 USDC}\n";
     expect(documentDestinations(unquoted)).toEqual(["0x1111111111111111111111111111111111111111"]);
     expect(documentDestinations("rules: [unclosed")).toBeNull();
+  });
+});
+
+describe("documentHasOffRampAction", () => {
+  const OFF_RAMP = [
+    "rules:",
+    "  pay_rent:",
+    "    trigger: {type: incoming_tx, value: \"100.. EURe\"}",
+    "    actions:",
+    "      - type: send_one",
+    '        to: "0x1111111111111111111111111111111111111111"',
+    '        value: "1 EURe"',
+    "      - {type: off_ramp, provider: monerium, value: trigger.value, to: {iban: DE89370400440532013000, company_name: Acme, country: DE}}",
+    "",
+  ].join("\n");
+
+  it("finds an off_ramp action in any rule, in any layout", () => {
+    expect(documentHasOffRampAction(OFF_RAMP)).toBe(true);
+    const second = `rules:\n  first:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: "0x1111111111111111111111111111111111111111", value: 1 USDC}\n${OFF_RAMP.replace("rules:\n", "")}`;
+    expect(documentHasOffRampAction(second)).toBe(true);
+  });
+
+  // The word in text is not an action: a notify mentioning off_ramp, a rule
+  // or variable named after it, and an off_ramp-shaped map outside `actions`.
+  it("does not take the word off_ramp outside an action's type for one", () => {
+    const mentions = [
+      "variables:",
+      "  off_ramp: \"DE89370400440532013000\"",
+      "rules:",
+      "  off_ramp:",
+      "    trigger: {type: incoming_tx}",
+      "    actions:",
+      '      - {type: notify, channel: email, message: "type: off_ramp — paid by off_ramp"}',
+      "",
+    ].join("\n");
+    expect(documentHasOffRampAction(mentions)).toBe(false);
+    expect(documentHasOffRampAction("global:\n  type: off_ramp\nrules: {}\n")).toBe(false);
+  });
+
+  it("answers false for a document with no rules and for a refused text", () => {
+    expect(documentHasOffRampAction("rules: {}\n")).toBe(false);
+    expect(documentHasOffRampAction("rules: [unclosed")).toBe(false);
   });
 });
 

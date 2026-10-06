@@ -158,6 +158,23 @@ export function documentDestinations(yaml: string): string[] | null {
 }
 
 /**
+ * Whether any rule of the document has an `off_ramp` action — an item of a
+ * rule's `actions` list whose `type` is `off_ramp`. Read off the parsed tree,
+ * so the word inside a string, such as a `notify` message, is not an action.
+ * `false` for a text `normalizeDocument` refuses.
+ */
+export function documentHasOffRampAction(yaml: string): boolean {
+  const normal = normalizeDocument(yaml);
+  if (!normal.ok) return false;
+  const rules = (normalTextValue(normal.text) as { rules?: unknown } | null)?.rules;
+  if (rules === null || typeof rules !== "object") return false;
+  return Object.values(rules).some((rule: unknown) => {
+    const actions = (rule as { actions?: unknown } | null)?.actions;
+    return Array.isArray(actions) && actions.some((action: unknown) => (action as { type?: unknown } | null)?.type === "off_ramp");
+  });
+}
+
+/**
  * The inbox `yaml` names as its `global.notification_email`, spelled as the
  * document spells it — or `null` for a document that names none, names a
  * value that is not a string, or that `normalizeDocument` refuses.
