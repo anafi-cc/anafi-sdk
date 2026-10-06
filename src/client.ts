@@ -644,15 +644,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  /** Seals and stages `yaml` for `account`, re-checks the engine's echo, and opens its sanity findings. */
+  /** Posts a sealed `yaml` stage, re-checks the engine's echo, and opens its sanity findings. */
   async function postDslStage(
     account: Hex,
     adapter: Hex,
     yaml: string,
     salt: Hex,
-    parent: OnChainDsl | null,
+    sealed: SealedEnvelope,
+    secret: ResponseSecret,
   ): Promise<{ reply: StagedDslReply; warnings: string[] }> {
-    const { sealed, secret } = await sealDsl(account, adapter, yaml, salt, parent);
     const reply = stagedDslReply(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
     verifyDslEcho("stageDsl", reply, adapter, salt, yaml);
     return { reply, warnings: await openDslWarnings(secret, reply.sealedWarnings) };
@@ -672,12 +672,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function assertSingleOwnerSafe(safe: Hex, eoa?: Hex): Promise<void> {
-    const threshold = (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" })) as bigint;
+    const thresholdPromise = cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" }) as Promise<bigint>;
+    const isOwnerPromise = eoa
+      ? cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] }) as Promise<boolean>
+      : Promise.resolve(true);
+    const [threshold, isOwner] = await Promise.all([thresholdPromise, isOwnerPromise]);
     if (threshold !== 1n) throw new Error(`Safe ${safe} has threshold ${threshold}; this client can submit only single-owner Safe transactions`);
-    if (eoa) {
-      const isOwner = (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] })) as boolean;
-      if (!isOwner) throw new Error(`${eoa} is not an owner of Safe ${safe}`);
-    }
+    if (!isOwner) throw new Error(`${eoa} is not an owner of Safe ${safe}`);
   }
 
   async function readSafeModules(safe: Hex): Promise<Hex[]> {
@@ -716,8 +717,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!cfg.delegationAdapters.safe || !sameAddress(cfg.delegationAdapters.safe, adapter)) {
       throw new Error(`${adapter} is not this chain's configured Safe adapter`);
     }
-    if (requireLive) await assertAdapterLive(adapter);
-    const blockNumber = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+    const [blockNumber] = await Promise.all([
+      cfg.publicClient.getBlockNumber({ cacheTime: 0 }),
+      requireLive ? assertAdapterLive(adapter) : Promise.resolve(),
+    ]);
     if (!(await accountMatchesSafeAdapter(cfg.publicClient, safe, adapter, blockNumber))) {
       throw new Error(`${safe} is not a Safe admitted by adapter ${adapter}`);
     }
@@ -745,22 +748,24 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function stageDsl(params: StageDslParams): Promise<StagedSafeDsl> {
-    let enableAdapter = false;
-    if (params.write === "arm") {
-      if (!(await isWalletDeployed(params.safe))) {
-        await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
-      }
-      await assertSafeAdapter(params.safe, params.adapter, true);
-      await assertSingleOwnerSafe(params.safe, params.eoa);
-      enableAdapter = !(await readSafeModuleEnabled(params.safe, params.adapter));
-    } else {
-      await assertSafeAdapter(params.safe, params.adapter, true);
-      await assertSingleOwnerSafe(params.safe);
-      if (!(await readSafeModuleEnabled(params.safe, params.adapter))) {
-        throw new Error(`Safe ${params.safe} has not enabled adapter ${params.adapter}`);
-      }
-    }
-    const { reply, warnings } = await postDslStage(params.safe, params.adapter, params.yaml, params.salt, params.parent);
+    const [enableAdapter, { sealed, secret }] = await Promise.all([
+      (async () => {
+        if (params.write === "arm" && !(await isWalletDeployed(params.safe))) {
+          await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
+        }
+        const [, , moduleEnabled] = await Promise.all([
+          assertSafeAdapter(params.safe, params.adapter, true),
+          assertSingleOwnerSafe(params.safe, params.write === "arm" ? params.eoa : undefined),
+          readSafeModuleEnabled(params.safe, params.adapter),
+        ]);
+        if (params.write === "update" && !moduleEnabled) {
+          throw new Error(`Safe ${params.safe} has not enabled adapter ${params.adapter}`);
+        }
+        return params.write === "arm" && !moduleEnabled;
+      })(),
+      sealDsl(params.safe, params.adapter, params.yaml, params.salt, params.parent),
+    ]);
+    const { reply, warnings } = await postDslStage(params.safe, params.adapter, params.yaml, params.salt, sealed, secret);
     return {
       safe: params.safe,
       adapter: params.adapter,

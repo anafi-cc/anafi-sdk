@@ -30,6 +30,15 @@ const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
 const OWNER_SIG = `0x${"66".repeat(65)}` as Hex;
 const SAFE_MODULE_SENTINEL = "0x0000000000000000000000000000000000000001" as Hex;
 
+/** Holds one async test dependency until the scenario explicitly releases it. */
+function buildPromiseBarrier<T>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
@@ -68,7 +77,7 @@ function safePublicClient(
     moduleError,
     deployed = true,
     liveAdapters = [SAFE_ADAPTER, OTHER_ADAPTER],
-    engineEncKey = `0x${"11".repeat(32)}` as Hex,
+    engineEncKey = `0x${"11".repeat(32)}` as Hex
   } = options;
   return {
     readContract: vi.fn(async ({ address, functionName, args }) => {
@@ -170,9 +179,9 @@ describe("Safe sponsored orchestration", () => {
 
   // Sixty modules, the adapter first on the second 50-module page: the one a walk resuming at
   // 1.3.0's `next` would skip.
-  const PAGED_MODULES = Array.from({ length: 60 }, (_, index) =>
-    index === 50 ? SAFE_ADAPTER : getAddress(`0x${"b0".repeat(18)}${index.toString(16).padStart(4, "0")}`),
-  );
+  const PAGED_MODULES = Array.from({ length: 60 }, (_, index) => (
+    index === 50 ? SAFE_ADAPTER : getAddress(`0x${"b0".repeat(18)}${index.toString(16).padStart(4, "0")}`)
+  ));
 
   function disabledPredecessor(fetchImpl: typeof fetch): Hex {
     const [[, init]] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls;
@@ -194,7 +203,7 @@ describe("Safe sponsored orchestration", () => {
     const { client, wallet } = makeClient(safePublicClient({ liveAdapters: [OTHER_ADAPTER] }), routedFetch({}));
 
     await expect(client.disableSafeModule({ safe: SAFE, adapter: SAFE_ADAPTER })).rejects.toThrow(
-      /deployment will not pay for the revoke.*Safe itself.*wallet UI/,
+      /deployment will not pay for the revoke.*Safe itself.*wallet UI/
     );
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
@@ -247,6 +256,52 @@ describe("staging before signing", () => {
     expect(relayed).toHaveLength(1);
     return decodeFunctionData({ abi: SAFE_ABI, data: relayed[0].execTransactionCalldata as Hex }).args[0] as Hex;
   }
+
+  it("starts independent adapter, owner, module, and sealing reads together before staging", async () => {
+    const keyPair = await suite.kem.generateKeyPair();
+    const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
+    const adapterClassificationBarrier = buildPromiseBarrier<Hex | undefined>();
+    const thresholdBarrier = buildPromiseBarrier<bigint>();
+    const ownershipBarrier = buildPromiseBarrier<boolean>();
+    const moduleEnabledBarrier = buildPromiseBarrier<boolean>();
+    const engineKeyBarrier = buildPromiseBarrier<Hex>();
+    const startedReads = new Set<string>();
+    const basePublicClient = safePublicClient({ engineEncKey });
+    const delayedReadContract = vi.fn(async (request: Parameters<AnafiPublicClient["readContract"]>[0]) => {
+      startedReads.add(request.functionName);
+      if (request.functionName === "engineEncKey") return engineKeyBarrier.promise;
+      if (request.functionName === "getThreshold") return thresholdBarrier.promise;
+      if (request.functionName === "isOwner") return ownershipBarrier.promise;
+      if (request.functionName === "isModuleEnabled") return moduleEnabledBarrier.promise;
+      return basePublicClient.readContract(request);
+    });
+    let codeReadCount = 0;
+    const delayedGetCode = vi.fn(async () => {
+      codeReadCount += 1;
+      if (codeReadCount === 1) return SAFE_RUNTIME;
+      startedReads.add("accountMatchesSafeAdapter");
+      return adapterClassificationBarrier.promise;
+    });
+    const publicClient = {
+      ...basePublicClient,
+      readContract: delayedReadContract as unknown as AnafiPublicClient["readContract"],
+      getCode: delayedGetCode,
+    };
+    const { client } = makeClient(publicClient, routedFetch({ "/dsl/commit/stage": staged() }));
+
+    const stagedDocumentPromise = client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "arm" });
+
+    await vi.waitFor(() => {
+      expect(startedReads).toEqual(new Set(["delegationAdapters", "engineEncKey", "getThreshold", "isOwner", "isModuleEnabled", "accountMatchesSafeAdapter"]));
+    });
+    adapterClassificationBarrier.release(SAFE_RUNTIME);
+    thresholdBarrier.release(1n);
+    ownershipBarrier.release(true);
+    moduleEnabledBarrier.release(true);
+    engineKeyBarrier.release(engineEncKey);
+
+    await expect(stagedDocumentPromise).resolves.toMatchObject({ enableAdapter: false });
+  });
 
   it("returns the engine's findings without asking the wallet, and signs only when the staged document is committed", async () => {
     const { client, wallet, relayed } = await stagingClient(false);
@@ -313,7 +368,7 @@ describe("backend failures", () => {
     }) as unknown as typeof fetch;
     const { client } = makeClient(safePublicClient(), fetchImpl);
 
-    const error = await client.provisionWallet(EOA).then(() => null, (caught: unknown) => caught);
+    const error = await client.provisionWallet(EOA).then(() => null, (caught: unknown) => caught,);
 
     expect(error).toBeInstanceOf(BackendRequestError);
     expect((error as BackendRequestError).status).toBeNull();
@@ -325,7 +380,7 @@ describe("recover request binding", () => {
   it("seals the requested wallet inside the recover frame", async () => {
     const engineKeyPair = await suite.kem.generateKeyPair();
     const engineEncKey = bytesToHex(
-      new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey)),
+      new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey))
     );
     let openedRequest: Record<string, unknown> | undefined;
     const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -343,12 +398,12 @@ describe("recover request binding", () => {
     }) as unknown as typeof fetch;
     const { client, wallet } = makeClient(
       safePublicClient({ engineEncKey }),
-      fetchImpl,
+      fetchImpl
     );
     wallet.signMessage.mockResolvedValue(OWNER_SIG);
 
     await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(
-      "request captured",
+      "request captured"
     );
     expect(openedRequest).toMatchObject({ aa: SAFE, signature: OWNER_SIG });
   });
