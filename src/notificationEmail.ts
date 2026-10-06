@@ -1,4 +1,5 @@
 import { getAddress, hexToBytes, isAddress, keccak256, toBytes } from "viem";
+import { DslStageRefusedError } from "./backendErrors";
 import { responseRecord } from "./responseRecord";
 import { renderSiweMessage } from "./siwe";
 import type { Hex } from "./types";
@@ -183,10 +184,14 @@ export function readNotificationEmailCodeVerifyReply(value: unknown): Notificati
   return { aa, email, outcome: parsed };
 }
 
-/** A staged document names a notification email other than this wallet's verified inbox. */
-export class NotificationEmailNotVerifiedError extends Error {
-  constructor(engineMessage: string) {
-    super(`the engine refused the document: ${engineMessage}`);
+/**
+ * The engine refused to stage a document because it names a notification
+ * email other than this wallet's verified inbox. A {@link DslStageRefusedError}
+ * like every other staging refusal, so `refusal` is the engine's own reason.
+ */
+export class NotificationEmailNotVerifiedError extends DslStageRefusedError {
+  constructor(params: { route: string; status: number; responseText: string; refusal: string }) {
+    super(params);
     this.name = "NotificationEmailNotVerifiedError";
   }
 }

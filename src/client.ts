@@ -9,6 +9,7 @@ import {
 } from "./adapters";
 import { discoverAccounts as fetchAccountSuggestions, type AccountKind, type DiscoverAccountsResponse } from "./accounts";
 import { getActivity, type ActivityItem } from "./activity";
+import { BackendRequestError, DslStageRefusedError } from "./backendErrors";
 import { CONFIDENTIAL_CALL_REQUEST_INFO, openResponse, sealRequest, type ResponseSecret, type SealedResponse } from "./channel";
 import { assertBytes32Hex, dslCommitment, dslStagePayload, DslStaleParentError } from "./dsl";
 import {
@@ -99,6 +100,40 @@ export interface ProvisionWalletResult {
 export interface DslCommitSubmitResult {
   txHash: Hex;
   kind: "committed" | "inner_reverted";
+}
+
+/**
+ * Which Safe write a document is staged for:
+ * - `arm` — the account's setup: a Safe with no code is provisioned first, and
+ *   the commit enables the adapter in the same transaction while the Safe has
+ *   not enabled it yet;
+ * - `update` — a replacement document over an adapter the Safe has already
+ *   enabled: the commit alone, the grant untouched.
+ */
+export type DslWrite = "arm" | "update";
+
+/** What {@link AnafiClient.stageDsl} stages: the document and the Safe write it is for. */
+export type StageDslParams = { safe: Hex; adapter: Hex; yaml: string; salt: Hex; parent: OnChainDsl | null } & ({ write: "arm"; eoa: Hex } | { write: "update" });
+
+/**
+ * A document the engine has staged for a Safe, with everything committing it
+ * needs and the engine's sanity findings about it. Nothing has been signed: a
+ * staged document commits only through {@link AnafiClient.commitStagedDsl}.
+ */
+export interface StagedSafeDsl {
+  safe: Hex;
+  adapter: Hex;
+  yaml: string;
+  salt: Hex;
+  /** `keccak256(salt ‖ yaml)`, as the engine echoed it and this client re-derived it. */
+  commitment: Hex;
+  engineSig: Hex;
+  /** The deadline until which the engine's attestation can be committed, in
+   * Unix seconds (the stage reply's `attestationValidUntil`). */
+  attestationValidUntilUnixSeconds: number;
+  /** Whether the commit enables the adapter in the same Safe transaction. */
+  enableAdapter: boolean;
+  /** The engine's sanity findings, verbatim and in its order; empty for a clean document. */
   warnings: string[];
 }
 
@@ -146,6 +181,21 @@ export interface AnafiClient {
   readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
   enableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
   disableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
+  /**
+   * Stages `yaml` for `write` and opens the engine's sanity findings, raising
+   * no wallet prompt. An `arm` provisions a predicted Safe with no code first.
+   * Refuses a Safe or adapter the write cannot go to before staging, and an
+   * engine refusal as {@link DslStageRefusedError}.
+   */
+  stageDsl(params: StageDslParams): Promise<StagedSafeDsl>;
+  /**
+   * Has the Safe's owner sign one `SafeTx` committing `staged` — batched with
+   * `enableModule` when `staged.enableAdapter` — and relays it. One prompt,
+   * reported through `onStep`. Refuses a staged document whose attestation has
+   * lapsed: stage it again.
+   */
+  commitStagedDsl(params: { staged: StagedSafeDsl; onStep?: (step: "safe") => void }): Promise<DslCommitSubmitResult>;
+  /** {@link AnafiClient.stageDsl} for `arm`, then {@link AnafiClient.commitStagedDsl}. */
   armSafe(params: {
     safe: Hex;
     eoa: Hex;
@@ -156,6 +206,7 @@ export interface AnafiClient {
     parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
   }): Promise<DslCommitSubmitResult>;
+  /** {@link AnafiClient.stageDsl} for `update`, then {@link AnafiClient.commitStagedDsl}. */
   commitDslFromSafe(params: {
     safe: Hex;
     adapter: Hex;
@@ -167,7 +218,8 @@ export interface AnafiClient {
   }): Promise<DslCommitSubmitResult>;
 }
 
-type StagedDsl = {
+/** The stage route's success reply, read rather than cast. */
+type StagedDslReply = {
   adapter: Hex;
   commitment: Hex;
   engineSig: Hex;
@@ -222,7 +274,7 @@ function staleParentCurrentDocument(value: unknown, label: string): OnChainDsl |
   return document.version === 0 ? null : { hash, version: Number(document.version) };
 }
 
-function stagedDslResponse(value: unknown): StagedDsl {
+function stagedDslReply(value: unknown): StagedDslReply {
   const body = responseRecord(value, "stageDsl");
   if (typeof body.adapter !== "string" || !isAddress(body.adapter, { strict: false })) {
     throw new Error(`stageDsl: invalid adapter ${JSON.stringify(body.adapter)}`);
@@ -283,39 +335,65 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   assertNetworkMatchesChainId(cfg.network, cfg.chainId);
   const fetchImpl = cfg.fetchImpl ?? fetch;
 
+  /** The engine's sealed staging refusal inside a failed reply's body, opened, or `null` when the body carries none this request can open. */
+  async function openDslStageRefusal(
+    responseSecret: ResponseSecret,
+    text: string,
+    url: string,
+  ): Promise<{ message: string; reason: unknown; currentDocument: unknown } | null> {
+    try {
+      const parsed = responseRecord(JSON.parse(text) as unknown, `POST ${url} error`);
+      if (parsed.error !== "invalid_dsl" || parsed.sealed_error === undefined) return null;
+      const opened = await openResponse(responseSecret, responseSealed(parsed.sealed_error, `POST ${url} sealed_error`));
+      const refusal = responseRecord(JSON.parse(new TextDecoder().decode(opened)) as unknown, `POST ${url} opened error`);
+      return typeof refusal.message === "string" && refusal.message.length > 0
+        ? { message: refusal.message, reason: refusal.reason, currentDocument: refusal.current_document }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * POSTs `body` and answers the parsed reply. A request that gets no answer,
+   * or a non-success one, is a {@link BackendRequestError} carrying the
+   * status (`null` for no answer); a sealed staging refusal `responseSecret`
+   * opens is a {@link DslStageRefusedError} (a
+   * {@link NotificationEmailNotVerifiedError} for that typed reason). A
+   * failure to read a non-success body, or to parse a success one as JSON,
+   * throws as it was raised.
+   */
   async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
     const url = `${cfg.backendUrl}${path}`;
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const route = `POST ${url}`;
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new BackendRequestError({
+        route,
+        status: null,
+        responseText: "",
+        message: `${route} failed: ${error instanceof Error ? error.message : String(error)}`,
+        cause: error,
+      });
+    }
     if (!response.ok) {
       const text = await response.text();
-      if (responseSecret) {
-        try {
-          const decoded: unknown = JSON.parse(text);
-          const parsed = responseRecord(decoded, `POST ${url} error`);
-          if (parsed.error === "invalid_dsl" && parsed.sealed_error !== undefined) {
-            const opened = await openResponse(responseSecret, responseSealed(parsed.sealed_error, `POST ${url} sealed_error`));
-            const openedBody: unknown = JSON.parse(new TextDecoder().decode(opened));
-            const refusal = responseRecord(openedBody, `POST ${url} opened error`);
-            const message = refusal.message;
-            if (typeof message === "string" && message.length > 0) {
-              if (refusal.reason === "notification_email_not_verified") throw new NotificationEmailNotVerifiedError(message);
-              if (response.status === 409 && refusal.reason === "stale_parent") {
-                throw new DslStaleParentError(message, staleParentCurrentDocument(refusal.current_document, `POST ${url} current_document`));
-              }
-              throw new Error(`the engine refused the document: ${message}`);
-            }
-          }
-        } catch (error) {
-          if (error instanceof NotificationEmailNotVerifiedError || error instanceof DslStaleParentError) throw error;
-          if (error instanceof Error && error.message.startsWith("the engine refused")) throw error;
+      const refusal = responseSecret ? await openDslStageRefusal(responseSecret, text, url) : null;
+      if (refusal) {
+        if (response.status === 409 && refusal.reason === "stale_parent") {
+          throw new DslStaleParentError(refusal.message, staleParentCurrentDocument(refusal.currentDocument, `POST ${url} current_document`));
         }
+        const params = { route, status: response.status, responseText: text, refusal: refusal.message };
+        throw refusal.reason === "notification_email_not_verified" ? new NotificationEmailNotVerifiedError(params) : new DslStageRefusedError(params);
       }
-      throw new Error(`POST ${url} failed: ${response.status} ${text}`);
+      throw new BackendRequestError({ route, status: response.status, responseText: text });
     }
     return response.json();
   }
@@ -551,7 +629,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  function verifyDslEcho(label: string, staged: StagedDsl, adapter: Hex, salt: Hex, yaml: string): void {
+  function verifyDslEcho(label: string, staged: StagedDslReply, adapter: Hex, salt: Hex, yaml: string): void {
     if (!sameAddress(staged.adapter, adapter)) {
       throw new Error(`${label}: engine echoed adapter ${staged.adapter}, not requested adapter ${adapter}`);
     }
@@ -566,17 +644,18 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  async function stageDsl(
+  /** Seals and stages `yaml` for `account`, re-checks the engine's echo, and opens its sanity findings. */
+  async function postDslStage(
     account: Hex,
     adapter: Hex,
     yaml: string,
     salt: Hex,
     parent: OnChainDsl | null,
-  ): Promise<{ staged: StagedDsl; warnings: string[] }> {
+  ): Promise<{ reply: StagedDslReply; warnings: string[] }> {
     const { sealed, secret } = await sealDsl(account, adapter, yaml, salt, parent);
-    const staged = stagedDslResponse(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
-    verifyDslEcho("stageDsl", staged, adapter, salt, yaml);
-    return { staged, warnings: await openDslWarnings(secret, staged.sealedWarnings) };
+    const reply = stagedDslReply(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
+    verifyDslEcho("stageDsl", reply, adapter, salt, yaml);
+    return { reply, warnings: await openDslWarnings(secret, reply.sealedWarnings) };
   }
 
   async function readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean> {
@@ -665,65 +744,53 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return sponsorSafeExec(params.safe, buildSafeCallTransaction(leg.target, leg.calldata, await readSafeNonce(params.safe)));
   }
 
-  async function submitSafeDsl(params: {
-    safe: Hex;
-    adapter: Hex;
-    yaml: string;
-    salt: Hex;
-    parent: OnChainDsl | null;
-    enableAdapter: boolean;
-    onStep?: (step: "safe") => void;
-  }): Promise<DslCommitSubmitResult> {
-    const { staged, warnings } = await stageDsl(params.safe, params.adapter, params.yaml, params.salt, params.parent);
+  async function stageDsl(params: StageDslParams): Promise<StagedSafeDsl> {
+    let enableAdapter = false;
+    if (params.write === "arm") {
+      if (!(await isWalletDeployed(params.safe))) {
+        await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
+      }
+      await assertSafeAdapter(params.safe, params.adapter, true);
+      await assertSingleOwnerSafe(params.safe, params.eoa);
+      enableAdapter = !(await readSafeModuleEnabled(params.safe, params.adapter));
+    } else {
+      await assertSafeAdapter(params.safe, params.adapter, true);
+      await assertSingleOwnerSafe(params.safe);
+      if (!(await readSafeModuleEnabled(params.safe, params.adapter))) {
+        throw new Error(`Safe ${params.safe} has not enabled adapter ${params.adapter}`);
+      }
+    }
+    const { reply, warnings } = await postDslStage(params.safe, params.adapter, params.yaml, params.salt, params.parent);
+    return {
+      safe: params.safe,
+      adapter: params.adapter,
+      yaml: params.yaml,
+      salt: params.salt,
+      commitment: reply.commitment,
+      engineSig: reply.engineSig,
+      attestationValidUntilUnixSeconds: reply.attestationValidUntil,
+      enableAdapter,
+      warnings,
+    };
+  }
+
+  async function commitStagedDsl({ staged, onStep }: { staged: StagedSafeDsl; onStep?: (step: "safe") => void }): Promise<DslCommitSubmitResult> {
+    if (staged.attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000)) {
+      throw new Error("commitStagedDsl: the engine's attestation over this staged document has lapsed; stage it again");
+    }
     const commitLeg = buildSafeDslCommitLeg({
       dslRegistry: cfg.addresses.dslRegistry,
-      adapter: params.adapter,
+      adapter: staged.adapter,
       commitment: staged.commitment,
-      validUntil: BigInt(staged.attestationValidUntil),
+      validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
       engineSig: staged.engineSig,
     });
-    const nonce = await readSafeNonce(params.safe);
-    const tx = params.enableAdapter
-      ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(params.safe, params.adapter), commitLeg], nonce)
+    const nonce = await readSafeNonce(staged.safe);
+    const tx = staged.enableAdapter
+      ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
       : buildSafeCallTransaction(commitLeg.target, commitLeg.calldata, nonce);
-    const relayed = await sponsorSafeExec(params.safe, tx, () => safeOnStep(params.onStep, "safe"));
-    return relayed.success
-      ? { txHash: relayed.txHash, kind: "committed", warnings }
-      : { txHash: relayed.txHash, kind: "inner_reverted", warnings };
-  }
-
-  async function armSafe(params: {
-    safe: Hex;
-    eoa: Hex;
-    adapter: Hex;
-    yaml: string;
-    salt: Hex;
-    parent: OnChainDsl | null;
-    onStep?: (step: "safe") => void;
-  }): Promise<DslCommitSubmitResult> {
-    if (!(await isWalletDeployed(params.safe))) {
-      await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
-    }
-    await assertSafeAdapter(params.safe, params.adapter, true);
-    await assertSingleOwnerSafe(params.safe, params.eoa);
-    const enabled = await readSafeModuleEnabled(params.safe, params.adapter);
-    return submitSafeDsl({ ...params, enableAdapter: !enabled });
-  }
-
-  async function commitDslFromSafe(params: {
-    safe: Hex;
-    adapter: Hex;
-    yaml: string;
-    salt: Hex;
-    parent: OnChainDsl | null;
-    onStep?: (step: "safe") => void;
-  }): Promise<DslCommitSubmitResult> {
-    await assertSafeAdapter(params.safe, params.adapter, true);
-    await assertSingleOwnerSafe(params.safe);
-    if (!(await readSafeModuleEnabled(params.safe, params.adapter))) {
-      throw new Error(`Safe ${params.safe} has not enabled adapter ${params.adapter}`);
-    }
-    return submitSafeDsl({ ...params, enableAdapter: false });
+    const relayed = await sponsorSafeExec(staged.safe, tx, () => safeOnStep(onStep, "safe"));
+    return { txHash: relayed.txHash, kind: relayed.success ? "committed" : "inner_reverted" };
   }
 
   return {
@@ -745,7 +812,9 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readSafeModuleEnabled,
     enableSafeModule,
     disableSafeModule,
-    armSafe,
-    commitDslFromSafe,
+    stageDsl,
+    commitStagedDsl,
+    armSafe: async ({ onStep, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "arm" }), onStep }),
+    commitDslFromSafe: async ({ onStep, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "update" }), onStep }),
   };
 }

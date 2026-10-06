@@ -8,6 +8,7 @@ import { predictSafeAddress } from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
 import type { Hex } from "../src/types";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
+import { BackendRequestError, DslStageRefusedError } from "../src/backendErrors";
 import { openRequestAndSealReply } from "./channelHarness";
 import vectors from "./vectors.json";
 
@@ -130,7 +131,6 @@ describe("Safe sponsored orchestration", () => {
     await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).resolves.toEqual({
       txHash: "0xdead",
       kind: "inner_reverted",
-      warnings: [],
     });
   });
 
@@ -218,6 +218,109 @@ describe("Safe sponsored orchestration", () => {
   });
 });
 
+describe("staging before signing", () => {
+  const WARNING = "rule 'payday': pays this wallet itself";
+
+  /** A backend whose engine stages every document with `WARNING` sealed to the pusher, and whose relay lands every Safe call. */
+  async function stagingClient(moduleEnabled: boolean) {
+    const keyPair = await suite.kem.generateKeyPair();
+    const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
+    const relayed: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (url.endsWith("/dsl/commit/stage")) {
+        const findings = new TextEncoder().encode(JSON.stringify({ messages: [WARNING] }));
+        const exchange = await openRequestAndSealReply(keyPair.privateKey, body.sealed as SealedEnvelope, dslSealInfo("anvil", SAFE), findings);
+        return jsonResponse({ ...staged(), sealedWarnings: exchange.response });
+      }
+      if (url.endsWith("/safe/sponsor_exec")) {
+        relayed.push(body);
+        return jsonResponse({ txHash: "0xabc", success: true });
+      }
+      throw new Error(`unrouted fetch ${url}`);
+    }) as unknown as typeof fetch;
+    return { ...makeClient(safePublicClient({ moduleEnabled, engineEncKey }), fetchImpl), relayed };
+  }
+
+  /** The `to` of the one Safe transaction `relayed` carries. */
+  function relayedSafeCallTarget(relayed: Record<string, unknown>[]): Hex {
+    expect(relayed).toHaveLength(1);
+    return decodeFunctionData({ abi: SAFE_ABI, data: relayed[0].execTransactionCalldata as Hex }).args[0] as Hex;
+  }
+
+  it("returns the engine's findings without asking the wallet, and signs only when the staged document is committed", async () => {
+    const { client, wallet, relayed } = await stagingClient(false);
+
+    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "arm" });
+
+    expect(stagedDocument.warnings).toEqual([WARNING]);
+    expect(stagedDocument.commitment).toBe(dslCommitment(SALT, YAML));
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+    expect(relayed).toHaveLength(0);
+
+    await expect(client.commitStagedDsl({ staged: stagedDocument })).resolves.toEqual({ txHash: "0xabc", kind: "committed" });
+    expect(wallet.signTypedData).toHaveBeenCalledOnce();
+    // An arm over a Safe that has not enabled the adapter batches the enable with the commit.
+    expect(relayedSafeCallTarget(relayed)).toBe(MULTI_SEND);
+  });
+
+  it("commits an update as the commit alone, never enabling the adapter again", async () => {
+    const { client, relayed } = await stagingClient(true);
+
+    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" });
+    await client.commitStagedDsl({ staged: stagedDocument });
+
+    expect(stagedDocument.enableAdapter).toBe(false);
+    expect(relayedSafeCallTarget(relayed)).toBe(DSL_REGISTRY);
+  });
+
+  it("refuses to stage an update for a Safe that has not enabled the adapter", async () => {
+    const { client } = await stagingClient(false);
+    await expect(client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" })).rejects.toThrow(
+      /has not enabled adapter/,
+    );
+  });
+
+  it("refuses to commit a staged document whose attestation lapsed, before any prompt", async () => {
+    const { client, wallet } = await stagingClient(true);
+    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" });
+
+    await expect(client.commitStagedDsl({ staged: { ...stagedDocument, attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) - 1 } })).rejects.toThrow(/stage it again/);
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+});
+
+describe("backend failures", () => {
+  it("carries the relay's HTTP status and body", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/dsl/commit/stage")) return jsonResponse(staged());
+      return new Response("could not finish the Safe transaction", { status: 502 });
+    }) as unknown as typeof fetch;
+    const { client } = makeClient(safePublicClient(), fetchImpl);
+
+    const error = await client
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .then(() => null, (caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(BackendRequestError);
+    expect((error as BackendRequestError).status).toBe(502);
+    expect((error as BackendRequestError).responseText).toBe("could not finish the Safe transaction");
+  });
+
+  it("reports a request that got no answer with no status", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
+    const { client } = makeClient(safePublicClient(), fetchImpl);
+
+    const error = await client.provisionWallet(EOA).then(() => null, (caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(BackendRequestError);
+    expect((error as BackendRequestError).status).toBeNull();
+    expect((error as Error).cause).toBeInstanceOf(TypeError);
+  });
+});
+
 describe("recover request binding", () => {
   it("seals the requested wallet inside the recover frame", async () => {
     const engineKeyPair = await suite.kem.generateKeyPair();
@@ -274,24 +377,28 @@ describe("sealed staging refusals", () => {
     return JSON.stringify({ message: EMAIL_REFUSAL_MESSAGE, ...(reason === undefined ? {} : { reason }) });
   }
 
-  it("throws the exported email-verification error for the typed refusal reason", async () => {
+  it("throws the exported email-verification error for the typed refusal reason, keeping the engine's reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal("notification_email_not_verified"), 422);
     const error = await client
       .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(NotificationEmailNotVerifiedError);
-    expect((error as Error).message).toContain(EMAIL_REFUSAL_MESSAGE);
+    expect(error).toBeInstanceOf(DslStageRefusedError);
+    expect((error as NotificationEmailNotVerifiedError).status).toBe(422);
+    expect((error as NotificationEmailNotVerifiedError).refusal).toBe(EMAIL_REFUSAL_MESSAGE);
   });
 
-  it("leaves every untyped staging refusal on the existing plain-Error path", async () => {
+  it("throws every untyped staging refusal as a 422 carrying the engine's own reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal(), 422);
     const error = await client
       .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(DslStageRefusedError);
     expect(error).not.toBeInstanceOf(NotificationEmailNotVerifiedError);
     expect(error).not.toBeInstanceOf(DslStaleParentError);
     expect((error as Error).message).toContain(EMAIL_REFUSAL_MESSAGE);
+    expect((error as DslStageRefusedError).status).toBe(422);
+    expect((error as DslStageRefusedError).refusal).toBe(EMAIL_REFUSAL_MESSAGE);
   });
 
   it("seals the parent the caller built on into the staged frame", async () => {
