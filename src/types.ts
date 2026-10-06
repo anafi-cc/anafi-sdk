@@ -75,8 +75,8 @@ export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "be
 /**
  * A token symbol a routing rule may name — the *on-chain* subset of the DSL's
  * token universe (`core/dsl/src/build.rs`'s `MVP_TOKENS`), mirroring the
- * shared `Token` enum in `core/common/src/token.rs` less Circle's EURC
- * and Monerium's EURe, which no picker offers. A symbol is the token
+ * shared `Token` enum in `core/common/src/token.rs` less Circle's EURC,
+ * which no chain the webapp serves has a contract for. A symbol is the token
  * contract's own `symbol()`, case kept, and names one kind of asset: `xETH`
  * (X Layer), `WETH` (Polygon PoS) and `ETH` (the Ethereum networks' coin) are
  * three tokens. Emit these spellings and no others into a rule's YAML — the
