@@ -207,4 +207,9 @@ describe("assertRecoveredTenantValid", () => {
       assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "parked", adapter: PINNED_STATE.tenant!.adapter, since_block: 1, reason: null } }),
     ).toThrow(/recognised reason/);
   });
+
+  it("accepts a tenant the engine parked at boot", () => {
+    const state = { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, state: "parked" as const, reason: "dsl_unloadable_at_boot" as const } };
+    expect(() => assertRecoveredTenantValid(state)).not.toThrow();
+  });
 });
