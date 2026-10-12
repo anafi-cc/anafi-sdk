@@ -12,7 +12,7 @@
  *
  * Two parts of a document are NOT rules and must survive a form save, or the
  * save silently deletes what a hand author wrote: the **preamble** (the
- * top-level keys above `rules` — `variables:`, `constants:`, `global:`) and
+ * top-level keys above `rules` — `variables:`, `global:`) and
  * the **trailer** (the top-level keys after it, e.g. `agent_envelope:`). Both
  * are carried as normal text. Comments do not survive: the normal layout has
  * none, and the dapp never writes one.

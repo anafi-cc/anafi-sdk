@@ -318,8 +318,8 @@ describe("documentWithNotificationEmail", () => {
   });
 
   it("never reprints an unrelated integer beyond JavaScript's safe range", () => {
-    const yaml = `constants: { SCALE_FACTOR: 9007199254740993 }\nglobal:\n  notification_email: old@example.test\n${RULES}`;
-    const expected = `constants:\n  SCALE_FACTOR: 9007199254740993\nglobal:\n  notification_email: "new@example.test"\n${NORMAL_RULES}`;
+    const yaml = `plugins: { SCALE_FACTOR: 9007199254740993 }\nglobal:\n  notification_email: old@example.test\n${RULES}`;
+    const expected = `plugins:\n  SCALE_FACTOR: 9007199254740993\nglobal:\n  notification_email: "new@example.test"\n${NORMAL_RULES}`;
     expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(expected);
   });
 

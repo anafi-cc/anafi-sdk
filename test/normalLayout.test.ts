@@ -139,7 +139,7 @@ rules:
   });
 
   it("keeps each value and type as serde_yaml reads it", () => {
-    const typed = `constants:
+    const typed = `plugins:
   big: 18446744073709551615
   huge: 340282366920938463463374607431768211456
   address: 0xD8B67F422414ecA7f27195850c172Bfa2B3795e8
@@ -155,7 +155,7 @@ rules:
     -
     - "x"
 `;
-    expect(normal(typed)).toBe(`constants:
+    expect(normal(typed)).toBe(`plugins:
   big: 18446744073709551615
   huge: 340282366920938463463374607431768211456
   address: "0xD8B67F422414ecA7f27195850c172Bfa2B3795e8"
