@@ -32,7 +32,7 @@ export interface RecoveredDsl {
   /** The document's YAML plaintext. */
   yaml: string;
   /** The registry version this document landed at; `null` when the engine
-   * adopted it before it recorded versions and the chain has since moved on.
+   * adopted it before it recorded versions.
    * A chain number, never chain identity on its own: match a document to the
    * chain by {@link RecoveredDsl.commitment}. */
   version: number | null;
