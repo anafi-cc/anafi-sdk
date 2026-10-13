@@ -287,7 +287,7 @@ function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
-function responseHex(value: unknown, label: string): Hex {
+function readResponseHex(value: unknown, label: string): Hex {
   if (typeof value !== "string" || !isHex(value)) throw new Error(`${label}: expected 0x-prefixed hex`);
   return value;
 }
@@ -296,7 +296,7 @@ function isByteArray(value: unknown): value is number[] {
   return Array.isArray(value) && value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255);
 }
 
-function responseSealed(value: unknown, label: string): SealedResponse {
+function readSealedResponse(value: unknown, label: string): SealedResponse {
   const body = responseRecord(value, label);
   if (!isByteArray(body.nonce) || !isByteArray(body.ct)) throw new Error(`${label}: invalid sealed response`);
   return { nonce: body.nonce, ct: body.ct };
@@ -307,24 +307,24 @@ function responseSealed(value: unknown, label: string): SealedResponse {
  * chain held when the engine refused — mapping an absent or `null` field and
  * the registry's "nothing committed" pair (version 0) to `null`.
  */
-function staleParentCurrentDocument(value: unknown, label: string): OnChainDsl | null {
+function readStaleParentCurrentDocument(value: unknown, label: string): OnChainDsl | null {
   if (value === undefined || value === null) return null;
   const document = responseRecord(value, label);
   if (!Number.isSafeInteger(document.version) || Number(document.version) < 0) throw new Error(`${label}: invalid version`);
-  const hash = responseHex(document.hash, `${label}.hash`);
+  const hash = readResponseHex(document.hash, `${label}.hash`);
   assertBytes32Hex(hash, `${label}.hash`);
   return document.version === 0 ? null : { hash, version: Number(document.version) };
 }
 
-function stagedDslReply(value: unknown): StagedDslReply {
+function readStagedDslReply(value: unknown): StagedDslReply {
   const body = responseRecord(value, "stageDsl");
   if (typeof body.adapter !== "string" || !isAddress(body.adapter, { strict: false })) {
     throw new Error(`stageDsl: invalid adapter ${JSON.stringify(body.adapter)}`);
   }
   const adapter = body.adapter as Hex;
-  const commitment = responseHex(body.commitment, "stageDsl.commitment");
+  const commitment = readResponseHex(body.commitment, "stageDsl.commitment");
   assertBytes32Hex(commitment, "stageDsl.commitment");
-  const engineSig = responseHex(body.engineSig, "stageDsl.engineSig");
+  const engineSig = readResponseHex(body.engineSig, "stageDsl.engineSig");
   if (!Number.isSafeInteger(body.dslVersion) || Number(body.dslVersion) < 0) throw new Error("stageDsl: invalid dslVersion");
   if (!Number.isSafeInteger(body.attestationValidUntil) || Number(body.attestationValidUntil) < 0) {
     throw new Error("stageDsl: invalid attestationValidUntil");
@@ -335,27 +335,27 @@ function stagedDslReply(value: unknown): StagedDslReply {
     engineSig,
     dslVersion: Number(body.dslVersion),
     attestationValidUntil: Number(body.attestationValidUntil),
-    ...(body.sealedWarnings === undefined ? {} : { sealedWarnings: responseSealed(body.sealedWarnings, "stageDsl.sealedWarnings") }),
+    ...(body.sealedWarnings === undefined ? {} : { sealedWarnings: readSealedResponse(body.sealedWarnings, "stageDsl.sealedWarnings") }),
   };
 }
 
-function provisionWalletResponse(value: unknown): ProvisionWalletResult {
+function readProvisionWalletResult(value: unknown): ProvisionWalletResult {
   const body = responseRecord(value, "provisionWallet");
   if (typeof body.aa !== "string" || !isAddress(body.aa, { strict: false })) throw new Error("provisionWallet: invalid account address");
   if (body.accountKind !== "safe_module") throw new Error("provisionWallet: invalid account kind");
   if (body.kind !== "deployed" && body.kind !== "already_deployed") throw new Error("provisionWallet: invalid outcome");
   const account = body.aa as Hex;
-  const txHash = body.txHash === undefined ? undefined : responseHex(body.txHash, "provisionWallet.txHash");
+  const txHash = body.txHash === undefined ? undefined : readResponseHex(body.txHash, "provisionWallet.txHash");
   return { aa: account, accountKind: body.accountKind, kind: body.kind, ...(txHash === undefined ? {} : { txHash }) };
 }
 
-function sponsoredSafeExecResponse(value: unknown): SponsoredSafeExecResult {
+function readSponsoredSafeExecResult(value: unknown): SponsoredSafeExecResult {
   const body = responseRecord(value, "safe.sponsor_exec");
   if (typeof body.success !== "boolean") throw new Error("safe.sponsor_exec: invalid success flag");
-  return { txHash: responseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
+  return { txHash: readResponseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
 }
 
-function safeOnStep<Step>(onStep: ((step: Step) => void) | undefined, step: Step): void {
+function invokeStepCallbackSafely<Step>(onStep: ((step: Step) => void) | undefined, step: Step): void {
   if (!onStep) return;
   try {
     onStep(step);
@@ -386,7 +386,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     try {
       const parsed = responseRecord(JSON.parse(text) as unknown, `POST ${url} error`);
       if (parsed.error !== "invalid_dsl" || parsed.sealed_error === undefined) return null;
-      const opened = await openResponse(responseSecret, responseSealed(parsed.sealed_error, `POST ${url} sealed_error`));
+      const opened = await openResponse(responseSecret, readSealedResponse(parsed.sealed_error, `POST ${url} sealed_error`));
       const refusal = responseRecord(JSON.parse(new TextDecoder().decode(opened)) as unknown, `POST ${url} opened error`);
       return typeof refusal.message === "string" && refusal.message.length > 0
         ? { message: refusal.message, reason: refusal.reason, currentDocument: refusal.current_document }
@@ -430,7 +430,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       const refusal = responseSecret ? await openDslStageRefusal(responseSecret, text, url) : null;
       if (refusal) {
         if (response.status === 409 && refusal.reason === "stale_parent") {
-          throw new DslStaleParentError(refusal.message, staleParentCurrentDocument(refusal.currentDocument, `POST ${url} current_document`));
+          throw new DslStaleParentError(refusal.message, readStaleParentCurrentDocument(refusal.currentDocument, `POST ${url} current_document`));
         }
         const params = { route, status: response.status, responseText: text, refusal: refusal.message };
         throw refusal.reason === "notification_email_not_verified" ? new NotificationEmailNotVerifiedError(params) : new DslStageRefusedError(params);
@@ -560,7 +560,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const signature = await cfg.walletClient.signMessage({ account: params.eoa, message: siweMessage });
     const plaintext = new TextEncoder().encode(JSON.stringify({ aa: params.aa, siwe_message: siweMessage, signature }));
     const { sealed, secret } = await sealRequest(await readEngineEncKey(), CONFIDENTIAL_CALL_REQUEST_INFO, plaintext);
-    const sealedResponse = responseSealed(await postJson(`/api/wallets/${params.aa}/recover`, { sealed }), "recover reply");
+    const sealedResponse = readSealedResponse(await postJson(`/api/wallets/${params.aa}/recover`, { sealed }), "recover reply");
     const opened = await openResponse(secret, sealedResponse);
     const payload = JSON.parse(new TextDecoder().decode(opened)) as RecoverResponsePayload;
     await assertRecoverResponseSignedByEngine({
@@ -603,7 +603,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       notificationEmailSealInfo("request_code", cfg.network, params.aa),
       plaintext,
     );
-    const sealedReply = responseSealed(
+    const sealedReply = readSealedResponse(
       await postJson(`/api/wallets/${params.aa}/notification_email/request_code`, { sealed }),
       "notification-email request reply",
     );
@@ -623,7 +623,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       notificationEmailSealInfo("verify_code", cfg.network, params.aa),
       plaintext,
     );
-    const sealedReply = responseSealed(
+    const sealedReply = readSealedResponse(
       await postJson(`/api/wallets/${params.aa}/notification_email/verify_code`, { sealed }),
       "notification-email verify reply",
     );
@@ -633,7 +633,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function provisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
-    return provisionWalletResponse(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
+    return readProvisionWalletResult(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
   }
 
   async function provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult> {
@@ -695,7 +695,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     sealed: SealedEnvelope,
     secret: ResponseSecret,
   ): Promise<{ reply: StagedDslReply; warnings: string[] }> {
-    const reply = stagedDslReply(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
+    const reply = readStagedDslReply(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
     verifyDslEcho("stageDsl", reply, adapter, salt, yaml);
     return { reply, warnings: await openDslWarnings(secret, reply.sealedWarnings) };
   }
@@ -713,7 +713,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "nonce" })) as bigint;
   }
 
-  async function assertSingleOwnerSafe(safe: Hex, eoa?: Hex): Promise<void> {
+  async function assertSingleSignatureSafe(safe: Hex, eoa?: Hex): Promise<void> {
     const thresholdPromise = cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" }) as Promise<bigint>;
     const isOwnerPromise = eoa
       ? cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] }) as Promise<boolean>
@@ -746,7 +746,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function sponsorSafeExec(safe: Hex, tx: SafeTransaction, onStep?: () => void): Promise<SponsoredSafeExecResult> {
     onStep?.();
     const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
-    return sponsoredSafeExecResponse(
+    return readSponsoredSafeExecResult(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
         account: safe,
@@ -770,7 +770,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
   async function enableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult> {
     await assertSafeAdapter(params.safe, params.adapter, true);
-    await assertSingleOwnerSafe(params.safe);
+    await assertSingleSignatureSafe(params.safe);
     const tx = buildSafeCallTransaction(params.safe, buildSafeEnableModuleLeg(params.safe, params.adapter).calldata, await readSafeNonce(params.safe));
     return sponsorSafeExec(params.safe, tx);
   }
@@ -782,7 +782,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         `This deployment will not pay for the revoke because Safe adapter ${params.adapter} is not live. Use the self-funded path instead: disable the module from the Safe itself, for example in its own wallet UI.`,
       );
     }
-    await assertSingleOwnerSafe(params.safe);
+    await assertSingleSignatureSafe(params.safe);
     const predecessor = previousSafeModule(await readSafeModules(params.safe), params.adapter);
     if (!predecessor) throw new Error(`${params.safe} does not have adapter ${params.adapter} enabled`);
     const leg = buildSafeDisableModuleLeg(params.safe, params.adapter, predecessor);
@@ -797,7 +797,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         }
         const [, , moduleEnabled] = await Promise.all([
           assertSafeAdapter(params.safe, params.adapter, true),
-          assertSingleOwnerSafe(params.safe, params.write === "arm" ? params.eoa : undefined),
+          assertSingleSignatureSafe(params.safe, params.write === "arm" ? params.eoa : undefined),
           readSafeModuleEnabled(params.safe, params.adapter),
         ]);
         if (params.write === "update" && !moduleEnabled) {
@@ -836,7 +836,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const tx = staged.enableAdapter
       ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
       : buildSafeCallTransaction(commitLeg.target, commitLeg.calldata, nonce);
-    const relayed = await sponsorSafeExec(staged.safe, tx, () => safeOnStep(onStep, "safe"));
+    const relayed = await sponsorSafeExec(staged.safe, tx, () => invokeStepCallbackSafely(onStep, "safe"));
     return { txHash: relayed.txHash, kind: relayed.success ? "committed" : "inner_reverted" };
   }
 

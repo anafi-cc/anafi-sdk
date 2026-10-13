@@ -24,7 +24,7 @@ const TO_L2_SETUP = `0x${"35".repeat(20)}` as Hex;
 const PROXY_FACTORY = `0x${"32".repeat(20)}` as Hex;
 const MULTI_SEND = `0x${"33".repeat(20)}` as Hex;
 const SAFE_RUNTIME = "0x60016002" as Hex;
-const YAML = "rules: {}";
+const EMPTY_RULES_YAML = "rules: {}";
 const SALT = `0x${"44".repeat(32)}` as Hex;
 const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
 const OWNER_SIG = `0x${"66".repeat(65)}` as Hex;
@@ -53,10 +53,10 @@ function routedFetch(routes: Record<string, unknown | ((body: Record<string, unk
   }) as unknown as typeof fetch;
 }
 
-function staged(adapter: Hex = SAFE_ADAPTER) {
+function makeStagedDslReply(adapter: Hex = SAFE_ADAPTER) {
   return {
     adapter,
-    commitment: dslCommitment(SALT, YAML),
+    commitment: dslCommitment(SALT, EMPTY_RULES_YAML),
     engineSig: ENGINE_SIG,
     dslVersion: 1,
     attestationValidUntil: Math.floor(Date.now() / 1000) + 600,
@@ -125,19 +125,19 @@ function makeClient(publicClient: AnafiPublicClient, fetchImpl: typeof fetch, wa
 
 describe("Safe sponsored orchestration", () => {
   it("rejects a wrong-adapter stage echo before requesting an owner signature", async () => {
-    const fetchImpl = routedFetch({ "/dsl/commit/stage": staged(OTHER_ADAPTER) });
+    const fetchImpl = routedFetch({ "/dsl/commit/stage": makeStagedDslReply(OTHER_ADAPTER) });
     const { client, wallet } = makeClient(safePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow(/echoed adapter/);
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow(/echoed adapter/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
   it("does not report committed when the relayed Safe execution failed internally", async () => {
     const fetchImpl = routedFetch({
-      "/dsl/commit/stage": staged(),
+      "/dsl/commit/stage": makeStagedDslReply(),
       "/safe/sponsor_exec": { txHash: "0xdead", success: false },
     });
     const { client } = makeClient(safePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).resolves.toEqual({
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).resolves.toEqual({
       txHash: "0xdead",
       kind: "inner_reverted",
     });
@@ -146,7 +146,7 @@ describe("Safe sponsored orchestration", () => {
   it("propagates a module-state RPC failure rather than treating it as disabled", async () => {
     const fetchImpl = routedFetch({});
     const { client, wallet } = makeClient(safePublicClient({ moduleError: new Error("rpc unavailable") }), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow("rpc unavailable");
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow("rpc unavailable");
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -222,7 +222,7 @@ describe("Safe sponsored orchestration", () => {
     const fetchImpl = routedFetch({ "/api/wallets/provision": { aa: provisionedElsewhere, accountKind: "safe_module", kind: "deployed" } });
     const { client, wallet } = makeClient(publicClient, fetchImpl);
     const predicted = await client.predictSafe(EOA);
-    await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })).rejects.toThrow(/provisioning returned/);
+    await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow(/provisioning returned/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 });
@@ -240,7 +240,7 @@ describe("staging before signing", () => {
       if (url.endsWith("/dsl/commit/stage")) {
         const findings = new TextEncoder().encode(JSON.stringify({ messages: [WARNING] }));
         const exchange = await openRequestAndSealReply(keyPair.privateKey, body.sealed as SealedEnvelope, dslSealInfo("anvil", SAFE), findings);
-        return jsonResponse({ ...staged(), sealedWarnings: exchange.response });
+        return jsonResponse({ ...makeStagedDslReply(), sealedWarnings: exchange.response });
       }
       if (url.endsWith("/safe/sponsor_exec")) {
         relayed.push(body);
@@ -287,9 +287,9 @@ describe("staging before signing", () => {
       readContract: delayedReadContract as unknown as AnafiPublicClient["readContract"],
       getCode: delayedGetCode,
     };
-    const { client } = makeClient(publicClient, routedFetch({ "/dsl/commit/stage": staged() }));
+    const { client } = makeClient(publicClient, routedFetch({ "/dsl/commit/stage": makeStagedDslReply() }));
 
-    const stagedDocumentPromise = client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "arm" });
+    const stagedDocumentPromise = client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm" });
 
     await vi.waitFor(() => {
       expect(startedReads).toEqual(new Set(["delegationAdapters", "engineEncKey", "getThreshold", "isOwner", "isModuleEnabled", "accountMatchesSafeAdapter"]));
@@ -306,10 +306,10 @@ describe("staging before signing", () => {
   it("returns the engine's findings without asking the wallet, and signs only when the staged document is committed", async () => {
     const { client, wallet, relayed } = await stagingClient(false);
 
-    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "arm" });
+    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm" });
 
     expect(stagedDocument.warnings).toEqual([WARNING]);
-    expect(stagedDocument.commitment).toBe(dslCommitment(SALT, YAML));
+    expect(stagedDocument.commitment).toBe(dslCommitment(SALT, EMPTY_RULES_YAML));
     expect(wallet.signTypedData).not.toHaveBeenCalled();
     expect(relayed).toHaveLength(0);
 
@@ -322,7 +322,7 @@ describe("staging before signing", () => {
   it("commits an update as the commit alone, never enabling the adapter again", async () => {
     const { client, relayed } = await stagingClient(true);
 
-    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" });
+    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" });
     await client.commitStagedDsl({ staged: stagedDocument });
 
     expect(stagedDocument.enableAdapter).toBe(false);
@@ -331,14 +331,14 @@ describe("staging before signing", () => {
 
   it("refuses to stage an update for a Safe that has not enabled the adapter", async () => {
     const { client } = await stagingClient(false);
-    await expect(client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" })).rejects.toThrow(
+    await expect(client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" })).rejects.toThrow(
       /has not enabled adapter/,
     );
   });
 
   it("refuses to commit a staged document whose attestation lapsed, before any prompt", async () => {
     const { client, wallet } = await stagingClient(true);
-    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null, write: "update" });
+    const stagedDocument = await client.stageDsl({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" });
 
     await expect(client.commitStagedDsl({ staged: { ...stagedDocument, attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) - 1 } })).rejects.toThrow(/stage it again/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
@@ -348,13 +348,13 @@ describe("staging before signing", () => {
 describe("backend failures", () => {
   it("carries the relay's HTTP status and body", async () => {
     const fetchImpl = vi.fn(async (url: string) => {
-      if (url.endsWith("/dsl/commit/stage")) return jsonResponse(staged());
+      if (url.endsWith("/dsl/commit/stage")) return jsonResponse(makeStagedDslReply());
       return new Response("could not finish the Safe transaction", { status: 502 });
     }) as unknown as typeof fetch;
     const { client } = makeClient(safePublicClient(), fetchImpl);
 
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(BackendRequestError);
@@ -435,7 +435,7 @@ describe("sealed staging refusals", () => {
   it("throws the exported email-verification error for the typed refusal reason, keeping the engine's reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal("notification_email_not_verified"), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(NotificationEmailNotVerifiedError);
     expect(error).toBeInstanceOf(DslStageRefusedError);
@@ -446,7 +446,7 @@ describe("sealed staging refusals", () => {
   it("throws every untyped staging refusal as a 422 carrying the engine's own reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal(), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(DslStageRefusedError);
     expect(error).not.toBeInstanceOf(NotificationEmailNotVerifiedError);
@@ -459,15 +459,15 @@ describe("sealed staging refusals", () => {
   it("seals the parent the caller built on into the staged frame", async () => {
     const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
     const { client, stagedFrames } = await clientRefusedWith(emailRefusal(), 422);
-    await client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent }).catch(() => undefined);
-    expect(bytesToHex(stagedFrames[0])).toBe(bytesToHex(dslStagePayload(SAFE_ADAPTER, SALT, YAML, parent)));
+    await client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent }).catch(() => undefined);
+    expect(bytesToHex(stagedFrames[0])).toBe(bytesToHex(dslStagePayload(SAFE_ADAPTER, SALT, EMPTY_RULES_YAML, parent)));
   });
 
   it("types a 409 stale-parent refusal with the chain's current document, before any owner prompt", async () => {
     const { json, currentHash, currentVersion } = vectors.dslStageRefusalStaleParent;
     const { client, wallet } = await clientRefusedWith(json, 409);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent: null })
+      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(DslStaleParentError);
     expect((error as DslStaleParentError).current).toEqual({ hash: currentHash, version: Number(currentVersion) });
@@ -479,7 +479,7 @@ describe("sealed staging refusals", () => {
     const { client } = await clientRefusedWith(vectors.dslStageRefusalStaleParent.noDocumentJson, 409);
     const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
     const error = await client
-      .armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: YAML, salt: SALT, parent })
+      .armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent })
       .then(() => null, (caught: unknown) => caught);
     expect(error).toBeInstanceOf(DslStaleParentError);
     expect((error as DslStaleParentError).current).toBeNull();

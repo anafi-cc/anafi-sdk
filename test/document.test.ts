@@ -53,7 +53,7 @@ const DCA: DcaForm = {
 
 /** The three builders' outputs concatenated under one header — the exact
  * document the webapp's assembler produces from three tabs. */
-function assembled(): string {
+function makeMultiRuleDocument(): string {
   const rules = [buildRoutingDsl(ROUTING), buildSwapDsl(SWAP), buildDcaDsl(DCA)].map((yaml) => ({
     name: /^ {2}(\w+):/m.exec(yaml)![1],
     body: ruleBodyOfBuilt(yaml),
@@ -63,7 +63,7 @@ function assembled(): string {
 
 describe("splitDocument / assembleDocument", () => {
   it("splits an assembled three-rule document back into byte-identical builder outputs", () => {
-    const doc = splitDocument(assembled());
+    const doc = splitDocument(makeMultiRuleDocument());
     expect(doc).not.toBeNull();
     expect(doc!.rules.map((r) => r.name)).toEqual([ROUTING.ruleName, SWAP.ruleName, DCA.ruleName]);
     // Each slice re-wrapped is exactly what its builder emits, so the strict

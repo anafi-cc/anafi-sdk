@@ -11,7 +11,7 @@ import type { SealedEnvelope } from "../src/seal";
 import { suite } from "../src/seal";
 
 const RESPONSE_EXPORT_CONTEXT = new TextEncoder().encode("anafi/confidential-call/resp/v1");
-const RESPONSE_KEY_LENGTH = 32;
+const RESPONSE_KEY_LENGTH_BYTES = 32;
 
 /** Opens one SDK request as the engine and seals the raw response bytes under its exported response key. */
 export async function openRequestAndSealReply(
@@ -26,7 +26,7 @@ export async function openRequestAndSealReply(
     info,
   });
   const request = new Uint8Array(await recipient.open(new Uint8Array(envelope.ct)));
-  const responseKey = await recipient.export(RESPONSE_EXPORT_CONTEXT as unknown as ArrayBuffer, RESPONSE_KEY_LENGTH);
+  const responseKey = await recipient.export(RESPONSE_EXPORT_CONTEXT as unknown as ArrayBuffer, RESPONSE_KEY_LENGTH_BYTES);
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const aead = suite.aead.createEncryptionContext(responseKey);
   const ciphertext = new Uint8Array(await aead.seal(nonce, response, new Uint8Array()));

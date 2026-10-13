@@ -78,7 +78,7 @@ export interface SealedEnvelope {
 }
 
 /** X25519 public keys are exactly 32 raw bytes. */
-const X25519_PUBLIC_KEY_LEN = 32;
+const X25519_PUBLIC_KEY_LENGTH_BYTES = 32;
 
 /**
  * Rejects an `enginePubkey` that is not exactly 32 bytes.
@@ -86,8 +86,8 @@ const X25519_PUBLIC_KEY_LEN = 32;
  * Fails before HPKE setup and reports the actual key length.
  */
 function assertX25519PublicKeyBytes(key: Uint8Array): void {
-  if (key.length !== X25519_PUBLIC_KEY_LEN) {
-    throw new Error(`enginePubkey must be ${X25519_PUBLIC_KEY_LEN} bytes, got ${key.length}`);
+  if (key.length !== X25519_PUBLIC_KEY_LENGTH_BYTES) {
+    throw new Error(`enginePubkey must be ${X25519_PUBLIC_KEY_LENGTH_BYTES} bytes, got ${key.length}`);
   }
 }
 

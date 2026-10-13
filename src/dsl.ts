@@ -198,10 +198,10 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
 
   if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/)) return null;
 
-  const recipients = parseActions(actionLines);
+  const recipients = parseRoutingActions(actionLines);
   if (!recipients) return null;
 
-  const trigger = parseTrigger(triggerLines, native);
+  const trigger = parseRoutingTrigger(triggerLines, native);
   if (trigger === null) return null;
 
   const form: RoutingForm = { ruleName, token: trigger.token, condition: trigger.condition, recipients, notifyByEmail };
@@ -245,7 +245,7 @@ export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
   if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
-  const trigger = parseTrigger(triggerLines, native);
+  const trigger = parseRoutingTrigger(triggerLines, native);
   if (!trigger) return null;
   return trigger.condition.kind === "anyTx" ? ANY_WATCHED_TOKEN : trigger.token;
 }
@@ -256,7 +256,7 @@ export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset
  * emits them in — and at least one payee overall. Each action is read against
  * its own lines only, so one action's `value:` cannot pose as another's.
  */
-function parseActions(actionLines: string[]): RoutingForm["recipients"] | null {
+function parseRoutingActions(actionLines: string[]): RoutingForm["recipients"] | null {
   const blocks: { type: string; lines: string[] }[] = [];
   for (const line of actionLines) {
     const head = line.match(/^\s*-\s*type:\s*(\w+)\s*$/);
@@ -350,7 +350,7 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
  * Value-less `anyTx` and `atTime` triggers return `native` as a form
  * placeholder. Neither trigger names a token.
  */
-function parseTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
+function parseRoutingTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
     // Exactly the one-element list the builder emits, the same strictness
     // `parseSwapTrigger` applies: a multi-instant rule is real DSL, but not one

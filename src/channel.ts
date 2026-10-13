@@ -25,7 +25,7 @@ export const CONFIDENTIAL_CALL_REQUEST_INFO = new TextEncoder().encode("anafi/co
 const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
 
 /** Length of the response key exported from the request's HPKE context. */
-const RESPONSE_KEY_LEN = 32;
+const RESPONSE_KEY_LENGTH_BYTES = 32;
 
 /**
  * The wire form of the sealed *response*. No encapsulated key: the response leg
@@ -59,7 +59,7 @@ export async function sealRequest(enginePubkey: Uint8Array, info: Uint8Array, pa
   const recipientPublicKey = await suite.kem.deserializePublicKey(enginePubkey as unknown as ArrayBuffer);
   const sender = await suite.createSenderContext({ recipientPublicKey, info });
   const ct = await sender.seal(payload as unknown as ArrayBuffer);
-  const responseKey = await sender.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LEN);
+  const responseKey = await sender.export(RESPONSE_EXPORT_CTX as unknown as ArrayBuffer, RESPONSE_KEY_LENGTH_BYTES);
   return {
     sealed: { kem_pk: Array.from(new Uint8Array(sender.enc)), ct: Array.from(new Uint8Array(ct)) },
     secret: { responseKey },

@@ -42,7 +42,7 @@ const SAFE_ADDRESS_VECTOR = {
   proxyCreationCode: "0x608060405234801561000f575f80fd5b5060405161016538038061016583398101604081905261002e916100b7565b6001600160a01b0381166100935760405162461bcd60e51b815260206004820152602260248201527f496e76616c69642073696e676c65746f6e20616464726573732070726f766964604482015261195960f21b606482015260840160405180910390fd5b5f80546001600160a01b0319166001600160a01b03929092169190911790556100e4565b5f602082840312156100c7575f80fd5b81516001600160a01b03811681146100dd575f80fd5b9392505050565b6075806100f05f395ff3fe60806040525f5463a619486e5f3560e01c036021578060601b606c5260206060f35b365f80375f80365f845af490503d5f803e80603a573d5ffd5b503d5ff3fea2646970667358221220a8b9057e318412892f07a209caab0e8b966dabc0d6dcb120914b423e136e5f5e64736f6c63430008170033" as Hex,
 };
 
-function enableAndCommitTransaction() {
+function buildSafeEnableAndCommitTransaction() {
   const commit = buildSafeDslCommitLeg({
     dslRegistry: batchVector.dslRegistry as Hex,
     adapter: ADAPTER,
@@ -88,7 +88,7 @@ describe("Safe adapter calls", () => {
 
 describe("Safe enable plus commit", () => {
   it("matches the generated MultiSend bytes and digest", () => {
-    const tx = enableAndCommitTransaction();
+    const tx = buildSafeEnableAndCommitTransaction();
     expect(tx.data).toBe(batchVector.expected);
     expect(tx.operation).toBe(SAFE_OPERATION_DELEGATECALL);
     expect(safeTxSigningHash(SAFE, Number(vectors.safeTxDigest.chainId), tx)).toBe(vectors.safeTxDigest.expected);
@@ -101,7 +101,7 @@ describe("Safe enable plus commit", () => {
 
 describe("Safe owner transaction helpers", () => {
   it("repeats all signed fields in execTransaction calldata", () => {
-    const tx = enableAndCommitTransaction();
+    const tx = buildSafeEnableAndCommitTransaction();
     const signature = `0x${"ab".repeat(65)}` as Hex;
     const decoded = decodeFunctionData({ abi: SAFE_ABI, data: execTransactionCalldata(tx, signature) });
     expect(decoded.args).toEqual([tx.to, tx.value, tx.data, tx.operation, tx.safeTxGas, tx.baseGas, tx.gasPrice, tx.gasToken, tx.refundReceiver, signature]);

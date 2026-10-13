@@ -76,7 +76,7 @@ export interface DiscoverAccountsResponse {
  * handful of chain reads behind one HTTP call, never a receipt wait. */
 const ACCOUNTS_REQUEST_TIMEOUT_MS = 15_000;
 
-async function readJson<T>(fetchImpl: typeof fetch, url: string, init?: RequestInit): Promise<T> {
+async function fetchAccountsJson<T>(fetchImpl: typeof fetch, url: string, init?: RequestInit): Promise<T> {
   const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(ACCOUNTS_REQUEST_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`${init?.method ?? "GET"} ${url} failed: ${res.status} ${await res.text()}`);
@@ -200,7 +200,7 @@ function readAccountSuggestion(row: unknown): AccountSuggestion | null {
  *
  */
 export async function discoverAccounts(backendUrl: string, eoa: Hex, fetchImpl: typeof fetch): Promise<DiscoverAccountsResponse> {
-  const body = await readJson<DiscoverAccountsBody>(fetchImpl, `${backendUrl}/api/accounts/discover?eoa=${eoa}`);
+  const body = await fetchAccountsJson<DiscoverAccountsBody>(fetchImpl, `${backendUrl}/api/accounts/discover?eoa=${eoa}`);
   const { suggestions, everyRowRead } = readAccountSuggestions(body.suggestions);
   const reported = SERIALISED_COMPLETENESS_VALUES.find((serialised) => serialised === body.completeness) ?? UNRECOGNIZED_COMPLETENESS;
   return { suggestions, completeness: everyRowRead ? reported : UNRECOGNIZED_COMPLETENESS };

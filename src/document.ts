@@ -125,7 +125,7 @@ export function ruleBodyOfBuilt(yaml: string): string {
 
 /** Parses a value from normal text. Normal text quotes every string the engine
  * reads as a string, so the `yaml` library reads the same strings back. */
-function normalTextValue(normalText: string): unknown {
+function parseNormalTextValue(normalText: string): unknown {
   return parse(normalText, { intAsBigInt: true, stringKeys: true });
 }
 
@@ -153,7 +153,7 @@ export function documentDestinations(yaml: string): string[] | null {
       walk(item);
     }
   };
-  walk(normalTextValue(normal.text));
+  walk(parseNormalTextValue(normal.text));
   return found;
 }
 
@@ -166,7 +166,7 @@ export function documentDestinations(yaml: string): string[] | null {
 export function documentHasOffRampAction(yaml: string): boolean {
   const normal = normalizeDocument(yaml);
   if (!normal.ok) return false;
-  const rules = (normalTextValue(normal.text) as { rules?: unknown } | null)?.rules;
+  const rules = (parseNormalTextValue(normal.text) as { rules?: unknown } | null)?.rules;
   if (rules === null || typeof rules !== "object") return false;
   return Object.values(rules).some((rule: unknown) => {
     const actions = (rule as { actions?: unknown } | null)?.actions;
@@ -182,7 +182,7 @@ export function documentHasOffRampAction(yaml: string): boolean {
 export function documentNotificationEmail(yaml: string): string | null {
   const normal = normalizeDocument(yaml);
   if (!normal.ok) return null;
-  const email = (normalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
+  const email = (parseNormalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
   return typeof email === "string" ? email : null;
 }
 
