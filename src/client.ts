@@ -159,6 +159,8 @@ export interface AnafiClient {
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
   /** Reads `commitments(aa)` at the current block, and returns that block with it. */
   readDslCommitmentAt(aa: Hex): Promise<OnChainDslAtBlock>;
+  /** Reads `commitments(aa)` as it stood at `block`: `null` when the account had committed nothing by then. */
+  readDslCommitmentAtBlock(aa: Hex, block: bigint): Promise<OnChainDsl | null>;
   /**
    * The last block the engine's fold has processed, as the backend's
    * `GET /health/deep` relays it (`engine.synced_block_height`). `null` on
@@ -806,6 +808,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readAccountAdapter,
     readDslCommitment,
     readDslCommitmentAt,
+    readDslCommitmentAtBlock,
     readEngineSyncedHeight,
     recover,
     requestNotificationEmailCode,

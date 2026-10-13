@@ -486,8 +486,8 @@ describe("sealed staging refusals", () => {
   });
 });
 
-describe("readDslCommitmentAt", () => {
-  it("reads the registry at the block it reports, and maps an uncommitted wallet to null", async () => {
+describe("readDslCommitmentAt and readDslCommitmentAtBlock", () => {
+  it("reads the registry at the block each one names, and maps an uncommitted wallet to null", async () => {
     const commitment = { hash: `0x${"5a".repeat(32)}` as Hex, version: 4 };
     const readBlocks: (bigint | undefined)[] = [];
     const publicClient: AnafiPublicClient = {
@@ -502,7 +502,9 @@ describe("readDslCommitmentAt", () => {
     const { client } = makeClient(publicClient, routedFetch({}));
     await expect(client.readDslCommitmentAt(SAFE)).resolves.toEqual({ dsl: commitment, block: 812n });
     await expect(client.readDslCommitmentAt(EOA)).resolves.toEqual({ dsl: null, block: 812n });
-    expect(readBlocks).toEqual([812n, 812n]);
+    await expect(client.readDslCommitmentAtBlock(SAFE, 700n)).resolves.toEqual(commitment);
+    await expect(client.readDslCommitmentAtBlock(EOA, 700n)).resolves.toBeNull();
+    expect(readBlocks).toEqual([812n, 812n, 700n, 700n]);
   });
 });
 
