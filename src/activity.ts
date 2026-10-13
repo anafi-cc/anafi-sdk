@@ -25,7 +25,21 @@ export interface ActivityItem {
   txHash?: Hex;
   /** Unix seconds when the backend persisted the pulled item. */
   createdAt: number;
+  /**
+   * Why a `failed` redemption failed, as a closed code; `null` on every other
+   * row and on a failed row the backend recorded no reason for, and absent
+   * from a backend that predates the field. The value is cast off the wire rather than checked, so a reader that
+   * decides with it treats a string outside {@link RedemptionFailureReason}
+   * as unknown.
+   */
+  failureReason?: RedemptionFailureReason | null;
 }
+
+/**
+ * `core/client/src/api.rs::RedemptionFailureReason`'s wire spellings, the
+ * closed set of reasons a redemption can have failed for.
+ */
+export type RedemptionFailureReason = "insufficient_funds" | "grant_inactive" | "adapter_delisted" | "window_expired" | "swap_below_market" | "reverted_on_chain" | "dropped" | "wrong_network" | "other";
 
 /**
  * How long this request gets before it is abandoned.
