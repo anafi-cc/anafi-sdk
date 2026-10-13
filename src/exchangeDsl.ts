@@ -80,8 +80,8 @@ export function buildSwapDsl(form: SwapForm): string {
   return printRuleDocument(form.ruleName, { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify] });
 }
 
-/** The one rule name, at the two-space indent every builder here and in
- * `dsl.ts` emits it at — or `null` for any other document shape. */
+/** Returns the name when exactly 1 line matches a two-space-indented word
+ * followed by a colon. Returns `null` otherwise. */
 function parseSingleRuleName(lines: string[]): string | null {
   const ruleNames = lines.map((l) => l.match(/^ {2}(\w+):\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
   return ruleNames.length === 1 ? ruleNames[0][1] : null;
@@ -123,22 +123,16 @@ function parseExchangeAction(actionLines: string[]): { amount: string; amountUni
 }
 
 /**
- * Read a Swap rule back out of its YAML — the inverse of {@link buildSwapDsl},
- * under the same contract as `parseRoutingDsl`: `null` means "not a document
- * this form can represent", a real answer the caller renders as read-only
- * text rather than a failure.
+ * Parses a Swap rule from its YAML.
  *
- * `placeholderWatchedToken` is what the returned form's `watchedToken` holds
- * when the document's trigger names no token (`anyTx`, `atTime`) — a value for
- * the watched-token control to show, never a claim about what the rule
- * watches, and it has no bearing on whether the document is read. A parameter
- * for the reason `parseRoutingDsl`'s `native` is one: which tokens a form may
- * offer is the caller's chain fact, not this package's.
+ * Returns `null` when the document has no complete Swap form representation.
  *
- * Accepted: a literal amount in any token and a share under any
- * `incoming_tx` trigger, including a literal whose token differs from the one
- * the trigger watches. A share under `at_fixed_time` is declined, as the
- * builder's own doc explains the engine would decline it.
+ * `placeholderWatchedToken` becomes the returned form's `watchedToken` when
+ * the trigger is `anyTx` or `atTime`. Neither trigger names a token. The
+ * caller supplies a placeholder token that is valid for its chain.
+ *
+ * The parser accepts a literal amount in any token. It accepts a share under
+ * any `incoming_tx` trigger. It rejects a share under `at_fixed_time`.
  */
 export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken): SwapForm | null {
   const lines = yaml.split("\n");
@@ -170,15 +164,12 @@ export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken
 const DCA_WEEKDAY_TAGS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
 /**
- * The calendar half of a DCA schedule — {@link DcaForm.startAt}'s wall-clock
- * reading in {@link DcaForm.timezone}: the weekday tag, the day of month and
- * the `HH:MM`. `null` while the form does not yet name a readable instant
- * (unpicked or unparseable start, unknown timezone) — the *draft* answer, not
- * an error, exactly as the old enumerated-instant helper answered.
+ * Returns the calendar parts for {@link DcaForm.startAt} in
+ * {@link DcaForm.timezone}. Returns `null` for an absent or unreadable start
+ * or for an unknown timezone.
  *
- * Read through `Intl.DateTimeFormat` rather than the `Date` getters, so the
- * reading is in the form's own timezone wherever the code runs — which is what
- * lets a document drafted in Berlin re-emit byte-identically in New York.
+ * The returned parts use the form timezone and do not depend on the runtime
+ * timezone.
  */
 export function dcaScheduleParts(form: Pick<DcaForm, "startAt" | "timezone">): { weekday: string; dayOfMonth: number; timeOfDay: string } | null {
   const startMs = Date.parse(form.startAt);
@@ -230,11 +221,9 @@ const DCA_EVERY_DAY: readonly string[] = ["mon", "tue", "wed", "thu", "fri", "sa
 /** {@link DCA_EVERY_DAY} as the line the normal layout prints it on. */
 const DCA_EVERY_DAY_LINE = `      day_of_week: [${DCA_EVERY_DAY.join(", ")}]`;
 
-/** The trigger map for one cadence — a `calendar` for all four, with the day
- * filter and `time_of_day` read off the first execution's own wall clock.
- * Empty values stand in while the schedule is not yet readable, so a
- * half-written draft still previews (commit is gated by the card's incomplete
- * check, not here). */
+/** Builds the trigger map for one cadence. All cadences use `calendar`, with
+ * the day filter and `time_of_day` from the first execution's wall clock.
+ * Empty values represent an unreadable schedule. */
 function dcaTrigger(form: DcaForm): DslMap {
   const parts = dcaScheduleParts(form);
   const days: DslMap =
@@ -305,10 +294,9 @@ export function buildDcaDsl(form: DcaForm): string {
  * `N`-hour step): this form offers no cadence to read it back as, so it reads
  * as daily and then fails the byte compare.
  *
- * Declined without a reading: any `periodic` rule and any `at_fixed_time` list
- * (earlier builds of this form emitted both — see {@link buildDcaDsl}), a
- * calendar rule carrying both day filters, a pair naming one token twice
- * (names no pool; the engine refuses it), and a percent amount (no
+ * Declined without a reading: any `periodic` rule and any `at_fixed_time`
+ * list, a calendar rule carrying both day filters, a pair naming one token
+ * twice (names no pool; the engine refuses it), and a percent amount (no
  * `trigger.value` to be a share of).
  */
 export function parseDcaDsl(yaml: string): DcaForm | null {

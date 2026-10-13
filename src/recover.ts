@@ -2,18 +2,10 @@ import { isAddress, keccak256, recoverAddress, stringToHex } from "viem";
 import type { Hex } from "./types";
 
 /**
- * Whether the returned document is the one the engine is **running**, or the
- * last one it ran before it stopped (`core/common/src/recover.rs`'s
- * `RecoveredDslStatus`).
+ * Describes whether the engine runs the returned document.
  *
- * A caller owes its user two different screens here, which is why the engine
- * returns one tagged value rather than a plaintext field that can be taken at
- * face value: `"active"` is "your automation is running, here it is";
- * `"retired"` is "your automation has stopped and nothing is running — here is
- * what was". Rendering the second as the first tells someone their rules are
- * live when nothing will fire. A document with no rules (`rules: {}`) is
- * `"active"`: it runs and fires nothing, which a caller reads off the
- * document itself.
+ * `active` means the engine runs the document. `retired` means no document runs.
+ * An active document can have no rules.
  */
 export type RecoveredDslStatus = "active" | "retired";
 
@@ -21,9 +13,7 @@ export type RecoveredDslStatus = "active" | "retired";
  * The one DSL a read-back returns for a wallet, and which state it is in
  * (`core/common/src/recover.rs`'s `RecoveredDsl`).
  *
- * One value rather than parallel nullable fields, mirroring the Rust struct for
- * its stated reason: the fields are not independent, and splitting them would
- * make "active *and* retired" and "a status with no document" representable.
+ * A recovered DSL always has one document and exactly one status.
  */
 export interface RecoveredDsl {
   /** Which state the document is in — see {@link RecoveredDslStatus}. Never
@@ -90,16 +80,13 @@ export interface TenantStatus {
  * *order* below is Rust's declaration order, and that is load-bearing rather
  * than cosmetic — see {@link recoverResponseDigest}.
  *
- * `null` in any half means exactly that — never that the read failed, which is
- * an error rather than an absence. For the DSL half it means one thing only:
- * **this wallet has never had a document committed on chain.** A wallet that
- * ever ran one always gets a {@link RecoveredDsl} back, tagged with the state it
- * is in, so "nothing here" and "stopped" are different answers rather than the
- * same silence.
+ * A null DSL means the engine has no committed or retired document to return.
+ * A first on-chain commit can fail document admission and still produce this
+ * result. An absent document and a retired document are different states.
  */
 export interface RecoveredUserState {
-  /** The wallet's DSL — running or retired — or `null` if it never
-   * had one. */
+  /** The wallet's active or retired document, or `null` when the engine has no
+   * recoverable document. */
   dsl: RecoveredDsl | null;
   /** Present, always beside {@link RecoveredUserState.grant_json}, only in a
    * reply from an engine whose signed state carries the grant pair; `null` for
@@ -184,17 +171,9 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * `serde_json::to_vec(&RecoveredUserState)`, reproduced byte for byte.
- *
- * Written out field by field rather than handed to `JSON.stringify`: serde
- * emits a struct's fields in **declaration** order, while `JSON.stringify`
- * emits an object's own keys in insertion order — so a state parsed from a
- * reply whose keys happened to arrive in another order would re-encode
- * differently and produce a digest that verifies against nothing. Each
- * optional field is written exactly when the reply carried it, which is the
- * preimage the engine that sent it signed. The grant pair is written whole or
- * not at all, so a reply carrying only one half of it is refused: no engine
- * signs that shape.
+ * Serializes the state fields in Rust declaration order.
+ * Omits optional state fields when their values are undefined.
+ * Requires both grant fields or neither.
  */
 function canonicalStateJson(state: RecoveredUserState): string {
   if ((state.grant_hash === undefined) !== (state.grant_json === undefined)) {
@@ -212,12 +191,7 @@ function canonicalStateJson(state: RecoveredUserState): string {
   return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)}${grantPairField}${tenant}${verifiedNotificationEmailField}}`;
 }
 
-/**
- * The tenant lifecycle, field by field in declaration order, for the reason
- * {@link canonicalDslJson} gives: `TenantStatus` is a struct, not a map. The
- * whole field is left out only when the reply omitted it (an older engine),
- * which is exactly the preimage such an engine signed.
- */
+/** Serializes `TenantStatus` fields in Rust declaration order. */
 function canonicalTenantJson(tenant: TenantStatus): string {
   const fields: readonly [string, unknown][] = [
     ["state", tenant.state],
@@ -228,14 +202,7 @@ function canonicalTenantJson(tenant: TenantStatus): string {
   return `{${fields.map(([key, value]) => `${JSON.stringify(key)}:${canonicalJson(value)}`).join(",")}}`;
 }
 
-/**
- * The nested document, and written out field by field for exactly the reason
- * the state above is: `RecoveredDsl` is a **struct**, so serde emits its fields
- * in declaration order too. Handing it to {@link canonicalJson} would sort them
- * alphabetically — `commitment`, `status`, `version`, `yaml` — into a preimage
- * the engine never signed. That function sorts because the one value it walks,
- * a `grant_json` that only an older engine's reply carries, is a serde `Map`.
- */
+/** Serializes `RecoveredDsl` fields in Rust declaration order. */
 function canonicalDslJson(dsl: RecoveredDsl): string {
   const fields: readonly [string, unknown][] = [
     ["status", dsl.status],

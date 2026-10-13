@@ -255,8 +255,8 @@ function refuseAnchor(node: { anchor?: string }): void {
   if (node.anchor) throw new NormalLayoutRefusal("The document uses a YAML anchor; write each value out in full.");
 }
 
-/** A parsed node rebuilt from what `serde_yaml` reads in it, so no comment,
- * source spelling or marker survives. */
+/** Rebuilds a parsed node from its `serde_yaml` value, without comments or
+ * source layout markers. Numeric scalars retain their source text. */
 function rebuiltNode(node: unknown, insideRule: boolean): Scalar | YAMLMap | YAMLSeq {
   if (node === null || node === undefined) return printedScalar("null");
   if (isAlias(node)) throw new NormalLayoutRefusal("The document uses a YAML alias; write each value out in full.");
@@ -303,9 +303,11 @@ function rebuiltPair(pair: Pair, insideRule: boolean): { name: string | null; pa
 /** A document taken apart into printable pieces: the top-level pairs before
  * `rules`, the rules, and the pairs after it. */
 export interface NormalTree {
+  /** Top-level pairs before the `rules` key, in document order. */
   before: Pair[];
   /** The rules in document order, or `null` for a document with no `rules` key. */
   rules: { name: string; pair: Pair }[] | null;
+  /** Top-level pairs after the `rules` key, in document order. */
   after: Pair[];
 }
 
@@ -421,15 +423,17 @@ const RECENT_ANSWERS_KEPT = 8;
  * last line ends the text with no line break; a `|` or `>` block scalar
  * with an indentation digit in its header; a top level that is not a map;
  * a `rules` value that is not a map; a rule key that is not a string or a
- * 64-bit integer; two rules with one name. The engine refuses each of these
- * too, apart from a few rare spellings it reads and this page does not (a
- * `%YAML 1.1` directive, a float rule key, a raw U+000D, U+0085, U+2028 or
- * U+2029, which it reads as a line break, a raw U+FEFF after the first
- * character, which it skips at the start of a line, an escaped line break,
- * whose following empty lines it reads differently from the `yaml` library,
- * that block scalar, which it reads with no final line break, and a block
- * scalar with an indentation digit, whose lines of only spaces it reads
- * differently from the `yaml` library).
+ * 64-bit integer; two rules with one name. The engine refuses these inputs
+ * too, except tagged values at fields that use `as_text`, `as_nat`, `as_bool`,
+ * or `as_seq`, and the parser differences below. Accepted tagged examples
+ * include `!!int "5"` and `!!seq [1]`.
+ *
+ * The parser differences include a `%YAML 1.1` directive and a float rule key.
+ * The engine reads a raw U+000D, U+0085, U+2028, or U+2029 as a line break. It
+ * skips a raw U+FEFF at the start of a line. For an escaped line break, it
+ * reads the next empty lines differently from the `yaml` library. It reads the
+ * block scalar with no final line break. For an indentation digit, it reads
+ * lines that contain only spaces differently from the `yaml` library.
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);
@@ -464,8 +468,8 @@ function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
   return map;
 }
 
-/** The normal text of a one-rule document, `rules:` then the rule — what
- * every form builder returns, so a builder's output is normal by construction. */
+/** Prints a one-rule document in the normal layout, with `rules:` followed by
+ * the named rule. */
 export function printRuleDocument(name: string, rule: DslMap): string {
   return printTopLevel([rulesKeyPair([{ pair: new Pair(printedScalar(keyText(name)), nodeOfValue(rule)) }])]);
 }

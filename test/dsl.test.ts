@@ -17,11 +17,9 @@ describe("dslCommitment", () => {
 
 describe("buildRoutingDsl", () => {
   it("emits an any-amount rule as an open-upper range naming the token, not a value-less trigger", () => {
-    // A value-less `incoming_tx` watches the chain's *native coin*
-    // (`core/engine/src/triggers/incoming_tx.rs`), not "any amount of
-    // `token`" — so "any amount" must still name the token via
-    // `ValueRange::OpenHi`'s "0.. TOKEN" spelling, or a USDC-denominated
-    // rule set to "any amount" would silently never fire.
+    // A value-less `incoming_tx` watches every token the chain carries, not
+    // only the selected token. "Any amount" must name the token through
+    // `ValueRange::OpenHi`, or unrelated token transfers can fire the rule.
     expect(
       buildRoutingDsl({
         ruleName: "route_incoming",
@@ -241,13 +239,10 @@ describe("buildRoutingDsl — a percent payee is a trigger.value expression", ()
     expect(yaml).toContain(`          - to: "${DEST}"\n            value: "20 USDC"\n          - to: "${DEST2}"\n            value: "trigger.value * 12.5%"\n`);
   });
 
-  // A value-less `incoming_tx` still carries a `trigger.value`, so this pairing
-  // is sound rather than the trap it looks like: `core/engine/src/fold.rs`'s
-  // `transfer_fires` builds every transfer firing with `Some(matched)`, and
-  // `matching_transfer_keys` resolves the value-less case to the chain's native
-  // coin. A percentage under `anyTx` is therefore a share of the native
-  // transfer that fired it — unlike a percentage under a *time* trigger, which
-  // has no trigger value at all and would fail to resolve.
+  // A value-less `incoming_tx` supplies `trigger.value` with the matched
+  // transfer's token and amount. A percent payee receives a share in that
+  // token. Time triggers supply no `trigger.value`, and validation rejects
+  // expressions that read it under those triggers.
   it("is a sound combination with the value-less anyTx trigger", () => {
     const yaml = buildRoutingDsl({
       ruleName: "route_incoming",
@@ -307,9 +302,8 @@ describe("parseRoutingDsl", () => {
     // A fractional percentage, since the DSL's lexer admits one
     // (`[0-9]{1,19}\.[0-9]{1,18}%`) and truncating it would move money.
     { ruleName: "route_sliver", notifyByEmail: false, token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "12.5", amountUnit: "percent" }] },
-    // The mixed batch: one payee paid a literal amount, one a share, one a
-    // share of a different size — three `send_batch` rows whose units must
-    // survive independently rather than being unified by whichever came first.
+    // This batch combines literal amounts in different tokens with a
+    // percentage of the transfer. Each row must retain its own amount and unit.
     {
       ruleName: "split_and_share",
       notifyByEmail: false,
@@ -345,13 +339,8 @@ describe("parseRoutingDsl", () => {
     expect(watchedTokenOf(yaml, "OKB")).toBe(ANY_WATCHED_TOKEN);
   });
 
-  // The other direction of the same contract, and the one a caller reasons
-  // *from*: whenever this reads a document at all, re-emitting what it read
-  // reproduces that document byte for byte. `RoutingCard` relies on exactly
-  // this to compare its draft against the committed text rather than against a
-  // form parsed out of it — the two are then the same question for every rule
-  // the form can represent, and only the text-level comparison also has an
-  // answer for the rules it cannot.
+  // Whenever this reader accepts a document, its result re-emits that document
+  // byte for byte.
   it.each([
     `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "50 USDC"\n`,
     `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 25%"\n`,
@@ -362,11 +351,8 @@ describe("parseRoutingDsl", () => {
     expect(buildRoutingDsl(form!)).toBe(yaml);
   });
 
-  // The writer-side consequence: a figure carrying stray whitespace produces a
-  // document the engine accepts (`core/dsl/src/build.rs` splits a token value on
-  // whitespace) and this reader refuses — so the form's own gate has to refuse
-  // that spelling before it is ever committed, which is what
-  // `webapp/src/validation.ts`'s `isValidAmount` does.
+  // Stray whitespace produces a document that the engine accepts but this
+  // reader refuses.
   it("cannot read back a rule whose amount was interpolated with stray whitespace", () => {
     const untrimmed = buildRoutingDsl({
       ruleName: "route_incoming",
@@ -379,15 +365,15 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(untrimmed, "ETH")).toBeNull();
   });
 
-  // Each of these is a document the chain accepts and this form cannot
-  // represent. `null` is the required answer: seeding a form from a partial
-  // parse would show the user a rule that is not the one on chain.
+  // These inputs include invalid documents and documents outside the form's
+  // supported shapes. The parser must return null instead of a partial form
+  // that misrepresents the document.
   it("returns null for a document the form cannot represent", () => {
     // Two rules — the form edits exactly one.
     expect(
       parseRoutingDsl(`rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`, "ETH"),
     ).toBeNull();
-    // A trigger this form has no control for.
+    // An `at_fixed_time` trigger without its required timestamps.
     expect(
       parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`, "ETH"),
     ).toBeNull();
@@ -423,13 +409,8 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl("", "ETH")).toBeNull();
   });
 
-  // The DSL admits fields on exactly the elements this reader does read, and
-  // an earlier version matched the lines it wanted and ignored every other
-  // one — so each document below parsed clean, seeded the form as though the
-  // extra line were absent, and left the card claiming the form *was* the
-  // live rule. One "Update rule" then dropped the sender filter, or
-  // re-enabled a rule committed as `enabled: false`. Every existing negative
-  // case above is a *wrong* line; these are the ones with an extra line.
+  // An extra field makes a partial parse unsafe. A later commit could omit the
+  // field and change the rule.
   it("returns null for a document carrying a field this form has no control for", () => {
     const body = `    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
     // `from:` — a legal `incoming_tx` field (`core/dsl/src/build.rs`'s
@@ -442,8 +423,8 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // `expiry:` — likewise legal, and likewise silently dropped.
     expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
-    // `start:` — the same lifecycle pair's lower bound, and the newest of
-    // these fields: dropping it would re-commit a deferred rule as live now.
+    // `start:` is the same lifecycle pair's lower bound. Its omission can
+    // re-commit a deferred rule as live now.
     expect(parseRoutingDsl(`rules:\n  r:\n    start: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
     // A document-level field, which this reader never looked at at all.
     expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
@@ -488,13 +469,9 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(trailingTo.slice(0, -1), "ETH")).toBeNull();
   });
 
-  // `RoutingForm` carries ONE token for both halves, so a rule watching one
-  // asset and sending another cannot be shown in this form without lying about
-  // one of them.
-  // Watching one asset and paying another is an ordinary rule, not a
-  // contradiction: `RoutingForm.token` is what the trigger watches, and each
-  // payee carries its own. This used to be rejected, when one token had to
-  // serve both halves.
+  // A rule can watch one asset and pay another. This is an ordinary rule.
+  // `RoutingForm.token` is what the trigger watches, and each payee carries
+  // its own unit.
   it("reads a rule that watches one token and pays another", () => {
     const mixed = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "0.. ETH"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
     expect(parseRoutingDsl(mixed, "ETH")).toEqual({
@@ -506,10 +483,9 @@ describe("parseRoutingDsl", () => {
     });
   });
 
-  // `anyTx` names no token anywhere in the document, so the watched asset is
-  // the chain's native coin by construction rather than by inference from the
-  // action — which is what keeps the round trip exact for a native-watching
-  // rule that pays USDC.
+  // `anyTx` names no token in the document, so the parser uses the native token
+  // as the form placeholder. The watched asset remains every token the chain
+  // carries.
   it("reports a value-less trigger as watching the native coin", () => {
     const yaml = `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "7 USDC"\n`;
     expect(parseRoutingDsl(yaml, "ETH")).toEqual({
@@ -694,10 +670,9 @@ describe("buildRoutingDsl, scheduled trigger", () => {
     recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "5", amountUnit: "USDC" }],
   };
 
-  // The one-shot `at_fixed_time` Swap already emitted, now reachable from
-  // Routing. The engine takes it with a `send_one` — only `trigger.value`
-  // reads are refused under a non-`incoming_tx` trigger
-  // (`TriggerValueWithoutIncomingTx`), and a literal payee makes none.
+  // Routing and Swap emit the same one-element `at_fixed_time` timestamp list.
+  // A literal `send_one` amount is valid under this trigger. Validation rejects
+  // `trigger.value` expressions under any trigger other than `incoming_tx`.
   it("emits the one-element timestamp list, and no value filter", () => {
     const yaml = buildRoutingDsl(scheduled);
     expect(yaml).toContain("      type: at_fixed_time");
@@ -706,9 +681,10 @@ describe("buildRoutingDsl, scheduled trigger", () => {
     expect(yaml).not.toContain("value: \"0..");
   });
 
-  // The round trip is this reader's whole contract (`buildRoutingDsl(form) ===
-  // yaml`), so a scheduled rule committed by this build has to read back as
-  // the form that wrote it — otherwise the card cannot show its own live rule.
+  // The parsed form must emit the identical YAML text, but its token field can
+  // differ from the original form. A scheduled trigger names no token, so the
+  // parser uses the supplied native token as the form placeholder. The action
+  // still names its own token.
   it("reads back byte for byte", () => {
     expect(parseRoutingDsl(buildRoutingDsl(scheduled), "ETH")).toEqual({ ...scheduled, token: "ETH" });
   });
@@ -834,7 +810,8 @@ describe("the Routing rule's email notify", () => {
 
   // Each is a notify this form did not write, so the form would have to lie
   // about it: another text, another channel, a notify ahead of the send, or a
-  // second one. The rule opens read-only rather than with the switch on.
+  // second one. The parser returns null and does not represent that notify as
+  // the form's email action.
   it.each([
     ["another message", (yaml: string) => yaml.replace(FORM_NOTIFY_MESSAGES.routing, "An incoming payment was routed")],
     ["another form's message", (yaml: string) => yaml.replace(FORM_NOTIFY_MESSAGES.routing, FORM_NOTIFY_MESSAGES.swap)],

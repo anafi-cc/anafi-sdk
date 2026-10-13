@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { normalizeDocument, printRuleDocument } from "../src";
 import { normalTextWithGlobalString, serdePlainScalarKind } from "../src/normalLayout";
 
-/** The normal text of `text`, failing the test on a refusal. */
+/** Returns the normal text of `text` and fails the test if normalization refuses it. */
 function normal(text: string): string {
   const answer = normalizeDocument(text);
   if (!answer.ok) throw new Error(`refused: ${answer.reason}`);
   return answer.text;
 }
 
-/** The refusal reason for `text`, failing the test on a normal text. */
+/** Returns the refusal reason for `text` and fails the test if normalization accepts it. */
 function refusal(text: string): string {
   const answer = normalizeDocument(text);
   if (answer.ok) throw new Error(`accepted: ${answer.text}`);

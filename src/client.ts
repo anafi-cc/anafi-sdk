@@ -78,6 +78,7 @@ export interface AnafiWalletClient {
 export interface AnafiClientConfig {
   backendUrl: string;
   chainId: number;
+  /** The network whose chain identifier must equal `chainId`. Client construction rejects a mismatch. */
   network: Network;
   /** The page authority every SIWE prompt binds to; defaults to window.location.host. */
   siweDomain?: string;
@@ -85,6 +86,7 @@ export interface AnafiClientConfig {
   delegationAdapters: DelegationAdapters;
   publicClient: AnafiPublicClient;
   walletClient: AnafiWalletClient;
+  /** The request implementation. Defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
 }
 
@@ -113,20 +115,34 @@ export interface DslCommitSubmitResult {
 export type DslWrite = "arm" | "update";
 
 /** What {@link AnafiClient.stageDsl} stages: the document and the Safe write it is for. */
-export type StageDslParams = { safe: Hex; adapter: Hex; yaml: string; salt: Hex; parent: OnChainDsl | null } & ({ write: "arm"; eoa: Hex } | { write: "update" });
+export type StageDslParams = {
+  safe: Hex;
+  adapter: Hex;
+  yaml: string;
+  /** The 32-byte salt included in the document commitment. */
+  salt: Hex;
+  /**
+   * The registry identity this document was built on, or `null` when no
+   * document was committed. The engine rejects a stale identity.
+   */
+  parent: OnChainDsl | null;
+} & ({ write: "arm"; eoa: Hex } | { write: "update" });
 
 /**
- * A document the engine has staged for a Safe, with everything committing it
- * needs and the engine's sanity findings about it. Nothing has been signed: a
- * staged document commits only through {@link AnafiClient.commitStagedDsl}.
+ * A document the engine has staged for a Safe, with everything its commit
+ * needs and the engine's sanity findings about it. The Safe owner has signed
+ * nothing. A staged document commits only through
+ * {@link AnafiClient.commitStagedDsl}.
  */
 export interface StagedSafeDsl {
   safe: Hex;
   adapter: Hex;
   yaml: string;
+  /** The 32-byte salt included in the commitment. */
   salt: Hex;
   /** `keccak256(salt ‖ yaml)`, as the engine echoed it and this client re-derived it. */
   commitment: Hex;
+  /** The engine's recoverable signature over the adapter-bound commit attestation. */
   engineSig: Hex;
   /** The deadline until which the engine's attestation can be committed, in
    * Unix seconds (the stage reply's `attestationValidUntil`). */
@@ -140,6 +156,7 @@ export interface StagedSafeDsl {
 /** Backend relay result for an owner-authorized Safe execution. */
 export interface SponsoredSafeExecResult {
   txHash: Hex;
+  /** Whether the sponsored Safe transaction receipt reports success. */
   success: boolean;
 }
 
@@ -152,6 +169,11 @@ export interface OnChainDslAtBlock {
 /** Public SDK operations for adapter-bound accounts. */
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
+  /**
+   * Predicts the owner's deterministic Safe address from the configured
+   * deployments and live factory creation code. Rejects an invalid owner
+   * address or empty creation code.
+   */
   predictSafe(eoa: Hex): Promise<Hex>;
   isWalletDeployed(aa: Hex): Promise<boolean>;
   readLiveDelegationAdapters(): Promise<DelegationAdapters>;
@@ -170,24 +192,42 @@ export interface AnafiClient {
    * position as a known one.
    */
   readEngineSyncedHeight(): Promise<bigint | null>;
+  /**
+   * Requests an owner sign-in signature and recovers encrypted wallet state.
+   * Verifies the engine signature and recovered state before return.
+   */
   recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState>;
   /** Requests a one-time code for the canonical form of `email`. */
   requestNotificationEmailCode(params: { aa: Hex; adapter: Hex; email: string; eoa: Hex }): Promise<NotificationEmailCodeRequestReply>;
   /** Proves possession of the code token and emailed six-digit code. */
   verifyNotificationEmailCode(params: { aa: Hex; codeToken: string; code: string }): Promise<NotificationEmailCodeVerifyReply>;
+  /**
+   * Requests backend deployment of the owner's deterministic 1-of-1 Safe, or
+   * returns its existing deployment.
+   */
   provisionWallet(eoa: Hex): Promise<ProvisionWalletResult>;
   /** Provisions the connected owner's predicted 1-of-1 Safe and verifies the returned identity. */
   provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult>;
   getActivity(aa: Hex): Promise<ActivityItem[]>;
   discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
   readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
+  /**
+   * Requests an owner signature and sponsored module enablement for an
+   * admitted Safe with threshold 1. Requires the configured adapter to be live.
+   */
   enableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
+  /**
+   * Requests an owner signature and sponsored module removal for an admitted
+   * Safe with threshold 1. Requires the configured adapter to be live and
+   * enabled.
+   */
   disableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
   /**
-   * Stages `yaml` for `write` and opens the engine's sanity findings, raising
-   * no wallet prompt. An `arm` provisions a predicted Safe with no code first.
-   * Refuses a Safe or adapter the write cannot go to before staging, and an
-   * engine refusal as {@link DslStageRefusedError}.
+   * Stages `yaml` for `write` and opens the engine's sanity findings, with no
+   * wallet prompt. An `arm` provisions a predicted Safe with no code first.
+   * The method refuses an invalid Safe or adapter before it sends the stage
+   * request. A stale parent throws {@link DslStaleParentError}. Another engine
+   * refusal throws {@link DslStageRefusedError}.
    */
   stageDsl(params: StageDslParams): Promise<StagedSafeDsl>;
   /**
@@ -220,7 +260,7 @@ export interface AnafiClient {
   }): Promise<DslCommitSubmitResult>;
 }
 
-/** The stage route's success reply, read rather than cast. */
+/** The validated success reply from the stage route. */
 type StagedDslReply = {
   adapter: Hex;
   commitment: Hex;
@@ -357,13 +397,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * POSTs `body` and answers the parsed reply. A request that gets no answer,
-   * or a non-success one, is a {@link BackendRequestError} carrying the
-   * status (`null` for no answer); a sealed staging refusal `responseSecret`
-   * opens is a {@link DslStageRefusedError} (a
-   * {@link NotificationEmailNotVerifiedError} for that typed reason). A
-   * failure to read a non-success body, or to parse a success one as JSON,
-   * throws as it was raised.
+   * POSTs `body` and returns the parsed reply. A request that gets no answer,
+   * or a non-success answer, is a {@link BackendRequestError} with the status.
+   * No answer has a `null` status. A sealed `stale_parent` refusal throws
+   * {@link DslStaleParentError}. The notification-email reason throws its
+   * {@link NotificationEmailNotVerifiedError} subclass. Other opened refusals
+   * throw {@link DslStageRefusedError}. A failure to read a non-success body,
+   * or to parse a success body as JSON, throws as it was raised.
    */
   async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
     const url = `${cfg.backendUrl}${path}`;

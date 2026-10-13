@@ -2,11 +2,10 @@
  * Natural-language rule generation against `POST /api/dsl/generate`, and the
  * EIP-4361 sign-in that gates it.
  *
- * The route keys every quota on the address it recovers from that signature,
- * so a caller signs once and replays the pair for as long as the backend's
- * window accepts it. That is a session credential rather than a one-shot
- * authorization: a replay inside the window is expected, it costs one ECDSA
- * recover, and the route returns only text.
+ * The route keys its per-address quota on the address recovered from the
+ * signature. It also applies global and per-IP quotas. A caller signs once
+ * and reuses the pair while the backend accepts its session window. The route
+ * returns text only.
  *
  * A deployment with no `dsl_generation:` section serves no such route, and
  * every call then answers 404 — which {@link GenerateDslError} reports as
@@ -15,14 +14,11 @@
 import type { Hex } from "./types";
 import { renderSiweMessage } from "./siwe";
 
-/** How long a generation may take before the client gives up. A model
- * round-trip is seconds rather than milliseconds, so this bound is generous
- * next to the activity poll's ten. */
+/** Maximum wait for 1 DSL generation request, in milliseconds. */
 const GENERATE_REQUEST_TIMEOUT_MS = 45_000;
 
 /**
- * Why a generation did not produce a document. Each one asks the user for
- * something different, which is why they are separate rather than one flag:
+ * The failure category for a generation response.
  *
  * - `unavailable` — no such route on this deployment. A rephrased prompt will
  *   not help; the server never saw the first one.
@@ -75,13 +71,14 @@ export interface GenerateDslRequest {
    * what turns "write me a rule" into "change this rule", with no mode switch
    * on either side. */
   currentYaml?: string;
-  /** The caller's own clock, RFC 3339 with their offset
-   * (`2026-09-03T20:15:00+01:00`). Required rather than optional: a
-   * description saying "for a day" or "until the end of the month" has no
-   * answer without it, and a caller who forgets it gets a rule dated from
-   * whatever the model guessed. The backend accepts a request without it —
-   * an older bundle in a browser someone left open — and the model then
-   * refuses such a description rather than choosing a date. */
+  /**
+   * The caller's RFC 3339 clock with an offset. Callers must send this value.
+   * The clock resolves descriptions that depend on a relative date.
+   *
+   * The backend accepts a request that omits both `now` and `timezone`. It
+   * rejects a request that has only 1 of these fields. Without a clock, the
+   * model must refuse descriptions that need a relative date.
+   */
   now: string;
   /** The caller's IANA timezone, e.g. `Europe/Berlin`. Travels with
    * {@link now} and is refused without it: the offset says what the clock
@@ -99,17 +96,15 @@ export interface GenerateDslRequest {
 }
 
 /**
- * The EIP-4361 sign-in this route's session credential is built from.
+ * Builds the EIP-4361 sign-in for this route's session credential.
  *
- * The shared {@link renderSiweMessage} template every SDK sign-in uses, with this
- * route's own statement and no `Expiration Time` — the backend bounds the
- * session from `Issued At` plus its configured window, so a second bound in
- * the message could only disagree with it.
+ * The message uses {@link renderSiweMessage} with this route's statement and
+ * omits `Expiration Time`. The backend derives expiry from `Issued At` and its
+ * configured session window.
  *
  * `domain` must equal the backend's configured `siwe_domain`, which is the
- * origin of the page asking for the signature, and `chainId` the chain that
- * backend serves: one origin serves every network, so the chain is what keeps
- * a session signed for one network's backend from being spent on another's.
+ * host of the page that asks for the signature. `chainId` identifies the
+ * chain that the backend serves.
  */
 export function siweSessionMessage(args: { domain: string; eoa: Hex; chainId: number; nonce: string; issuedAt: string }): string {
   return renderSiweMessage({

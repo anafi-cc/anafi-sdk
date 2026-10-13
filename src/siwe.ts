@@ -1,26 +1,33 @@
 /**
- * The one EIP-4361 renderer every SDK sign-in goes through — `recover`, the
- * generate-route session and the notification-email code request — mirroring
- * `core/client/src/siwe.rs`'s single template, so the engine's and backend's
- * parser has one text to agree with rather than one per call site.
+ * Renders the shared EIP-4361 text for SDK sign-ins.
+ * Its output matches `core/client/src/siwe.rs`.
  */
 import { getAddress } from "viem";
 import type { Hex } from "./types";
 
 /** Fields whose exact ordering and labels make one EIP-4361 message. */
 export interface SiweMessageFields {
+  /** The EIP-4361 authority that requests the signature. */
   domain: string;
+  /** The Ethereum account that signs the message. */
   address: Hex;
+  /** The purpose text after the account address. */
   statement: string;
+  /** The URI in the EIP-4361 field block. */
   uri: string;
+  /** The chain ID in the EIP-4361 field block. */
   chainId: number;
+  /** The single-use nonce in the EIP-4361 field block. */
   nonce: string;
+  /** The issue time as RFC 3339 text, copied verbatim into `Issued At`. */
   issuedAt: string;
+  /** The expiry time as RFC 3339 text, copied verbatim into `Expiration Time`. Omit this field for no expiry line. */
   expiresAt?: string;
+  /** The resource URIs. Omit this field for no `Resources` block. */
   resources?: readonly string[];
 }
 
-/** Renders the single EIP-4361 template used by every SDK sign-in. */
+/** Renders the supplied fields as the SDK EIP-4361 message text. */
 export function renderSiweMessage(fields: SiweMessageFields): string {
   const lines = [
     `${fields.domain} wants you to sign in with your Ethereum account:`,

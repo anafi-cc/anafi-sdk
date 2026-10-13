@@ -46,14 +46,26 @@ export function notificationEmailSealInfo(route: NotificationEmailRoute, network
 
 /** Fields the notification-code EIP-4361 sign-in signs. */
 export interface NotificationEmailCodeSignInFields {
+  /** The authority that requests the signature, such as `app.ana.fi` or `localhost:3000`. */
   domain: string;
+  /** The dapp URI in the EIP-4361 field block. */
   uri: string;
+  /** The owner account that must sign. */
   owner: Hex;
+  /** The chain whose account authorization the engine checks. */
   chainId: number;
+  /** The single-use nonce in the EIP-4361 message. */
   nonce: string;
+  /** The issue instant as RFC 3339 text, copied verbatim into the message. */
   issuedAt: string;
+  /** The expiry instant as RFC 3339 text, copied verbatim into the message. */
   expiresAt: string;
+  /** The wallet whose notification inbox the request verifies. */
   aa: Hex;
+  /**
+   * The canonical email that the signer sees and that the resource hash includes.
+   * The renderer throws unless {@link canonicalNotificationEmail} returns the same value.
+   */
   canonicalEmail: string;
 }
 
@@ -88,8 +100,11 @@ export type NotificationEmailCodeRequestOutcome =
 
 /** The opened reply to a notification-email code request. */
 export interface NotificationEmailCodeRequestReply {
+  /** The wallet copied from the outer request. */
   aa: Hex;
+  /** The canonical email, or `null` only for `invalid_email`. */
   email: string | null;
+  /** The result of the code request. */
   outcome: NotificationEmailCodeRequestOutcome;
 }
 
@@ -101,8 +116,11 @@ export type NotificationEmailCodeVerifyOutcome =
 
 /** The opened reply to a notification-email code verification. */
 export interface NotificationEmailCodeVerifyReply {
+  /** The wallet copied from the outer request. */
   aa: Hex;
+  /** The canonical pending email for `verified` and `wrong_code`, or `null` for `code_token_invalid`. */
   email: string | null;
+  /** The result of code verification. */
   outcome: NotificationEmailCodeVerifyOutcome;
 }
 

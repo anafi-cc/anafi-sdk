@@ -1,30 +1,25 @@
+/**
+ * Provides the confidential request and response channel for engine calls.
+ *
+ * A one-shot envelope lets the engine read a push, but it provides no private
+ * reply path. The sender retains its HPKE context and exports a symmetric
+ * response key. The engine derives the same key from the context that opens the
+ * request. The reply is an AEAD ciphertext and its nonce. It has no separate
+ * key exchange.
+ *
+ * The request and export `info` strings must match the Rust constants byte for
+ * byte. A request-tag mismatch makes the envelope unreadable. An export-tag
+ * mismatch produces a response key that cannot decrypt the reply.
+ *
+ * The caller chooses the request tag. `POST /user/recover` uses the constant
+ * below. Other calls use domain-specific tags, such as `dslSealInfo` or
+ * `notificationEmailSealInfo`. The export tag stays constant because the
+ * request tag already separates the context.
+ */
+
 import { suite, type SealedEnvelope } from "./seal";
 
-/**
- * The confidential request/response channel `POST /user/recover` runs on
- * (`core/common/src/channel.rs`).
- *
- * Distinct from `seal.ts`'s one-shot seal, and not interchangeable with it: a
- * one-shot envelope lets the engine read a push, but gives it no way to reply
- * that only this caller can open. Here the sender keeps its HPKE context,
- * **exports** a symmetric response key from it, and the engine derives the same
- * key from the context it reconstructs while opening the request. The reply
- * therefore does no key exchange of its own — it is a bare AEAD ciphertext plus
- * the nonce it was sealed under.
- *
- * The two `info` strings below are load-bearing and must match the Rust
- * constants byte for byte: a mismatch on the request tag makes the envelope
- * unopenable, and a mismatch on the export tag yields a response key that
- * decrypts nothing, both with no error until the far end.
- *
- * The request tag is the caller's to choose, because two routes ride this
- * channel under two different tags. `POST /user/recover` uses the constant
- * below. A DSL push passes `dslSealInfo(network, aa)` from `seal.ts` instead, so
- * that its envelope stays bound to one account on one chain while still earning
- * a reply leg — see `core/common/src/channel.rs`. The export tag stays a single
- * constant across both: it labels an export from a context the request tag
- * already separated.
- */
+/** The request domain-separation tag for the confidential recovery call. */
 export const CONFIDENTIAL_CALL_REQUEST_INFO = new TextEncoder().encode("anafi/confidential-call/req/v1");
 const RESPONSE_EXPORT_CTX = new TextEncoder().encode("anafi/confidential-call/resp/v1");
 
@@ -54,10 +49,10 @@ export interface ResponseSecret {
  * `/user/recover`, or `dslSealInfo(network, aa)` for a DSL push; the opening end
  * must use the same bytes, and a mismatch fails silently until it gets there.
  *
- * The envelope this produces is byte-identical to what `seal()` produces for the
- * same `(key, info, payload)` — the export reads the HPKE context rather than
- * changing it. Sealing here therefore costs nothing on the wire and buys the
- * ability to read a reply.
+ * The envelope uses the same wire format as `seal()`, with no extra bytes for
+ * the response key. Each call uses a fresh ephemeral key, so equal inputs
+ * produce different envelopes. The export leaves the request state unchanged.
+ * The retained response key permits the caller to open the reply.
  */
 export async function sealRequest(enginePubkey: Uint8Array, info: Uint8Array, payload: Uint8Array): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
   const recipientPublicKey = await suite.kem.deserializePublicKey(enginePubkey as unknown as ArrayBuffer);

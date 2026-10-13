@@ -101,8 +101,8 @@ describe("splitDocument / assembleDocument", () => {
     expect(assembleDocument(doc!)).toBe(yaml);
   });
 
-  // The split behind the tab strip: every layout the engine accepts derives
-  // the same rules, because the split reads the parsed tree, not the bytes.
+  // The split behind the tab strip derives the same rules from equivalent
+  // layouts that the normalizer accepts, because it reads the parsed tree, not the bytes.
   it("splits any layout into the builders' own slices", () => {
     const routing = buildRoutingDsl(ROUTING);
     const typed = [

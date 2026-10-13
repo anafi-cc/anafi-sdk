@@ -4,9 +4,7 @@ import { getAddress, hexToBytes } from "viem";
 import { NETWORKS, type Hex, type Network } from "./types";
 
 /**
- * The HPKE suite the engine opens with — exported because `channel.ts`'s
- * request/response legs must run on the identical suite, and two independently
- * constructed ones could drift.
+ * The HPKE cipher suite used to seal engine envelopes.
  *
  * Pinned as: DHKEM(X25519, HKDF-SHA256) /
  * HKDF-SHA256 / ChaCha20Poly1305. Pinned in `core/common/src/keys.rs` (the
@@ -24,9 +22,7 @@ export const suite = new CipherSuite({
  * `DSL_SEAL_INFO_PREFIX`). Never a complete tag on its own — {@link dslSealInfo}
  * is what a seal uses.
  *
- * The prefix carries no version. The tag already changes shape whenever what it
- * names changes, which is what puts the account-only tag that preceded this one
- * permanently out of reach.
+ * The prefix carries no version.
  */
 const DSL_SEAL_INFO_PREFIX = "anafi/dsl-seal/";
 
@@ -86,14 +82,7 @@ const X25519_PUBLIC_KEY_LEN = 32;
 /**
  * Rejects an `enginePubkey` that is not exactly 32 bytes.
  *
- * `@hpke/core`'s X25519 KEM already throws on a wrong-length key deep inside
- * `deserializePublicKey` (a generic "Invalid public key for the
- * ciphersuite"), so this is a defense-in-depth precondition, not the only
- * guard — it fails at the seal() call site with a message that names the
- * actual length seen, before any HPKE machinery runs. Unlike `dsl.ts`'s
- * `assertSalt32Bytes`, this checks a `Uint8Array` directly rather than a hex
- * string, so there is no hex-decoding step (and hence no viem left-pad risk)
- * to guard against here.
+ * Fails before HPKE setup and reports the actual key length.
  */
 function assertX25519PublicKeyBytes(key: Uint8Array): void {
   if (key.length !== X25519_PUBLIC_KEY_LEN) {

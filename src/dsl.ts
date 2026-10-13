@@ -17,35 +17,18 @@ import {
 } from "./types";
 
 /**
- * The alternation a token symbol is recognised by, derived from
- * {@link ROUTING_TOKENS} rather than spelled out at each reader below.
- *
- * Spelled out, adding a token to {@link RoutingToken} compiles cleanly and then
- * makes every rule naming it read back as "not a document this form can
- * represent" — a silent narrowing rather than a build error. Derived, the
- * readers follow the type. Each symbol is regex-escaped, because one carries
- * punctuation: `USDC.e`'s dot would otherwise match any character.
+ * A regex alternation of the escaped symbols in {@link ROUTING_TOKENS}.
  */
 const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.map((symbol) => symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 
-/**
- * The message each form's rule emails when it fires — the `message` of the
- * `notify` its builder emits under `notifyByEmail`. One fixed text per form:
- * the reader accepts the notify back only with its form's own text, and the
- * engine sends it verbatim under a subject that names the rule by its
- * internal name alone, so the text is what names the kind of automation.
- */
+/** The email notification message for each form kind. */
 export const FORM_NOTIFY_MESSAGES = {
   routing: "Your Routing automation fired.",
   swap: "Your Swap automation fired.",
   dca: "Your DCA automation fired.",
 } as const;
 
-/**
- * The `notify` a form's rule ends its actions with when it emails each fire:
- * the email channel and `message`. It names no inbox; the engine mails the
- * document's `global.notification_email`.
- */
+/** Builds a `notify` action for the email channel with `message`. */
 export function emailNotifyAction(message: string): DslMap {
   return { type: "notify", channel: "email", message };
 }
@@ -56,12 +39,8 @@ function indentOf(line: string): number {
 }
 
 /**
- * A rule's action lines with its first `notify` item taken out — that item's
- * `- type: notify` line and every line indented under it — and whether there
- * was one. Each form reader parses its own action from what is left, then its
- * re-emission check settles whether the notify was the form's own (the email
- * channel, the form's message, after the action): any other rebuilds to
- * different bytes and the reader answers `null`.
+ * Removes the first `notify` item and all lines below that item. Returns the
+ * other action lines and whether it removed an item.
  */
 export function actionLinesWithoutNotify(actionLines: readonly string[]): { lines: string[]; notifyByEmail: boolean } {
   const at = actionLines.findIndex((line) => /^\s*-\s*type:\s*notify\s*$/.test(line));
@@ -73,39 +52,24 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
 }
 
 /**
- * The Routing rule as DSL YAML.
+ * Builds the Routing rule as DSL YAML.
  *
- * Deliberately the narrow shape the engine can actually redeem: an
- * `incoming_tx` trigger and a `send_one`/`send_batch` whose every payee names
- * either a literal `<N> <TOKEN>` amount or a `trigger.value * <N>%` share of
- * the transfer that fired the rule. Both are genuinely resolved —
- * `core/engine/src/redeem/resolve.rs` evaluates every payee's value through
- * `eval_amount` against the firing's `trigger.value` — so neither is a shape
- * the engine would drop as Unsupported.
+ * Incoming-transfer conditions emit an `incoming_tx` trigger and a
+ * `send_one` or `send_batch` action. Each payee names a literal
+ * `<N> <TOKEN>` amount or a `trigger.value * <N>%` share.
  *
- * `value` is emitted for every condition except `anyTx`, including the "any
- * amount" one, because `incoming_tx`'s `ValueRange` filter is also what names
- * the token: there is no `<range> of <TOKEN>` spelling separate from it. "Any
- * amount of `token`" is therefore the open-upper range `"0.. <TOKEN>"`
- * (minimum 0, no maximum) — `ValueRange::OpenHi` in the DSL
- * (`core/dsl/src/ast.rs`), confirmed against the parser
- * (`core/dsl/src/build.rs`'s `parse_value_range_text`, which accepts a
- * literal `0` magnitude).
+ * Each incoming-transfer condition except `anyTx` emits a `value` filter.
+ * The "any amount" condition uses the open-upper range `"0.. <TOKEN>"`.
+ * An `anyTx` condition emits no value filter, so it watches each token that
+ * the chain carries. A percentage payee uses the token that fired the rule.
  *
- * `anyTx` is the deliberate exception, and the way to express "any incoming
- * transaction": omitting `value` drops the token filter along with the amount
- * filter, so the rule watches every token the chain carries — its native coin
- * plus every token the engine has an address for
- * (`core/engine/src/triggers/incoming_tx.rs`'s `TokenWatch`), narrowed by
- * `global.token_allowlist` where a document sets one. The firing's
- * `trigger.value` carries whichever token arrived, so a `trigger.value * <N>%`
- * payee pays out in that same token.
+ * An `atTime` condition emits a one-shot `at_fixed_time` trigger with no
+ * value filter.
  *
  * A payee with a bank account ({@link RoutingRecipient.bank}) is not part of
- * the send: each is an `off_ramp` action of its own, emitted after it — see
- * {@link offRampAction}. Under `notifyByEmail` the actions end with
- * {@link emailNotifyAction} and the Routing message
- * ({@link FORM_NOTIFY_MESSAGES}).
+ * the send. Each bank payee is an {@link offRampAction} after the send. Under
+ * `notifyByEmail`, the actions end with {@link emailNotifyAction} and the
+ * Routing message from {@link FORM_NOTIFY_MESSAGES}.
  */
 export function buildRoutingDsl(form: RoutingForm): string {
   const trigger: DslMap =
@@ -135,14 +99,7 @@ export function buildRoutingDsl(form: RoutingForm): string {
 }
 
 /**
- * The send action, in whichever of the DSL's two forms fits the payee count.
- *
- * One payee is `send_one`; several is `send_batch`, which the engine resolves
- * into a single atomic redemption rather than one per payee
- * (`core/engine/src/redeem/resolve.rs`) — so a split either pays everyone or
- * pays no one. Emitting `send_batch` for a single payee would work but says
- * something the rule does not mean, and `send_one` is the shape every existing
- * rule and test already reads.
+ * Builds `send_one` for 1 recipient and `send_batch` for multiple recipients.
  */
 function sendAction(recipients: readonly RoutingRecipient[]): DslMap {
   const [first, ...rest] = recipients;
@@ -156,19 +113,10 @@ function sendAction(recipients: readonly RoutingRecipient[]): DslMap {
 }
 
 /**
- * One bank payee as the DSL's `off_ramp` action: Monerium burns the value in
- * EURe from the wallet and pays the same number of euros to `bank` by SEPA.
+ * Builds one `off_ramp` action for a bank payee. The action sends the value in
+ * EURe to `bank` through the configured provider.
  *
- * The value keeps the send's two spellings: a literal `"<n> EURe"`, or
- * `"trigger.value * <n>%"` — which the DSL's typechecker accepts only when the
- * trigger's range names EURe, since an off-ramp's value must be an amount of
- * the token its provider redeems (`core/dsl/src/typecheck.rs`).
- *
- * One action per payee rather than one for them all: the action has a single
- * `to:`. The engine places each as its own order
- * (`core/engine/src/fold.rs`'s `enqueue_off_ramp_action`), apart from the
- * send's redemption, so a bank payee is not inside a `send_batch`'s
- * all-or-nothing guarantee.
+ * The value is a literal `"<n> EURe"` or `"trigger.value * <n>%"`.
  */
 function offRampAction(recipient: RoutingRecipient, bank: BankPayee): DslMap {
   const holder: DslMap = bank.holder.kind === "person" ? { first_name: bank.holder.firstName, last_name: bank.holder.lastName } : { company_name: bank.holder.companyName };
@@ -182,31 +130,17 @@ function offRampAction(recipient: RoutingRecipient, bank: BankPayee): DslMap {
 }
 
 /**
- * An amount's text, in whichever of the two spellings its unit picks — a
- * payee's `value:` here, an exchange's `in:` in `exchangeDsl.ts`.
- *
- * A token unit is the literal `"<n> <TOKEN>"` the engine parses against that
- * token's decimals. `"percent"` is `"trigger.value * <n>%"` — the spelling
- * `core/dsl/examples/04_send_forms.yaml` uses, which
- * `core/engine/src/redeem/resolve.rs` resolves by multiplying the firing's own
- * `trigger.value` by the ratio. The percentage names no token because it
- * inherits the trigger's: the transfer that fired the rule is the thing being
- * shared out, so its asset is the only one the share could be denominated in.
+ * Formats an amount as a literal `"<n> <TOKEN>"` value or as the percentage
+ * value `"trigger.value * <n>%"`.
  */
 export function tokenAmountOrShareText(amount: string, unit: RoutingToken | "percent"): string {
   return unit === "percent" ? `trigger.value * ${amount}%` : `${amount} ${unit}`;
 }
 
 /**
- * Read one amount's text back into the amount and unit that produced it — the
- * inverse of {@link tokenAmountOrShareText}, and `null` for any other value
- * expression.
- *
- * `null` rather than a partial reading is what keeps the callers' contract
- * ({@link parseRoutingDsl}; `exchangeDsl.ts`'s readers): the DSL's value
- * grammar is a whole expression language (`min(...)`, `trigger.value * 2`, an
- * amount in a token these forms have no control for), and a document using any
- * of it is one a form must decline rather than approximate.
+ * Parses a complete literal amount or percentage expression. A literal has
+ * the form `"<n> <TOKEN>"`. A percentage has the form
+ * `"trigger.value * <n>%"`. Returns `null` for any other expression.
  */
 export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient, "amount" | "amountUnit"> | null {
   const literal = text.match(new RegExp(`^([\\d.]+)\\s+(${TOKEN_SYMBOL_ALTERNATION})$`));
@@ -217,44 +151,20 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
 }
 
 /**
- * Read a Routing rule back out of its YAML — the inverse of
- * {@link buildRoutingDsl}, and the only way the form can show a user the rule
- * their wallet is actually running.
+ * Parses a Routing rule from its YAML.
  *
- * `null` means "this document is not one this form can represent", which is a
- * real and expected answer rather than a failure: the chain accepts any DSL,
- * and a rule hand-authored in the console (multiple rules, a trigger this form
- * has no control for, an action other than one send, its `off_ramp`s and the
- * form's own email notify, a token outside {@link RoutingToken}) is a document
- * the form would have to lie about. A
- * caller must render the plaintext read-only in that case rather than seed a
- * form from a partial parse — seeding from a partial parse would let a user
- * "edit" a rule into something quietly different from what they were shown, and
- * commit it in one signature.
+ * Returns `null` when the document has no complete Routing form
+ * representation. The parser accepts normal text from `normalLayout.ts`.
+ * A caller must normalize another layout before this call.
  *
- * A line reader over normal text (`normalLayout.ts`): that layout is what
- * `buildRoutingDsl` emits and what `splitDocument` hands every rule slice in,
- * so recognising exactly that shape is both the whole requirement and the
- * check that the shape is the one expected. A caller holding text in another
- * layout normalizes it first (`normalizeDocument`); this reader answers `null`
- * for it.
+ * The parser accepts a document only if {@link buildRoutingDsl} reproduces
+ * every byte. The returned form can differ from the source form. Both `anyTx`
+ * and `atTime` use `native` as the token placeholder. On-chain recipients
+ * precede bank recipients.
  *
- * Round-tripping is the contract in **both** directions:
- * `parseRoutingDsl(buildRoutingDsl(f), native)` equals `f` for every form the
- * UI can produce (given `f.token` is `native` wherever the form's condition is
- * the value-less `anyTx`), and a document is only read at all if
- * `buildRoutingDsl` reproduces it exactly — see the re-emission check at the
- * end of this function for why matching the recognised lines is not on its own
- * enough.
- *
- * `native` is the executing chain's own coin, and under the value-less `anyTx`
- * it is what {@link parseTrigger} reports as the *form placeholder* token — not
- * a claim about what such a rule watches, which is every token the chain
- * carries ({@link watchedTokenOf} is what answers that). A parameter rather
- * than a package constant because nativeness is a *(token, network)* fact (see
- * {@link RoutingToken}): ETH on Anvil and the Ethereum networks, OKB on X
- * Layer. This package never knows which chain the document will run on; the
- * caller does.
+ * Nativeness depends on the token and network. The caller supplies the
+ * executing chain's native token. ETH is native on Anvil and Ethereum
+ * networks. OKB is native on X Layer.
  */
 export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
   const lines = yaml.split("\n");
@@ -273,8 +183,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
   if (split === -1) return null;
   const triggerLines = lines.slice(0, split);
-  // The form's email notify, when there is one, is read off first; the send
-  // is then the one action left.
+  // Remove the email notify first. Parse the remaining send and off_ramp actions below.
   const { lines: actionLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
 
   const find = (where: string[], re: RegExp): RegExpMatchArray | null => {
@@ -307,11 +216,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   // which one "commit" silently drops the sender filter, or re-enables a rule
   // committed as `enabled: false`.
   //
-  // Re-emitting the form is the check, rather than tracking which lines were
-  // consumed: this reader's whole contract is to accept what `buildRoutingDsl`
-  // emits, and a document that regenerates itself byte for byte *is* such a
-  // document — nothing can hide in a line the reader never thought to look at,
-  // whatever field the DSL grows next.
+  // Accept the document only when the rebuilt form reproduces every byte.
   //
   // The standing cost of that strictness: the regexes above follow the normal
   // layout, so a change to that layout (`normalLayout.ts`) must change them
@@ -321,33 +226,15 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
 }
 
 /**
- * The asset the first rule's `incoming_tx` trigger watches, for a document
- * {@link parseRoutingDsl} may well refuse.
+ * Returns the asset that the first rule's `incoming_tx` trigger watches.
  *
- * This is the one fact a surface that lets a user *write* the document still
- * has to know about it: the balance it shows beside the editor answers for one
- * token, and reading the wrong one is not a cosmetic error — USDC and ETH are
- * twelve orders of magnitude apart. {@link parseRoutingDsl} cannot answer it,
- * by design: it declines the whole document the moment any part of it is
- * outside the form's vocabulary, including parts that have nothing to do with
- * the trigger.
+ * Returns `null` if the first rule has no readable watched asset. This result
+ * includes no `actions:` line, no `incoming_tx` trigger before it, multiple
+ * `value:` lines, or an unsupported range. Another trigger type also returns
+ * `null`.
  *
- * `null` when the document names no readable watched asset at all — no
- * `actions:` line to split at, no `incoming_tx` trigger before it, several
- * `value:` lines, or a range this reader does not recognise (a `$variable`, a
- * token outside {@link RoutingToken}). A trigger of any other type watches no
- * incoming transfer at all, which is `null` too.
- *
- * {@link ANY_WATCHED_TOKEN} for an `incoming_tx` with no range: it names no
- * token and so watches every one the chain carries (see
- * {@link buildRoutingDsl}). That is a real answer, not a missing one — hence
- * the sentinel rather than `null`, which callers read as "this document does
- * not say".
- *
- * Deliberately answers for the **first** rule only. A multi-rule document
- * watches several assets and has no single answer; the caller's balance line
- * shows one figure and names the token it belongs to, which is honest for the
- * first rule and no worse than silence for the rest.
+ * Returns {@link ANY_WATCHED_TOKEN} for an `incoming_tx` trigger with no
+ * range. This sentinel means that the trigger watches all supported tokens.
  */
 export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset | null {
   const lines = yaml.split("\n");
@@ -455,15 +342,10 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
 }
 
 /**
- * The trigger's condition and the token its `value:` range names.
+ * Parses the trigger condition and the token that its `value` range names.
  *
- * A trigger with no range at all is `anyTx`, which names no token and watches
- * every one the chain carries. The `token` reported there is the caller's
- * `native`, and it is a *form placeholder*, not a claim about what the rule
- * watches: the form has to hold some token so that switching the condition
- * chip off `anyTx` produces a rule, and `anyTx` emits no `value:` line for it
- * to disagree with. {@link watchedTokenOf} is what answers "which asset does
- * this watch", and it reports the breadth instead.
+ * Value-less `anyTx` and `atTime` triggers return `native` as a form
+ * placeholder. Neither trigger names a token.
  */
 function parseTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
@@ -482,11 +364,9 @@ function parseTrigger(triggerLines: string[], native: RoutingToken): { condition
 }
 
 /**
- * One `value:` range's text read back into the condition and token that
- * produced it — the inverse of {@link valueRangeText}, and `null` for any
- * range outside this form vocabulary (an exact value, a `$variable`, a token
- * outside {@link RoutingToken}). Shared with `exchangeDsl.ts`'s Swap reader,
- * which recognises the same three spellings on its own trigger.
+ * Parses one `value` range into the condition and token that produced it.
+ * Returns `null` for a range outside this form vocabulary, such as an exact
+ * value, a `$variable`, or a token outside {@link RoutingToken}.
  */
 export function parseValueRangeText(text: string): { condition: RoutingCondition; token: RoutingToken } | null {
   const named = text.match(new RegExp(`^(.*) (${TOKEN_SYMBOL_ALTERNATION})$`));
@@ -501,12 +381,7 @@ export function parseValueRangeText(text: string): { condition: RoutingCondition
   return null;
 }
 
-/**
- * The `<range> <TOKEN>` text for every condition that names one — the one
- * spelling of each range both builders emit (`buildRoutingDsl` here, the Swap
- * builder in `exchangeDsl.ts`), kept single so the two documents cannot
- * drift into two dialects of the same filter.
- */
+/** Formats the value range and token for a condition that names a token. */
 export function valueRangeText(c: RoutingCondition, token: RoutingToken): string {
   if (c.kind === "any") return `0.. ${token}`;
   if (c.kind === "below") return `..${c.max} ${token}`;
@@ -529,10 +404,7 @@ const BYTES_32_HEX = /^0x[0-9a-fA-F]{64}$/;
  *
  * Shared by every 32-byte-hex value this package decodes with `hexToBytes` —
  * not just `salt` (see `dslUploadPayload`/`dslCommitment` below) but also
- * `client.ts`'s `readEngineEncKey`, which hits the exact same viem left-pad
- * hazard turning `AnafiRegistry.engineEncKey()`'s `bytes32` into the
- * `Uint8Array` `seal()` wants. One guard, one place the corner case is
- * documented, rather than a second copy that could drift or be forgotten.
+ * `client.ts`'s `readEngineEncKey`, which has the same viem left-pad hazard.
  */
 export function assertBytes32Hex(value: Hex, label: string): void {
   if (!BYTES_32_HEX.test(value)) {
@@ -546,11 +418,9 @@ function assertSalt32Bytes(salt: Hex): void {
 }
 
 /**
- * The sealed upload preimage: the 32-byte salt followed by the UTF-8 YAML.
+ * Builds the sealed upload preimage from the 32-byte salt and the UTF-8 YAML.
  *
- * Decodes `salt` with viem's `hexToBytes` rather than Node's `Buffer` —
- * `Buffer` is not defined in the browser bundle the webapp imports this
- * package into.
+ * This function supports browsers without Node's `Buffer`.
  */
 export function dslUploadPayload(salt: Hex, yaml: string): Uint8Array {
   assertSalt32Bytes(salt);

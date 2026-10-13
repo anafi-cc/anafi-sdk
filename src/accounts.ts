@@ -24,15 +24,15 @@ export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_servi
  * list's length, which cannot tell "this EOA has three accounts" from "three
  * is as far as one response got".
  *
- * The three values `core/client/src/api.rs` serialises, and only those: what a
+ * The values `core/client/src/api.rs` serialises, and only those: what a
  * consumer holds is {@link DiscoveryCompletenessRead}, because the wire can
  * carry things this union cannot. */
 export type DiscoveryCompleteness = "every_source_consulted" | "stopped_at_the_candidate_cap" | "stopped_at_the_deadline";
 
 /**
- * The response said nothing about completeness that this build can read: a
- * stop reason added to the backend after it, a field the response omitted, a
- * literal `null`, a value of another type.
+ * The response cannot establish completeness for the returned list. This
+ * applies to an unknown completeness value, an omitted field, `null`, another
+ * value type, a malformed list, dropped rows, or truncation.
  *
  * Its own value rather than one of the three above, and rather than the
  * absence the wire offered. Each of the three states something a surface acts
@@ -65,9 +65,8 @@ export interface AccountSuggestion {
   deployed: boolean;
 }
 
-/** The body of `GET /api/accounts/discover?eoa=`, as a consumer gets it:
- * `completeness` is what {@link discoverAccounts} could read off the field the
- * response carried, never the field itself. */
+/** The discovery response after row validation and truncation. Completeness
+ * reflects the response field and any loss from its suggestion list. */
 export interface DiscoverAccountsResponse {
   suggestions: AccountSuggestion[];
   completeness: DiscoveryCompletenessRead;
@@ -94,17 +93,13 @@ interface DiscoverAccountsBody {
   completeness: unknown;
 }
 
-/** Which completeness values the backend serialises (`core/client/src/api.rs`),
- * listed once so the read below is a membership test rather than a chain of
- * comparisons that can fall out of step with {@link DiscoveryCompleteness}. */
+/** The completeness values that the backend serialises. */
 const SERIALISED_COMPLETENESS_VALUES: readonly DiscoveryCompleteness[] = ["every_source_consulted", "stopped_at_the_candidate_cap", "stopped_at_the_deadline"];
 
-/** Which account kinds the backend serialises, listed once for the same reason
- * the completeness values above are. */
+/** The account kinds that the backend serialises. */
 const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["safe_module"];
 
-/** Which suggestion sources the backend serialises, listed once for the same
- * reason the completeness values above are. */
+/** The suggestion sources that the backend serialises. */
 const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = ["predicted_safe", "safe_transaction_service"];
 
 /**
@@ -115,10 +110,9 @@ const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = ["pred
  * (`core/backend/src/routes/accounts.rs`), so this is that bound with room
  * over it: four times it covers a deployment that raises its own cap, or one
  * that reports a row per source rather than per address, without this build
- * having to ship first. What it bounds is the work the answer costs a
- * consumer, which walks and folds every row **in render**: unbounded, a
- * well-formed body of tens of thousands of rows freezes the tab, which denies
- * the same controls a malformed row used to take down by throwing.
+ * having to ship first. The limit bounds the work a consumer does when it
+ * renders the rows. An unbounded list can freeze the tab and disable its
+ * controls.
  */
 const MAX_SUGGESTION_ROWS = 64;
 
@@ -139,10 +133,8 @@ interface AccountSuggestionsRead {
  * carrying the fields {@link AccountSuggestion} declares and no others, up to
  * {@link MAX_SUGGESTION_ROWS} of them.
  *
- * A body carrying no list at all — the field omitted, a literal `null`, a
- * value of another type — reads as the empty list, which is what every
- * consumer already handles: an answer that names no account. It is not read as
- * an *exhaustive* one, because nothing here read a list to say so.
+ * A non-array value, which includes an omitted field or `null`, returns an
+ * empty list with `everyRowRead` set to `false`.
  */
 function readAccountSuggestions(suggestions: unknown): AccountSuggestionsRead {
   if (!Array.isArray(suggestions)) return { suggestions: [], everyRowRead: false };
@@ -164,8 +156,6 @@ function readAccountSuggestions(suggestions: unknown): AccountSuggestionsRead {
  * outside either is a row no consumer can act on, since a `kind` decides which
  * door a grant is read through.
  *
- * A dropped row costs the *answer* its exhaustive claim rather than only
- * itself — see {@link AccountSuggestionsRead.everyRowRead}.
  */
 function readAccountSuggestion(row: unknown): AccountSuggestion | null {
   if (typeof row !== "object" || row === null) return null;
@@ -208,9 +198,6 @@ function readAccountSuggestion(row: unknown): AccountSuggestion | null {
  * reason the response gave is dropped with it, because it describes the
  * backend's own pass and not this one.
  *
- * Checked by hand rather than by a schema library: this is one enum field plus
- * a row of five, and a schema would be a dependency plus a second description
- * of the types above.
  */
 export async function discoverAccounts(backendUrl: string, eoa: Hex, fetchImpl: typeof fetch): Promise<DiscoverAccountsResponse> {
   const body = await readJson<DiscoverAccountsBody>(fetchImpl, `${backendUrl}/api/accounts/discover?eoa=${eoa}`);

@@ -3,14 +3,14 @@
  * together — the seam that lets each webapp tab own ONE rule while the wallet
  * commits ONE document.
  *
- * Both halves work in the normal layout (`normalLayout.ts`): a document in any
- * layout its author typed splits, and every slice, preamble and trailer is
- * normal text. A rule's slice re-wrapped as `rules:\n<body>` is therefore
- * exactly what that rule's builder would emit for the same rule, and the
- * per-rule readers (`parseRoutingDsl`, `parseSwapDsl`, `parseDcaDsl`), whose
- * contract is normal text, run on it unchanged.
+ * Both halves use the normal layout in `normalLayout.ts`. A document accepted
+ * by `normalizeDocument` splits, and every slice, preamble, and trailer is
+ * normal text. For a rule produced by a builder, the rule's slice re-wrapped
+ * as `rules:\n<body>` is exactly what that rule's builder emits. The per-rule
+ * readers `parseRoutingDsl`, `parseSwapDsl`, and `parseDcaDsl` accept normal
+ * text and can read it unchanged.
  *
- * Two parts of a document are NOT rules and must survive a form save, or the
+ * The non-rule parts of a document must survive a form save, or the
  * save silently deletes what a hand author wrote: the **preamble** (the
  * top-level keys above `rules` — `variables:`, `global:`) and
  * the **trailer** (the top-level keys after it, e.g. `agent_envelope:`). Both
@@ -123,7 +123,7 @@ export function ruleBodyOfBuilt(yaml: string): string {
   return yaml.slice(RULES_HEADER.length);
 }
 
-/** A normal text's parsed value. Normal text quotes every string the engine
+/** Parses a value from normal text. Normal text quotes every string the engine
  * reads as a string, so the `yaml` library reads the same strings back. */
 function normalTextValue(normalText: string): unknown {
   return parse(normalText, { intAsBigInt: true, stringKeys: true });

@@ -12,7 +12,7 @@ export const ANAFI_DSL_REGISTRY_ABI = parseAbi([
   "function commitments(address aa) view returns (bytes32 hash, uint64 version)",
 ]);
 
-/** Safe owner, module-list and transaction methods used by the SDK. */
+/** Safe owner, module-list, and transaction methods. */
 export const SAFE_ABI = parseAbi([
   "function setup(address[] owners, uint256 threshold, address to, bytes data, address fallbackHandler, address paymentToken, uint256 payment, address payable paymentReceiver)",
   "function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool success)",
@@ -26,7 +26,7 @@ export const SAFE_ABI = parseAbi([
   "function nonce() view returns (uint256)",
 ]);
 
-/** Safe proxy factory reads needed for deterministic prediction. */
+/** Safe proxy factory methods for deterministic address prediction and proxy creation. */
 export const SAFE_PROXY_FACTORY_ABI = parseAbi([
   "function proxyCreationCode() view returns (bytes)",
   "function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",

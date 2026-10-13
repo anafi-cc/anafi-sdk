@@ -32,13 +32,11 @@ describe("seal", () => {
   });
 
   it("opens the envelope Rust captured, so both suites agree on the ciphertext and not only on the tag", async () => {
-    // The bytes come from the vector file rather than a copy of them, so this
-    // and `core/client/tests/vectors.rs`'s `open_matches_the_captured_seal_envelope`
-    // provably exercise the same capture. The round-trip tests above seal and
-    // open with one implementation, so they stay green if this package and the
-    // engine drift apart on the suite or the envelope's bytes; opening Rust's
-    // own capture is what fails when they do. Only the opening leg is pinned —
-    // sealing would need a fixed ephemeral key neither API takes.
+    // `test/vectors.json` supplies the captured bytes to this test, while
+    // `core/client/tests/vectors.rs::open_matches_the_captured_seal_envelope`
+    // opens the same capture with Rust. This test detects suite or envelope drift
+    // between the implementations. Only the open operation is fixed because neither
+    // API accepts a fixed ephemeral key.
     const captured = vectors.dslSealEnvelope;
     const recipientKey = await suite.kem.deserializePrivateKey(hexToBytes(captured.recipientSecretHex as Hex));
     const recipient = await suite.createRecipientContext({

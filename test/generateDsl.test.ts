@@ -18,12 +18,8 @@ function respond(status: number, body: unknown): typeof fetch {
 }
 
 describe("generateDsl", () => {
-  // The path is the one thing about this call no test could reach through its
-  // return value, and the one thing a running backend disagrees with silently:
-  // a route that is spelled wrong answers 404, which this module reports as
-  // `unavailable` — the same word it uses for a deployment that switched the
-  // feature off. Both webapp buttons then look deliberate while being broken,
-  // which is exactly what shipped. So the URL is asserted, not just the shape.
+  // A wrong route and a disabled deployment both produce the same `unavailable`
+  // failure, so the test asserts the route.
   it("posts to the route the backend serves", async () => {
     const fetchImpl = respond(200, { yaml: "rules: {}" });
     await generateDsl("https://example.test", REQUEST, fetchImpl);
@@ -51,8 +47,8 @@ describe("generateDsl", () => {
     await expect(generateDsl("", REQUEST, respond(200, { yaml: "rules: {}" }))).resolves.toBe("rules: {}");
   });
 
-  // The three failures ask the user for three different things, so each one has
-  // to survive the trip from a status code to a `failure`.
+  // Each failure asks the user for a different action, so each status must map
+  // to the correct failure.
   it.each([
     [404, "unavailable"],
     [401, "signIn"],

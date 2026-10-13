@@ -13,21 +13,17 @@ const SUGGESTION: AccountSuggestion = {
   deployed: true,
 };
 
-/** A `fetch` stub answering one JSON body, whatever is asked of it — the
- * discovery route is the only call behind `discoverAccounts`. The body is
- * `unknown` on purpose: every test here is about a response this build's own
- * types would not admit. */
+/**
+ * Returns a `fetch` stub that supplies one JSON body to `discoverAccounts`.
+ * The body accepts both well-formed and malformed responses.
+ */
 function fetchAnswering(body: unknown): typeof fetch {
   return (async () => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
 }
 
 describe("discoverAccounts", () => {
-  // The bug this closes. `completeness` is what separates "this is all of
-  // them" from "this is as far as one response got", and the response was cast
-  // rather than read — so a literal `null` on the wire arrived at the consumer
-  // as the very value its own state used for "no answer yet", which is the one
-  // value that renders a truncated list as exhaustive. A missing field and a
-  // stop reason added to the backend after this build are the same defect.
+  // Unknown completeness values must become UNRECOGNIZED_COMPLETENESS, so a
+  // consumer cannot treat a partial answer as exhaustive.
   it.each<[string, unknown]>([
     ["a literal null", null],
     ["a missing field", undefined],
@@ -57,25 +53,16 @@ describe("discoverAccounts", () => {
 });
 
 /**
- * What a consumer does with the rows, as `frontend/webapp`'s own reducer does
- * it: walk the list, keep the rows for the chain this build talks to, and take
- * each address as viem does.
- *
- * Every step of that throws over a row the wire can carry and this package's
- * types cannot — `filter` over a `suggestions` that is not an array, `.network`
- * on a row that is not an object, `getAddress` on a string that is not an
- * address — and the consumer runs inside a React reducer, where a throw takes
- * the whole page down rather than the list.
+ * Filters suggestions to Anvil and normalizes each address with `getAddress`.
+ * Throws if suggestions is not an array, a row is null or undefined, or an
+ * Anvil address is invalid.
  */
 function readAsConsumer(answer: DiscoverAccountsResponse): AccountSuggestion[] {
   return answer.suggestions.filter((row) => row.network === "anvil").map((row) => ({ ...row, address: getAddress(row.address) }));
 }
 
 describe("discoverAccounts — the rows are read, not cast", () => {
-  // The bug this closes, and it is the whole body rather than one field: the
-  // list was cast and handed on, so a malformed row reached a reducer that
-  // walks it in render and threw there — taking the page's dead banner and its
-  // Revoke control down with the React root.
+  // Malformed list values and rows must not reach a consumer.
   it.each<[string, unknown]>([
     ["a missing list", undefined],
     ["a literal null", null],
@@ -125,18 +112,14 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   });
 });
 
-/** `count` well-formed rows at distinct addresses — a body that is valid in
- * every way except its length. */
+/** Returns `count` well-formed account suggestions with distinct addresses. */
 function distinctRows(count: number): AccountSuggestion[] {
   return Array.from({ length: count }, (_, n) => ({ ...SUGGESTION, address: `0x${n.toString(16).padStart(40, "0")}` as Hex }));
 }
 
 describe("discoverAccounts — the list is bounded", () => {
-  // The denial this closes is by volume rather than by shape: every row is
-  // walked and folded by a reducer `useReducer` runs **during render** on the
-  // main thread, so a well-formed body of tens of thousands of rows freezes
-  // the tab — taking down the same dead banner and Revoke control a
-  // malformed row used to take down by throwing.
+  // The row cap bounds the number of rows that the parser validates and
+  // returns to consumers.
   it("stops at its row cap rather than reading every row a body carries", async () => {
     const body = { suggestions: distinctRows(20_000), completeness: "every_source_consulted" };
     const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));

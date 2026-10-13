@@ -146,7 +146,8 @@ describe("notification-email reply readers", () => {
   });
 });
 
-/** A client whose engine stand-in opens each email request under its route's tag and seals back that route's reply. */
+/** Builds a notification-email client harness with captured requests and signed messages.
+ * Each request opens under its route's tag and receives that route's sealed reply. */
 async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>) {
   const keyPair = await suite.kem.generateKeyPair();
   const enginePublicKey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));

@@ -117,9 +117,8 @@ const DAILY_DCA: DcaForm = {
   expiresAt: "",
 };
 
-/** The hourly counterpart of {@link DAILY_DCA}, started at a minute no hour
- * grid would have chosen — which is what the wildcard `time_of_day` has to
- * carry, and what a `:00` fixture could not tell apart from a default. */
+/** Defines the hourly counterpart to {@link DAILY_DCA} with a 12:45 start.
+ * Its nonzero minute distinguishes preserved input from a default. */
 const HOURLY_DCA: DcaForm = { ...DAILY_DCA, cadence: "hourly", startAt: "2026-09-01T12:45:00.000Z" };
 
 describe("buildDcaDsl", () => {
@@ -160,17 +159,15 @@ describe("buildDcaDsl", () => {
   });
 
   it("emits empty schedule values for a draft with no readable start", () => {
-    // The card renders a half-written form long before it is committable, so
-    // the builder shows the document as far as it goes rather than refusing.
-    // `dcaIncompleteReason` is what stops it being committed.
+    // An unreadable start produces a partial draft with empty schedule values.
     const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "" });
     expect(yaml).toContain(`      time_of_day: ""`);
     expect(yaml).toContain(`    start: ""`);
   });
 
   it("re-spells the start bound as UTC, whatever spelling it arrived in", () => {
-    // What makes `parseDcaDsl`'s re-emission check a test of meaning rather
-    // than of formatting.
+    // The builder converts the start bound to UTC with milliseconds.
+    // The parser accepts only the exact text the builder emits.
     const yaml = buildDcaDsl({ ...DAILY_DCA, startAt: "2026-09-01T11:00:00+02:00" });
     expect(yaml).toContain(`    start: "2026-09-01T09:00:00.000Z"`);
   });

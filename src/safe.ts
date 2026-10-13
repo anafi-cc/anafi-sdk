@@ -33,15 +33,25 @@ export interface SafeBatchLeg {
 
 /** The fields signed by Safe owners and repeated in execTransaction. */
 export interface SafeTransaction {
+  /** The address that receives the Safe operation. */
   to: Hex;
+  /** The native-token amount in wei. */
   value: bigint;
+  /** The calldata sent to `to`. */
   data: Hex;
+  /** The Safe operation code: 0 for call, 1 for delegatecall. */
   operation: number;
+  /** The gas limit for the Safe operation, in gas units. */
   safeTxGas: bigint;
+  /** The gas overhead outside the Safe operation, in gas units. */
   baseGas: bigint;
+  /** The refund price per gas unit, in base units of `gasToken`, or wei for native-token refunds. */
   gasPrice: bigint;
+  /** The refund token, or the zero address for the native token. */
   gasToken: Hex;
+  /** The refund recipient, or the zero address for `tx.origin`. */
   refundReceiver: Hex;
+  /** The Safe transaction nonce included in the signed message. */
   nonce: bigint;
 }
 
@@ -66,7 +76,7 @@ export function safeSaltNonce(owner: Hex): bigint {
   return BigInt(keccak256(owner));
 }
 
-/** Predicts SafeProxyFactory.createProxyWithNonce from live factory bytecode. */
+/** Predicts `SafeProxyFactory.createProxyWithNonce` from the supplied factory, singleton, initializer values, and proxy creation code. */
 export function predictSafeAddress(params: {
   proxyFactory: Hex;
   singleton: Hex;
@@ -103,7 +113,7 @@ export function buildSafeCallTransaction(to: Hex, calldata: Hex, nonce: bigint):
   return buildUnrefundedSafeTransaction(to, calldata, SAFE_OPERATION_CALL, nonce);
 }
 
-/** Builds a real MultiSend batch executed in the Safe's context. */
+/** Builds a zero-value Safe delegatecall to MultiSend from at least 2 call legs. Throws when fewer than 2 legs are supplied. */
 export function buildSafeBatchTransaction(multiSend: Hex, legs: readonly SafeBatchLeg[], nonce: bigint): SafeTransaction {
   if (legs.length < 2) throw new Error("Safe MultiSend requires at least two calls");
   return buildUnrefundedSafeTransaction(multiSend, multiSendCalldata(legs), SAFE_OPERATION_DELEGATECALL, nonce);
@@ -131,7 +141,7 @@ export function buildSafeDisableModuleLeg(safe: Hex, adapter: Hex, prevModule: H
   return { target: safe, calldata: encodeFunctionData({ abi: SAFE_ABI, functionName: "disableModule", args: [prevModule, adapter] }) };
 }
 
-/** Builds the adapter-bearing DSL commit call used in Safe batches. */
+/** Builds an adapter-bound DSL commit call as a Safe transaction leg. */
 export function buildSafeDslCommitLeg(params: { dslRegistry: Hex; adapter: Hex; commitment: Hex; validUntil: bigint; engineSig: Hex }): SafeBatchLeg {
   return {
     target: params.dslRegistry,
