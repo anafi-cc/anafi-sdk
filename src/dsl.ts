@@ -39,8 +39,9 @@ function indentOf(line: string): number {
 }
 
 /**
- * Removes the first `notify` item and all lines below that item. Returns the
- * other action lines and whether it removed an item.
+ * Removes the first `notify` item: its `- type: notify` line and every line
+ * indented under it. Returns the other action lines and whether it removed an
+ * item.
  */
 export function actionLinesWithoutNotify(actionLines: readonly string[]): { lines: string[]; notifyByEmail: boolean } {
   const at = actionLines.findIndex((line) => /^\s*-\s*type:\s*notify\s*$/.test(line));
@@ -54,9 +55,10 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
 /**
  * Builds the Routing rule as DSL YAML.
  *
- * Incoming-transfer conditions emit an `incoming_tx` trigger and a
- * `send_one` or `send_batch` action. Each payee names a literal
- * `<N> <TOKEN>` amount or a `trigger.value * <N>%` share.
+ * Incoming-transfer conditions emit an `incoming_tx` trigger. On-chain payees
+ * emit 1 `send_one` or `send_batch` action. A form with only bank payees emits
+ * no send. Each payee names a literal `<N> <TOKEN>` amount or a
+ * `trigger.value * <N>%` share.
  *
  * Each incoming-transfer condition except `anyTx` emits a `value` filter.
  * The "any amount" condition uses the open-upper range `"0.. <TOKEN>"`.
@@ -234,7 +236,8 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
  * `null`.
  *
  * Returns {@link ANY_WATCHED_TOKEN} for an `incoming_tx` trigger with no
- * range. This sentinel means that the trigger watches all supported tokens.
+ * range. This sentinel means that the trigger watches every token the chain
+ * carries, as {@link WatchedAsset} states.
  */
 export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset | null {
   const lines = yaml.split("\n");

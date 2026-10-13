@@ -4,7 +4,8 @@ import { getAddress, hexToBytes } from "viem";
 import { NETWORKS, type Hex, type Network } from "./types";
 
 /**
- * The HPKE cipher suite used to seal engine envelopes.
+ * The HPKE cipher suite used to seal envelopes for the engine and to open its
+ * responses.
  *
  * Pinned as: DHKEM(X25519, HKDF-SHA256) /
  * HKDF-SHA256 / ChaCha20Poly1305. Pinned in `core/common/src/keys.rs` (the

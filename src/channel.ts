@@ -7,9 +7,10 @@
  * request. The reply is an AEAD ciphertext and its nonce. It has no separate
  * key exchange.
  *
- * The request and export `info` strings must match the Rust constants byte for
- * byte. A request-tag mismatch makes the envelope unreadable. An export-tag
- * mismatch produces a response key that cannot decrypt the reply.
+ * The request and export `info` strings must match the constants in
+ * `core/common/src/channel.rs` byte for byte. A request-tag mismatch makes the
+ * envelope unreadable. An export-tag mismatch produces a response key that
+ * cannot decrypt the reply.
  *
  * The caller chooses the request tag. `POST /user/recover` uses the constant
  * below. Other calls use domain-specific tags, such as `dslSealInfo` or

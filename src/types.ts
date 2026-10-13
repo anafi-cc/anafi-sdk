@@ -155,7 +155,7 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
  * `decimals()` value at boot.
  *
  * Native coins and most ERC-20 tokens use 18 decimals. xSOL uses 9. WBTC,
- * xBTC, and uniBTC use 8. The supported dollar stablecoins use 6.
+ * xBTC, and uniBTC use 8. USDC, USDC.e, USDT, USDT0, USDG, and PYUSD use 6.
  */
 export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   ETH: 18,
@@ -322,9 +322,9 @@ export const SWAP_PIVOT_TOKEN: RoutingToken = "USDG";
 
 /**
  * Defines how often the rule fires. Each value maps to a calendar schedule
- * anchored on the first execution's wall clock. Hourly schedules use `*:MM`.
- * Other schedules use `HH:MM` with a day filter. See {@link buildDcaDsl} for
- * the emitted schedule.
+ * anchored on the first execution's wall clock. Every schedule carries a day
+ * filter. Hourly schedules use `*:MM` as the time of day. Other schedules use
+ * `HH:MM`. See {@link buildDcaDsl} for the emitted schedule.
  */
 export type DcaCadence = "hourly" | "daily" | "weekly" | "monthly";
 
