@@ -346,20 +346,30 @@ describe("staging before signing", () => {
 });
 
 describe("backend failures", () => {
-  it("carries the relay's HTTP status and body", async () => {
+  it("reports the signature before it carries the relay error", async () => {
+    const progress: string[] = [];
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith("/dsl/commit/stage")) return jsonResponse(makeStagedDslReply());
+      progress.push("relay");
       return new Response("could not finish the Safe transaction", { status: 502 });
     }) as unknown as typeof fetch;
     const { client } = makeClient(safePublicClient(), fetchImpl);
 
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
+      .commitDslFromSafe({
+        safe: SAFE,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+        onSigned: () => progress.push("signed"),
+      })
       .then(() => null, (caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(BackendRequestError);
     expect((error as BackendRequestError).status).toBe(502);
     expect((error as BackendRequestError).responseText).toBe("could not finish the Safe transaction");
+    expect(progress).toEqual(["signed", "relay"]);
   });
 
   it("reports a request that got no answer with no status", async () => {

@@ -231,12 +231,14 @@ export interface AnafiClient {
    */
   stageDsl(params: StageDslParams): Promise<StagedSafeDsl>;
   /**
-   * Has the Safe's owner sign one `SafeTx` committing `staged` — batched with
-   * `enableModule` when `staged.enableAdapter` — and relays it. One prompt,
-   * reported through `onStep`. Refuses a staged document whose attestation has
-   * lapsed: stage it again.
+   * Has the Safe's owner sign one `SafeTx` that commits `staged`. The
+   * transaction also enables the module when `staged.enableAdapter` is true.
+   * It reports the wallet prompt through `onStep` and the returned signature
+   * through `onSigned`, before it sends the relay request. A thrown callback
+   * does not stop the write. It refuses a staged document whose
+   * attestation has lapsed.
    */
-  commitStagedDsl(params: { staged: StagedSafeDsl; onStep?: (step: "safe") => void }): Promise<DslCommitSubmitResult>;
+  commitStagedDsl(params: { staged: StagedSafeDsl; onStep?: (step: "safe") => void; onSigned?: () => void }): Promise<DslCommitSubmitResult>;
   /** {@link AnafiClient.stageDsl} for `arm`, then {@link AnafiClient.commitStagedDsl}. */
   armSafe(params: {
     safe: Hex;
@@ -247,6 +249,9 @@ export interface AnafiClient {
     /** The registry identity the document was built on; `null` when built on no document. */
     parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
+    /** Reports that the wallet returned its signature before the relay request.
+     * A thrown callback does not stop the write. */
+    onSigned?: () => void;
   }): Promise<DslCommitSubmitResult>;
   /** {@link AnafiClient.stageDsl} for `update`, then {@link AnafiClient.commitStagedDsl}. */
   commitDslFromSafe(params: {
@@ -257,6 +262,9 @@ export interface AnafiClient {
     /** The registry identity the document was built on; `null` when built on no document. */
     parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
+    /** Reports that the wallet returned its signature before the relay request.
+     * A thrown callback does not stop the write. */
+    onSigned?: () => void;
   }): Promise<DslCommitSubmitResult>;
 }
 
@@ -743,9 +751,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     throw new Error(`Safe ${safe} module list exceeded ${SAFE_MODULE_PAGE_LIMIT} pages`);
   }
 
-  async function sponsorSafeExec(safe: Hex, tx: SafeTransaction, onStep?: () => void): Promise<SponsoredSafeExecResult> {
+  async function sponsorSafeExec(safe: Hex, tx: SafeTransaction, onStep?: () => void, onSigned?: () => void): Promise<SponsoredSafeExecResult> {
     onStep?.();
     const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
+    if (onSigned) {
+      try {
+        onSigned();
+      } catch (error) {
+        console.warn("onSigned() threw; continuing the flow", error);
+      }
+    }
     return readSponsoredSafeExecResult(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
@@ -821,7 +836,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     };
   }
 
-  async function commitStagedDsl({ staged, onStep }: { staged: StagedSafeDsl; onStep?: (step: "safe") => void }): Promise<DslCommitSubmitResult> {
+  async function commitStagedDsl({
+    staged,
+    onStep,
+    onSigned,
+  }: {
+    staged: StagedSafeDsl;
+    onStep?: (step: "safe") => void;
+    onSigned?: () => void;
+  }): Promise<DslCommitSubmitResult> {
     if (staged.attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000)) {
       throw new Error("commitStagedDsl: the engine's attestation over this staged document has lapsed; stage it again");
     }
@@ -836,7 +859,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const tx = staged.enableAdapter
       ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
       : buildSafeCallTransaction(commitLeg.target, commitLeg.calldata, nonce);
-    const relayed = await sponsorSafeExec(staged.safe, tx, () => invokeStepCallbackSafely(onStep, "safe"));
+    const relayed = await sponsorSafeExec(staged.safe, tx, () => invokeStepCallbackSafely(onStep, "safe"), onSigned);
     return { txHash: relayed.txHash, kind: relayed.success ? "committed" : "inner_reverted" };
   }
 
@@ -862,7 +885,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     disableSafeModule,
     stageDsl,
     commitStagedDsl,
-    armSafe: async ({ onStep, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "arm" }), onStep }),
-    commitDslFromSafe: async ({ onStep, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "update" }), onStep }),
+    armSafe: async ({ onStep, onSigned, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "arm" }), onStep, onSigned }),
+    commitDslFromSafe: async ({ onStep, onSigned, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "update" }), onStep, onSigned }),
   };
 }
