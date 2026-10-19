@@ -44,11 +44,11 @@ export type TenantLifecycle = "none" | "active" | "parked";
 /**
  * Why a tenant was parked (`core/common/src/tenant_status.rs`'s
  * `ParkedReason`): a later commit the engine refused, the adapter delisted by
- * the registry, the module disabled at the account's own door, a fire-time
- * grant read that answered "off", or a committed document that an engine
- * update can no longer load at boot.
+ * the registry, the module disabled at the account's own door, the module
+ * that an executor found off and the engine's own read confirmed off, or a
+ * committed document that an engine update can no longer load at boot.
  */
-export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "grant_off_at_fire" | "dsl_unloadable_at_boot";
+export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "reported_disable" | "dsl_unloadable_at_boot";
 
 /**
  * One account's tenant lifecycle as the engine reports it
@@ -268,7 +268,7 @@ export async function assertRecoverResponseSignedByEngine(params: { nonce: strin
 }
 
 const TENANT_LIFECYCLES: readonly TenantLifecycle[] = ["none", "active", "parked"];
-const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "grant_off_at_fire", "dsl_unloadable_at_boot"];
+const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "reported_disable", "dsl_unloadable_at_boot"];
 
 /**
  * Validates lifecycle fields only after their enclosing recovery reply's
