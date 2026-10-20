@@ -58,13 +58,9 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * (`TriggerValueWithoutIncomingTx`) — the treatment `buildRoutingDsl` gives a
  * share under the same trigger.
  *
- * Under `anyTx` a `"percent"` amount sells a share of whichever token arrived:
- * `resolve_swap` takes the sold token from the evaluated `trigger.value`, and
- * the engine's load-time route check asks only whether the bought side could
- * ever route
- * (`anafi_common::swap_routes::SwapRoutes::check_routes_token`). An arrival of
- * the bought token itself, or of a token the venue does not route, is skipped
- * at that fire.
+ * Under `anyTx` a `"percent"` amount is emitted as written: a share of
+ * whichever token arrives. The engine's route checks for that shape are
+ * `validate_exchange_actions` and `resolve_swap`.
  */
 export function buildSwapDsl(form: SwapForm): string {
   const trigger: DslMap =
