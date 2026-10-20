@@ -27,7 +27,7 @@ const ADAPTER = "0x2222222222222222222222222222222222222222" as Hex;
 const SIGNATURE = `0x${"66".repeat(65)}` as Hex;
 const CODE_TOKEN = `0x${"12".repeat(16)}`;
 
-function makePublicClientWithEngineKey(engineKey: Hex): AnafiPublicClient {
+function makeStubPublicClientWithEngineKey(engineKey: Hex): AnafiPublicClient {
   return {
     readContract: vi.fn(async ({ functionName }) => {
       if (functionName === "engineEncKey") return engineKey;
@@ -171,7 +171,7 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
       dslRegistry: VECTOR_ACCOUNT,
     },
     delegationAdapters: { safe: ADAPTER },
-    publicClient: makePublicClientWithEngineKey(bytesToHex(enginePublicKey) as Hex),
+    publicClient: makeStubPublicClientWithEngineKey(bytesToHex(enginePublicKey) as Hex),
     walletClient: {
       signTypedData: vi.fn(),
       signMessage: vi.fn(async ({ message }: { account: Hex; message: string }) => {

@@ -17,7 +17,7 @@ const SUGGESTION: AccountSuggestion = {
  * Returns a `fetch` stub that supplies one JSON body to `discoverAccounts`.
  * The body accepts both well-formed and malformed responses.
  */
-function fetchAnswering(body: unknown): typeof fetch {
+function makeStubFetchAnswering(body: unknown): typeof fetch {
   return (async () => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
 }
 
@@ -32,7 +32,7 @@ describe("discoverAccounts", () => {
   ])("reports %s as unrecognized rather than as an answer", async (_case, completeness) => {
     const body: Record<string, unknown> = { suggestions: [SUGGESTION] };
     if (completeness !== undefined) body.completeness = completeness;
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.completeness).toBe(UNRECOGNIZED_COMPLETENESS);
     // Nothing a consumer can mistake for "no answer yet", which is what a
     // reducer holding one of those spells out as a value of its own.
@@ -46,7 +46,7 @@ describe("discoverAccounts", () => {
   it("passes every completeness the backend actually serialises through untouched", async () => {
     const serialised: DiscoveryCompleteness[] = ["every_source_consulted", "stopped_at_the_candidate_cap", "stopped_at_the_deadline"];
     for (const completeness of serialised) {
-      const answer = await discoverAccounts("http://backend", EOA, fetchAnswering({ suggestions: [], completeness }));
+      const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering({ suggestions: [], completeness }));
       expect(answer.completeness).toBe(completeness);
     }
   });
@@ -73,7 +73,7 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   ])("drops %s rather than handing it to a consumer", async (_case, suggestions) => {
     const body: Record<string, unknown> = { completeness: "every_source_consulted" };
     if (suggestions !== undefined) body.suggestions = suggestions;
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions).toEqual([]);
     expect(() => readAsConsumer(answer)).not.toThrow();
     // And the answer stops calling itself exhaustive: a list this package
@@ -87,14 +87,14 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   // silence the completeness notice exists to break.
   it("keeps the rows beside a malformed one, and stops reporting the answer as exhaustive", async () => {
     const body = { suggestions: [{ ...SUGGESTION, kind: "not_a_kind" }, SUGGESTION], completeness: "every_source_consulted" };
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions).toEqual([SUGGESTION]);
     expect(answer.completeness).toBe(UNRECOGNIZED_COMPLETENESS);
   });
 
   it("passes a well-formed answer through untouched", async () => {
     const safe: AccountSuggestion = { network: "anvil", address: `0x${"22".repeat(20)}`, kind: "safe_module", source: "safe_transaction_service", deployed: false };
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering({ suggestions: [SUGGESTION, safe], completeness: "every_source_consulted" }));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering({ suggestions: [SUGGESTION, safe], completeness: "every_source_consulted" }));
     expect(answer.suggestions).toEqual([SUGGESTION, safe]);
     expect(readAsConsumer(answer)).toHaveLength(2);
     // Nothing was dropped, so the answer's own claim stands.
@@ -107,7 +107,7 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   it("admits the lowercase address the backend actually writes", async () => {
     const lowercased: Hex = "0xabcdef0123456789abcdef0123456789abcdef01";
     const body = { suggestions: [{ ...SUGGESTION, address: lowercased }], completeness: "every_source_consulted" };
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions.map((row) => row.address)).toEqual([lowercased]);
   });
 });
@@ -122,7 +122,7 @@ describe("discoverAccounts — the list is bounded", () => {
   // returns to consumers.
   it("stops at its row cap rather than reading every row a body carries", async () => {
     const body = { suggestions: distinctRows(20_000), completeness: "every_source_consulted" };
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions).toHaveLength(64);
     // The cut is reported for the reason a dropped row is: what is on screen
     // is not the answer, and only the notice says so.
@@ -135,7 +135,7 @@ describe("discoverAccounts — the list is bounded", () => {
   // every full list.
   it("carries a whole answer of the backend's own maximum length", async () => {
     const body = { suggestions: distinctRows(16), completeness: "every_source_consulted" };
-    const answer = await discoverAccounts("http://backend", EOA, fetchAnswering(body));
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions).toHaveLength(16);
     expect(answer.completeness).toBe("every_source_consulted");
   });

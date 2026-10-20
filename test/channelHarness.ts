@@ -1,5 +1,5 @@
 /**
- * An engine stand-in for the request/response channel: it holds the recipient's
+ * A fake engine for the request/response channel: it holds the recipient's
  * X25519 key, rebuilds the HPKE context and exports the reply key the way
  * `channel::open_request` does. It proves this package's half of the exchange
  * is self-consistent under a given `info` tag, not that TypeScript and Rust
