@@ -13,9 +13,9 @@ import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type 
 /**
  * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
  * `exchange` action (`core/dsl/examples/05_exchange.yaml`), which the engine
- * lowers to a real router swap (`core/engine/src/redeem/resolve.rs`'s
- * `resolve_swap`: an exact-amount `approve` plus the Uniswap SwapRouter02
- * call, settled atomically in one redeem).
+ * prices through the chain's DEX aggregator and signs as one atomic redeem
+ * (`core/engine/src/swap_pricer.rs`: an exact-amount `approve`, the
+ * aggregator's router call, and the approval's reset).
  *
  * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
  * here: each builder prints its rule in the normal layout (`normalLayout.ts`),
