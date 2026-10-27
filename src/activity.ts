@@ -1,45 +1,78 @@
 import type { Hex } from "./types";
 
 /**
+ * `core/common/src/outbox_task.rs::OutboxTaskStatus`'s wire spellings.
+ */
+export type OutboxTaskStatus = "queued" | "in_progress" | "delivered" | "landed" | "failed" | "withdrawn" | "superseded";
+
+/**
+ * `core/common/src/outbox_task.rs::OutboxTaskWaitReason`'s wire spellings.
+ */
+export type OutboxTaskWaitReason =
+  | "insufficient_funds"
+  | "grant_inactive_pending"
+  | "adapter_delisted_pending"
+  | "simulation_reverted"
+  | "swap_below_market"
+  | "guard_undecided"
+  | "fee_above_cap"
+  | "in_flight"
+  | "nonce_already_used"
+  | "deadline_margin";
+
+/**
+ * `core/common/src/outbox_task.rs::RedemptionFailureReason`'s wire spellings.
+ */
+export type RedemptionFailureReason =
+  | "insufficient_funds"
+  | "grant_inactive"
+  | "adapter_delisted"
+  | "window_expired"
+  | "swap_below_market"
+  | "reverted_on_chain"
+  | "wrong_network"
+  | "other";
+
+/**
  * One row of a wallet's redemption activity, exactly
- * `core/client/src/api.rs::ActivityItem`'s `camelCase` wire shape: the engine
- * outbox row as tracked through the backend's broadcast lifecycle.
+ * `core/client/src/api.rs::ActivityItem`'s `camelCase` wire shape.
  *
- * Identity and broadcast state only. The engine's `OutboxAction` behind
- * the row is not served and must not be added here — the route is
- * unauthenticated, so anything on this type is readable by anyone who names a
- * wallet address (see that Rust type's own doc). The engine's own outbox
- * sequence is held back for the same reason: it runs across every tenant, so it
- * would report the whole platform's redemption count to whoever asked about one
- * wallet.
+ * Identity and task status only. The engine's `OutboxAction` behind the row is
+ * not served and must not be added here. The route is unauthenticated, so
+ * anything on this type is readable by anyone who names a wallet address.
+ * The engine's own outbox sequence is held back for the same reason: it runs
+ * across every tenant, so it would report the whole platform's redemption
+ * count to whoever asked about one wallet.
  */
 export interface ActivityItem {
   /**
-   * Which redemption this is for its own wallet, counted from 1 in the engine's
-   * enqueue order. Carries no information about any other wallet.
+   * The task's position among the tasks the engine still retains for the
+   * wallet, oldest first, counted from 1. The engine retains a final task for
+   * 7 days, so the number is stable only within that window. Carries no
+   * information about any other wallet.
    */
   walletRedemptionNumber: number;
-  /** Broadcast lifecycle: `pending` | `submitted` | `confirmed` | `failed`. */
-  status: string;
-  /** The `redeemAsEngine` submission hash; absent until submitted. */
-  txHash?: Hex;
-  /** Unix seconds when the backend persisted the pulled item. */
+  /** The task status that the engine holds. */
+  status: OutboxTaskStatus;
+  /**
+   * The hash the engine holds for the task, else a redeem attempt's hash: the
+   * mined one, and for an open task with none the newest in-flight one, else
+   * the newest. Absent before any send.
+   */
+  txHash?: Hex | null;
+  /** Unix seconds when the engine enqueued the task. */
   createdAt: number;
   /**
-   * Why a `failed` redemption failed, as a closed code; `null` on every other
-   * row and on a failed row the backend recorded no reason for, and absent
-   * from a backend that predates the field. The value is cast off the wire rather than checked, so a reader that
-   * decides with it treats a string outside {@link RedemptionFailureReason}
-   * as unknown.
+   * Why the task failed, or `null` unless `status` is `failed`. A string
+   * outside {@link RedemptionFailureReason} is unknown to a reader.
    */
   failureReason?: RedemptionFailureReason | null;
+  /**
+   * Why an open task waits, or `null` when it has no reported wait reason.
+   * A string outside {@link OutboxTaskWaitReason} is unknown to a reader.
+   */
+  waitReason?: OutboxTaskWaitReason | null;
 }
-
-/**
- * `core/client/src/api.rs::RedemptionFailureReason`'s wire spellings, the
- * closed set of reasons a redemption can have failed for.
- */
-export type RedemptionFailureReason = "insufficient_funds" | "grant_inactive" | "adapter_delisted" | "window_expired" | "swap_below_market" | "reverted_on_chain" | "dropped" | "wrong_network" | "other";
 
 /**
  * How long this request gets before it is abandoned.
