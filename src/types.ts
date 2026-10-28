@@ -14,12 +14,19 @@ export interface OnChainDsl {
 }
 
 /**
- * Every chain Anafi names — the values behind {@link Network}, for a caller
- * that enumerates the set or tests a runtime string against it. Rust's
- * `Network::ALL` (`core/common/src/network.rs`) owns the set, and
- * `test/vectors.json` is what pins this copy equal to it.
+ * Each chain's EVM chain id, keyed by its canonical token. Rust's `Network`
+ * (`core/common/src/network.rs`) owns both, and `test/network.test.ts` holds
+ * this copy equal to `test/vectors.json`'s `networkChainIds` entry.
  */
-export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum", "xlayer", "xlayer-testnet", "polygon", "polygon-amoy"] as const;
+export const NETWORK_CHAIN_IDS = {
+  anvil: 31337,
+  "ethereum-sepolia": 11155111,
+  ethereum: 1,
+  xlayer: 196,
+  "xlayer-testnet": 1952,
+  polygon: 137,
+  "polygon-amoy": 80002,
+} as const satisfies Record<string, number>;
 
 /**
  * A chain's canonical token, spelled exactly as `anafi_common::Network` writes
@@ -29,22 +36,13 @@ export const NETWORKS = ["anvil", "ethereum-sepolia", "ethereum", "xlayer", "xla
  * no deployment. The DSL seal's domain tag carries this token. A near miss,
  * such as `x-layer`, produces an envelope that no engine can open.
  */
-export type Network = (typeof NETWORKS)[number];
+export type Network = keyof typeof NETWORK_CHAIN_IDS;
 
 /**
- * Each chain's EVM chain id, mirroring `Network::chain_id()`
- * (`core/common/src/network.rs`) and pinned against it by `test/vectors.json`'s
- * `networkChainIds` entry.
+ * Every chain Anafi names, in {@link NETWORK_CHAIN_IDS} order, for a caller
+ * that enumerates the set or tests a runtime string against it.
  */
-export const NETWORK_CHAIN_IDS: Record<Network, number> = {
-  anvil: 31337,
-  "ethereum-sepolia": 11155111,
-  "ethereum": 1,
-  "xlayer": 196,
-  "xlayer-testnet": 1952,
-  "polygon": 137,
-  "polygon-amoy": 80002,
-};
+export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Network[];
 
 /**
  * The incoming-amount filter the Routing form exposes.
