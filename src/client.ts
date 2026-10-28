@@ -66,7 +66,10 @@ export interface SafeLegAddresses {
 }
 
 /** The viem public-client methods used by the SDK. */
-export type AnafiPublicClient = AdapterPublicClient;
+export interface AnafiPublicClient extends AdapterPublicClient {
+  /** Resolves with the receipt of `hash` once this client's RPC returns it; rejects after `timeout` milliseconds. */
+  waitForTransactionReceipt(args: { hash: Hex; timeout?: number }): Promise<unknown>;
+}
 
 /** Wallet signatures used by on-chain writes and SIWE sign-ins. */
 export interface AnafiWalletClient {
@@ -166,7 +169,11 @@ export interface OnChainDslAtBlock {
   block: bigint;
 }
 
-/** Public SDK operations for adapter-bound accounts. */
+/**
+ * Public SDK operations for adapter-bound accounts. Every relayed write — each
+ * sponsored Safe write, and a provision that deployed — passes through
+ * {@link waitForRelayedTransaction} before it resolves.
+ */
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
   /**
@@ -290,6 +297,26 @@ const ENGINE_HEALTH_TIMEOUT_MS = 10_000;
 const SIWE_REQUEST_TTL_MS = 300_000;
 const SAFE_MODULE_PAGE_SIZE = 50n;
 const SAFE_MODULE_PAGE_LIMIT = 20;
+/** How long a relayed write waits for this client's RPC to return its receipt; see {@link waitForRelayedTransaction}. */
+const RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS = 60_000;
+
+/**
+ * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
+ * `publicClient`'s own RPC to return the receipt of `txHash`, a transaction
+ * the backend's relay reported landed, then resolves whether or not the
+ * receipt arrived.
+ *
+ * The relay reads the chain through another provider, which can be ahead of
+ * this client's, so a read made the moment the relay answers can miss the
+ * write. It never rejects.
+ */
+export async function waitForRelayedTransaction(publicClient: AnafiPublicClient, txHash: Hex): Promise<void> {
+  try {
+    await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS });
+  } catch (error) {
+    console.warn(`this client's RPC returned no receipt for relayed transaction ${txHash}; reading on without it`, error);
+  }
+}
 
 function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
@@ -641,7 +668,9 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function provisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
-    return readProvisionWalletResult(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
+    const provisioned = readProvisionWalletResult(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
+    if (provisioned.txHash !== undefined) await waitForRelayedTransaction(cfg.publicClient, provisioned.txHash);
+    return provisioned;
   }
 
   async function provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult> {
@@ -761,13 +790,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         console.warn("onSigned() threw; continuing the flow", error);
       }
     }
-    return readSponsoredSafeExecResult(
+    const relayed = readSponsoredSafeExecResult(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
         account: safe,
         execTransactionCalldata: execTransactionCalldata(tx, signature),
       }),
     );
+    // An inner revert still landed and moved the Safe's nonce, so it is waited for too.
+    await waitForRelayedTransaction(cfg.publicClient, relayed.txHash);
+    return relayed;
   }
 
   async function assertSafeAdapter(safe: Hex, adapter: Hex, requireLive: boolean): Promise<void> {

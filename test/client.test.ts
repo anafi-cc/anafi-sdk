@@ -99,6 +99,7 @@ function buildFakeSafePublicClient(
     }),
     getCode: vi.fn(async () => (deployed ? SAFE_RUNTIME : undefined)),
     getBlockNumber: vi.fn().mockResolvedValue(10n),
+    waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success" }),
   };
 }
 
@@ -224,6 +225,70 @@ describe("Safe sponsored orchestration", () => {
     const predicted = await client.predictSafe(EOA);
     await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow(/provisioning returned/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A receipt wait held until `release`, logging into `events` when it is asked
+   * and when it returns, so a test can pin that a write resolved after it.
+   */
+  function buildHeldReceiptWait() {
+    const receipt = buildPromiseBarrier<void>();
+    const events: string[] = [];
+    const waitForTransactionReceipt = vi.fn(async ({ hash }: { hash: Hex }) => {
+      events.push(`receipt of ${hash} asked`);
+      await receipt.promise;
+      events.push("receipt returned");
+    });
+    return { waitForTransactionReceipt, events, release: () => receipt.release() };
+  }
+
+  it("resolves a relayed Safe write only after this client's RPC returns its receipt", async () => {
+    const held = buildHeldReceiptWait();
+    const publicClient = { ...buildFakeSafePublicClient({ moduleEnabled: false }), waitForTransactionReceipt: held.waitForTransactionReceipt };
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } }));
+    const enabling = client.enableSafeModule({ safe: SAFE, adapter: SAFE_ADAPTER }).then((result) => {
+      held.events.push("write resolved");
+      return result;
+    });
+
+    await vi.waitFor(() => expect(held.waitForTransactionReceipt).toHaveBeenCalled());
+    held.release();
+    await expect(enabling).resolves.toEqual({ txHash: "0xabc", success: true });
+    expect(held.events).toEqual(["receipt of 0xabc asked", "receipt returned", "write resolved"]);
+  });
+
+  it("keeps the relay's outcome when this client's RPC never returns the receipt", async () => {
+    const publicClient = { ...buildFakeSafePublicClient(), waitForTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt wait timed out")) };
+    const fetchImpl = makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply(), "/safe/sponsor_exec": { txHash: "0xdead", success: true } });
+    const { client } = makeClient(publicClient, fetchImpl);
+    // Silences the expected warning; the contract is the resolved outcome below.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(client.commitDslFromSafe({ safe: SAFE, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).resolves.toEqual({
+      txHash: "0xdead",
+      kind: "committed",
+    });
+    warn.mockRestore();
+  });
+
+  it("resolves a deployment only after this client's RPC returns its receipt, and waits for no Safe that already existed", async () => {
+    const deployHash = `0x${"d0".repeat(32)}` as Hex;
+    const held = buildHeldReceiptWait();
+    const deploying = makeClient(
+      { ...buildFakeSafePublicClient(), waitForTransactionReceipt: held.waitForTransactionReceipt },
+      makeSpyRoutedFetch({ "/api/wallets/provision": { aa: SAFE, accountKind: "safe_module", kind: "deployed", txHash: deployHash } }),
+    );
+    const provisioning = deploying.client.provisionWallet(EOA).then((result) => {
+      held.events.push("write resolved");
+      return result;
+    });
+    await vi.waitFor(() => expect(held.waitForTransactionReceipt).toHaveBeenCalled());
+    held.release();
+    await expect(provisioning).resolves.toMatchObject({ kind: "deployed", txHash: deployHash });
+    expect(held.events).toEqual([`receipt of ${deployHash} asked`, "receipt returned", "write resolved"]);
+
+    const existing = buildFakeSafePublicClient();
+    await makeClient(existing, makeSpyRoutedFetch({ "/api/wallets/provision": { aa: SAFE, accountKind: "safe_module", kind: "already_deployed" } })).client.provisionWallet(EOA);
+    expect(existing.waitForTransactionReceipt).not.toHaveBeenCalled();
   });
 });
 

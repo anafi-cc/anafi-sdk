@@ -35,6 +35,7 @@ function makeStubPublicClientWithEngineKey(engineKey: Hex): AnafiPublicClient {
     }),
     getCode: vi.fn(),
     getBlockNumber: vi.fn(),
+    waitForTransactionReceipt: vi.fn(),
   };
 }
 
