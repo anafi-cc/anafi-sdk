@@ -39,7 +39,7 @@ async function signDigest(privateKey: Hex, digest: Hex): Promise<Hex> {
 describe("recoverResponseDigest", () => {
   it("reproduces the digest the engine signs, byte for byte", async () => {
     // This known-answer test uses the literal that
-    // `core/engine/src/sign.rs::recover_digest_is_pinned_against_its_canonical_encoding`
+    // `core/engine/tests/unit/sign.rs::recover_digest_is_pinned_against_its_canonical_encoding`
     // asserts over the state fixture above. That Rust test also fixes the exact
     // JSON preimage from serde, so the tests pin one cross-language wire value.
     expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a");
@@ -83,7 +83,7 @@ describe("recoverResponseDigest", () => {
     // The status tag is under the signature too, and it is the field a caller
     // acts on hardest: a party who could flip `retired` to `active` without
     // breaking the digest could tell a wallet its rules were live when nothing
-    // would fire. `core/engine/src/sign.rs` pins the same case.
+    // would fire. `core/engine/tests/unit/sign.rs` pins the same case.
     expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } })).not.toBe(base);
     const withGrantPair = recoverResponseDigest("nonce-a", PINNED_STATE_WITH_GRANT_PAIR);
     expect(withGrantPair).not.toBe(base);

@@ -67,7 +67,7 @@ UPDATE_VECTORS=1 cargo test -p anafi-client --test vectors
 
 Never hand-edit `test/vectors.json` — the Rust test (`core/client/tests/vectors.rs`) is the authority for what "correct" means, and running it without `UPDATE_VECTORS` instead asserts the checked-in file is still up to date. It lives in `anafi-client` because that is the one crate that can import every derivation it freezes; a vector re-derived inside the test would pin nothing, since the real encoder could then change with every suite on both sides staying green.
 
-The `/user/recover` reply's digest is frozen the same way but outside that file, since its authority is `core/engine/src/sign.rs`: Rust pins the canonical JSON and the digest over a fixed state, and `test/recover.test.ts` pins the same digest.
+The `/user/recover` reply's digest is frozen the same way but outside that file, since its authority is `core/engine/src/sign.rs`: Rust pins the canonical JSON and the digest over a fixed state in `core/engine/tests/unit/sign.rs`, and `test/recover.test.ts` pins the same digest.
 
 The notification-email encodings are frozen outside that file as well, as literals mirroring `core/common/src/notification_email.rs`'s own tests, which assert the production functions: the canonical-email example, the code resource URI, both routes' seal tags, and each reply's serde JSON. `test/notificationEmail.test.ts` asserts the same literals against this package's functions, so a change to either encoder reds the test on its own side. The sign-in text is pinned against the statement and sole resource `NotificationEmailCodeSignIn` renders (`core/client/src/siwe.rs`).
 
