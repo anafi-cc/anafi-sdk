@@ -20,7 +20,8 @@ export type OutboxTaskWaitReason =
   | "fee_above_cap"
   | "in_flight"
   | "nonce_already_used"
-  | "deadline_margin";
+  | "deadline_margin"
+  | "account_blocked";
 
 /**
  * `core/common/src/outbox_task.rs::RedemptionFailureReason`'s wire spellings.
