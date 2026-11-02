@@ -163,6 +163,17 @@ export function safeTxSigningHash(safe: Hex, chainId: number, tx: SafeTransactio
   return hashTypedData(safeTxTypedData(safe, chainId, tx));
 }
 
+/**
+ * Safe's pre-validated signature for `owner`: `r` is the owner left-padded to
+ * 32 bytes, `s` is zero, and `v` is 1. The Safe accepts it only when
+ * `msg.sender` is `owner`, so an owner that sends `execTransaction` itself
+ * needs no typed-data signature. `core/admin-cli`'s
+ * `build_pre_validated_signature` builds the same 65 bytes.
+ */
+export function buildSafePreValidatedSignature(owner: Hex): Hex {
+  return concatHex([pad(owner, { size: 32 }), pad("0x00", { size: 32 }), "0x01"]);
+}
+
 /** Repeats a signed Safe transaction's fields in execTransaction calldata. */
 export function execTransactionCalldata(tx: SafeTransaction, signatures: Hex): Hex {
   return encodeFunctionData({

@@ -3,8 +3,9 @@
  *
  * It exposes the supported public SDK surface.
  *
- * Human-authenticated requests use EIP-4361 personal-sign messages; Safe
- * transactions keep their EIP-712 typed-data signatures.
+ * Human-authenticated requests use EIP-4361 personal-sign messages. A relayed
+ * Safe transaction carries the owner's EIP-712 typed-data signature; an
+ * owner-sent one carries Safe's pre-validated signature instead.
  */
 export * from "./types";
 export * from "./siwe";
@@ -20,6 +21,7 @@ export * from "./accounts";
 export * from "./safe";
 export * from "./abi";
 export * from "./activity";
+export * from "./fees";
 export * from "./generateDsl";
 export * from "./client";
 export * from "./backendErrors";

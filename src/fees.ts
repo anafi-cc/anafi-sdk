@@ -1,0 +1,112 @@
+import { getAddress, isAddress } from "viem";
+import { BackendRequestError } from "./backendErrors";
+import { DECIMAL_INTEGER } from "./decimalInteger";
+import { responseRecord } from "./responseRecord";
+import { ROUTING_TOKENS, type Hex, type RoutingToken } from "./types";
+
+/** `GET /api/wallets/:aa/sponsorship`: whether this network's fees are on, and whether the account has a sponsor. */
+export interface WalletSponsorship {
+  feesOn: boolean;
+  sponsored: boolean;
+}
+
+/** The least fee that one leg in `token` pays, in the token's raw units: `core/client`'s `FeeFloor`, the wire form of `core/common`'s `TokenFeeFloor`. */
+export interface TokenFeeFloor {
+  token: RoutingToken;
+  /** The token contract, or the zero address for the native coin. */
+  tokenAddress: Hex;
+  /** A decimal integer string, never a JavaScript number. */
+  amountRaw: string;
+}
+
+/**
+ * `GET /api/fees`: the engine's live fee terms for this network. While fees
+ * are off, `treasury`, `bps` and `floorUsdCents` are `null` and `floors` is
+ * empty. While fees are on, all 3 are set.
+ */
+export interface FeeTerms {
+  feesOn: boolean;
+  treasury: Hex | null;
+  /** The fee of one leg in basis points of its gross amount, before the floor. */
+  bps: number | null;
+  /** The floor of every leg in US cents, which `floors` gives in each token. */
+  floorUsdCents: number | null;
+  floors: TokenFeeFloor[];
+}
+
+/** How long one fee or sponsorship read may take; the backend answers each from one engine read. */
+const FEE_READ_TIMEOUT_MS = 10_000;
+
+/** Basis points in a whole: a fee share is never more than its leg. */
+const BPS_IN_WHOLE = 10_000;
+
+/** GETs `url` and parses its JSON body. A missing or non-success answer is a {@link BackendRequestError}. */
+async function getBackendJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
+  const route = `GET ${url}`;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { method: "GET", signal: AbortSignal.timeout(FEE_READ_TIMEOUT_MS) });
+  } catch (error) {
+    throw new BackendRequestError({
+      route,
+      status: null,
+      responseText: "",
+      message: `${route} failed: ${error instanceof Error ? error.message : String(error)}`,
+      cause: error,
+    });
+  }
+  if (!response.ok) throw new BackendRequestError({ route, status: response.status, responseText: await response.text() });
+  return response.json();
+}
+
+function readFeeAddress(value: unknown, label: string): Hex {
+  if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`${label}: expected an address`);
+  return getAddress(value);
+}
+
+function readFeeWholeNumber(value: unknown, label: string, max: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new Error(`${label}: expected an integer from 0 to ${max}`);
+  }
+  return value;
+}
+
+/**
+ * Reads the floors that a form can name. A row in a token outside
+ * {@link ROUTING_TOKENS} (EURC, which no form offers) is dropped. A row of
+ * any other wrong shape refuses the answer.
+ */
+function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
+  if (!Array.isArray(value)) throw new Error("fee terms floors: expected an array");
+  const floors: TokenFeeFloor[] = [];
+  value.forEach((entry, index) => {
+    const label = `fee terms floors[${index}]`;
+    const row = responseRecord(entry, label);
+    if (typeof row.token !== "string") throw new Error(`${label}.token: expected a symbol`);
+    const tokenAddress = readFeeAddress(row.tokenAddress, `${label}.tokenAddress`);
+    if (typeof row.amountRaw !== "string" || !DECIMAL_INTEGER.test(row.amountRaw)) throw new Error(`${label}.amountRaw: expected a decimal integer`);
+    if ((ROUTING_TOKENS as readonly string[]).includes(row.token)) floors.push({ token: row.token as RoutingToken, tokenAddress, amountRaw: row.amountRaw });
+  });
+  return floors;
+}
+
+/** `GET /api/fees`, read rather than cast: fees on with a missing term refuses the answer. */
+export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch): Promise<FeeTerms> {
+  const body = responseRecord(await getBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
+  if (typeof body.feesOn !== "boolean") throw new Error("fee terms feesOn: expected a boolean");
+  if (!body.feesOn) return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [] };
+  return {
+    feesOn: true,
+    treasury: readFeeAddress(body.treasury, "fee terms treasury"),
+    bps: readFeeWholeNumber(body.bps, "fee terms bps", BPS_IN_WHOLE),
+    floorUsdCents: readFeeWholeNumber(body.floorUsdCents, "fee terms floorUsdCents", Number.MAX_SAFE_INTEGER),
+    floors: readTokenFeeFloors(body.floors),
+  };
+}
+
+/** `GET /api/wallets/:aa/sponsorship`, read rather than cast. */
+export async function fetchWalletSponsorship(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
+  const body = responseRecord(await getBackendJson(`${backendUrl}/api/wallets/${aa}/sponsorship`, fetchImpl), "wallet sponsorship");
+  if (typeof body.feesOn !== "boolean" || typeof body.sponsored !== "boolean") throw new Error("wallet sponsorship: expected boolean feesOn and sponsored");
+  return { feesOn: body.feesOn, sponsored: body.sponsored };
+}

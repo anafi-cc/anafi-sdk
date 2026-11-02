@@ -1,4 +1,4 @@
-import { bytesToHex, hexToBytes, isAddress, isHex, zeroAddress } from "viem";
+import { bytesToHex, encodeFunctionData, hexToBytes, isAddress, isHex, toEventSelector, zeroAddress } from "viem";
 import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "./abi";
 import {
   accountMatchesSafeAdapter,
@@ -22,6 +22,7 @@ import {
   type NotificationEmailCodeRequestReply,
   type NotificationEmailCodeVerifyReply,
 } from "./notificationEmail";
+import { fetchFeeTerms, fetchWalletSponsorship, type FeeTerms, type WalletSponsorship } from "./fees";
 import { renderSiweMessage } from "./siwe";
 import {
   assertRecoveredTenantValid,
@@ -36,11 +37,15 @@ import {
   buildSafeDisableModuleLeg,
   buildSafeDslCommitLeg,
   buildSafeEnableModuleLeg,
+  buildSafePreValidatedSignature,
   execTransactionCalldata,
   predictSafeAddress,
   previousSafeModule,
+  safeSaltNonce,
+  safeSetupInitializer,
   safeTxTypedData,
   SAFE_MODULE_LIST_SENTINEL,
+  type SafeBatchLeg,
   type SafeTransaction,
 } from "./safe";
 import { dslSealInfo, type SealedEnvelope } from "./seal";
@@ -69,12 +74,16 @@ export interface SafeLegAddresses {
 export interface AnafiPublicClient extends AdapterPublicClient {
   /** Resolves with the receipt of `hash` once this client's RPC returns it; rejects after `timeout` milliseconds. */
   waitForTransactionReceipt(args: { hash: Hex; timeout?: number }): Promise<unknown>;
+  /** The native balance of `address` in wei. */
+  getBalance(args: { address: Hex }): Promise<bigint>;
 }
 
-/** Wallet signatures used by on-chain writes and SIWE sign-ins. */
+/** The wallet methods the SDK uses: signatures for writes and SIWE sign-ins, and the owner's own transactions. */
 export interface AnafiWalletClient {
   signTypedData(data: unknown): Promise<Hex>;
   signMessage(args: { account: Hex; message: string }): Promise<Hex>;
+  /** Sends one transaction from `account`, the Safe owner's EOA, and returns its hash. */
+  sendTransaction(args: { account: Hex; to: Hex; data: Hex }): Promise<Hex>;
 }
 
 /** Complete chain and transport configuration for one SDK client. */
@@ -120,6 +129,8 @@ export type DslWrite = "arm" | "update";
 /** What {@link AnafiClient.stageDsl} stages: the document and the Safe write it is for. */
 export type StageDslParams = {
   safe: Hex;
+  /** The Safe's owner: the key that authorizes the commit, and that sends it when the backend does not pay. */
+  eoa: Hex;
   adapter: Hex;
   yaml: string;
   /** The 32-byte salt included in the document commitment. */
@@ -129,7 +140,8 @@ export type StageDslParams = {
    * document was committed. The engine rejects a stale identity.
    */
   parent: OnChainDsl | null;
-} & ({ write: "arm"; eoa: Hex } | { write: "update" });
+  write: DslWrite;
+};
 
 /**
  * A document the engine has staged for a Safe, with everything its commit
@@ -139,6 +151,8 @@ export type StageDslParams = {
  */
 export interface StagedSafeDsl {
   safe: Hex;
+  /** The owner ({@link StageDslParams.eoa}) that the stage checked, and that authorizes the commit. */
+  eoa: Hex;
   adapter: Hex;
   yaml: string;
   /** The 32-byte salt included in the commitment. */
@@ -156,10 +170,10 @@ export interface StagedSafeDsl {
   warnings: string[];
 }
 
-/** Backend relay result for an owner-authorized Safe execution. */
-export interface SponsoredSafeExecResult {
+/** The outcome of one owner-authorized Safe execution, relayed or sent from the owner's EOA. */
+export interface SafeOwnerExecResult {
   txHash: Hex;
-  /** Whether the sponsored Safe transaction receipt reports success. */
+  /** Whether the Safe reports that its inner call succeeded. */
   success: boolean;
 }
 
@@ -170,9 +184,12 @@ export interface OnChainDslAtBlock {
 }
 
 /**
- * Public SDK operations for adapter-bound accounts. Every relayed write — each
- * sponsored Safe write, and a provision that deployed — passes through
- * {@link waitForRelayedTransaction} before it resolves.
+ * Public SDK operations for adapter-bound accounts. An owner operation — a
+ * Safe deploy, or one owner-authorized Safe transaction — is relayed when the
+ * backend pays for it (fees are off, or the account has a sponsor: see
+ * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
+ * otherwise. A relayed write passes through {@link waitForRelayedTransaction}
+ * before it resolves. An owner-sent write resolves on its own receipt.
  */
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
@@ -209,41 +226,55 @@ export interface AnafiClient {
   /** Proves possession of the code token and emailed six-digit code. */
   verifyNotificationEmailCode(params: { aa: Hex; codeToken: string; code: string }): Promise<NotificationEmailCodeVerifyReply>;
   /**
-   * Requests backend deployment of the owner's deterministic 1-of-1 Safe, or
-   * returns its existing deployment.
+   * Deploys the owner's predicted 1-of-1 Safe, or returns its existing
+   * deployment. Refuses a `safe` that is not `predictSafe(eoa)`. When the
+   * backend pays, `POST /api/wallets/provision` deploys it, and a reply that
+   * names another account is refused. Otherwise `eoa` sends the factory call.
    */
-  provisionWallet(eoa: Hex): Promise<ProvisionWalletResult>;
-  /** Provisions the connected owner's predicted 1-of-1 Safe and verifies the returned identity. */
   provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult>;
   getActivity(aa: Hex): Promise<ActivityItem[]>;
+  /** `GET /api/fees`: this network's live fee terms, read rather than cast. */
+  fetchFeeTerms(): Promise<FeeTerms>;
+  /** `GET /api/wallets/:aa/sponsorship`: whether fees are on, and whether `aa` has a sponsor. */
+  fetchWalletSponsorship(aa: Hex): Promise<WalletSponsorship>;
   discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
   readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
   /**
-   * Requests an owner signature and sponsored module enablement for an
-   * admitted Safe with threshold 1. Requires the configured adapter to be live.
+   * Has the owner `eoa` authorize the bare `enableModule` for an admitted Safe
+   * with threshold 1. Requires the configured adapter to be live.
    */
-  enableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
+  enableSafeModule(params: { safe: Hex; eoa: Hex; adapter: Hex }): Promise<SafeOwnerExecResult>;
   /**
-   * Requests an owner signature and sponsored module removal for an admitted
-   * Safe with threshold 1. Requires the configured adapter to be live and
-   * enabled.
+   * Has the owner `eoa` authorize `disableModule` for an admitted Safe with
+   * threshold 1. A relayed revoke requires the adapter to be live; an
+   * owner-sent revoke does not. A failed sponsorship read selects the
+   * owner-sent revoke, and refuses only when `eoa` holds no gas.
    */
-  disableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult>;
+  disableSafeModule(params: { safe: Hex; eoa: Hex; adapter: Hex }): Promise<SafeOwnerExecResult>;
   /**
-   * Stages `yaml` for `write` and opens the engine's sanity findings, with no
-   * wallet prompt. An `arm` provisions a predicted Safe with no code first.
+   * Has the owner authorize `legs` — one call, or a `MultiSend` batch of
+   * several — as one Safe transaction, and lands it, relayed or owner-sent as
+   * every owner operation is. Runs `onSigned` once the wallet answers its
+   * prompt. Resolves with the Safe's verdict, and rejects on a reverted receipt.
+   */
+  executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void }): Promise<SafeOwnerExecResult>;
+  /**
+   * Stages `yaml` for `write` and opens the engine's sanity findings. An
+   * `arm` provisions a predicted Safe with no code first. That raises no
+   * prompt when the backend pays, and the owner's deploy transaction when it
+   * does not. Nothing else in the stage prompts the wallet.
    * The method refuses an invalid Safe or adapter before it sends the stage
    * request. A stale parent throws {@link DslStaleParentError}. Another engine
    * refusal throws {@link DslStageRefusedError}.
    */
   stageDsl(params: StageDslParams): Promise<StagedSafeDsl>;
   /**
-   * Has the Safe's owner sign one `SafeTx` that commits `staged`. The
-   * transaction also enables the module when `staged.enableAdapter` is true.
-   * It reports the wallet prompt through `onStep` and the returned signature
-   * through `onSigned`, before it sends the relay request. A thrown callback
-   * does not stop the write. It refuses a staged document whose
-   * attestation has lapsed.
+   * Has the Safe's owner authorize one Safe transaction that commits
+   * `staged`, relayed or owner-sent. The transaction also enables the module
+   * when `staged.enableAdapter` is true. It reports the wallet prompt through
+   * `onStep` and the wallet's answer through `onSigned`, before the relay
+   * request or the receipt wait. A thrown callback does not stop the write.
+   * It refuses a staged document whose attestation has lapsed.
    */
   commitStagedDsl(params: { staged: StagedSafeDsl; onStep?: (step: "safe") => void; onSigned?: () => void }): Promise<DslCommitSubmitResult>;
   /** {@link AnafiClient.stageDsl} for `arm`, then {@link AnafiClient.commitStagedDsl}. */
@@ -256,20 +287,21 @@ export interface AnafiClient {
     /** The registry identity the document was built on; `null` when built on no document. */
     parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
-    /** Reports that the wallet returned its signature before the relay request.
+    /** Reports that the wallet answered its prompt, before the relay request or the receipt wait.
      * A thrown callback does not stop the write. */
     onSigned?: () => void;
   }): Promise<DslCommitSubmitResult>;
   /** {@link AnafiClient.stageDsl} for `update`, then {@link AnafiClient.commitStagedDsl}. */
   commitDslFromSafe(params: {
     safe: Hex;
+    eoa: Hex;
     adapter: Hex;
     yaml: string;
     salt: Hex;
     /** The registry identity the document was built on; `null` when built on no document. */
     parent: OnChainDsl | null;
     onStep?: (step: "safe") => void;
-    /** Reports that the wallet returned its signature before the relay request.
+    /** Reports that the wallet answered its prompt, before the relay request or the receipt wait.
      * A thrown callback does not stop the write. */
     onSigned?: () => void;
   }): Promise<DslCommitSubmitResult>;
@@ -299,6 +331,37 @@ const SAFE_MODULE_PAGE_SIZE = 50n;
 const SAFE_MODULE_PAGE_LIMIT = 20;
 /** How long a relayed write waits for this client's RPC to return its receipt; see {@link waitForRelayedTransaction}. */
 const RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS = 60_000;
+/** How long an owner-sent transaction may take to return its receipt: the bound that a relayed request gets, {@link REQUEST_TIMEOUT_MS}. */
+const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
+/** The way out a revoke names when this client cannot send it: the owner disables the module through another wallet and pays its gas. */
+const SELF_FUNDED_REVOKE_HINT = "Use the self-funded path instead: disable the module from the Safe itself, for example in its own wallet UI.";
+/**
+ * The topic of Safe's `ExecutionFailure(bytes32,uint256)`. A Safe emits it
+ * when its inner call fails under a nonzero `safeTxGas` or `gasPrice`. The
+ * backend's relay and `core/admin-cli` read the same event.
+ */
+const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
+
+/** The receipt fields that decide an owner-sent transaction's outcome. */
+interface OwnerTransactionReceipt {
+  status: "success" | "reverted";
+  logs: { address: Hex; topics: Hex[] }[];
+}
+
+/** Reads the receipt that `publicClient` returned for `txHash`, rather than casting it. */
+function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransactionReceipt {
+  const label = `receipt of ${txHash}`;
+  const receipt = responseRecord(value, label);
+  if (receipt.status !== "success" && receipt.status !== "reverted") throw new Error(`${label}: invalid status`);
+  if (!Array.isArray(receipt.logs)) throw new Error(`${label}: invalid logs`);
+  const logs = receipt.logs.map((entry, index) => {
+    const log = responseRecord(entry, `${label} log ${index}`);
+    if (typeof log.address !== "string" || !isAddress(log.address, { strict: false })) throw new Error(`${label} log ${index}: invalid address`);
+    if (!Array.isArray(log.topics) || !log.topics.every((topic) => typeof topic === "string" && isHex(topic))) throw new Error(`${label} log ${index}: invalid topics`);
+    return { address: log.address as Hex, topics: log.topics as Hex[] };
+  });
+  return { status: receipt.status, logs };
+}
 
 /**
  * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
@@ -384,7 +447,7 @@ function readProvisionWalletResult(value: unknown): ProvisionWalletResult {
   return { aa: account, accountKind: body.accountKind, kind: body.kind, ...(txHash === undefined ? {} : { txHash }) };
 }
 
-function readSponsoredSafeExecResult(value: unknown): SponsoredSafeExecResult {
+function readSafeOwnerExecResult(value: unknown): SafeOwnerExecResult {
   const body = responseRecord(value, "safe.sponsor_exec");
   if (typeof body.success !== "boolean") throw new Error("safe.sponsor_exec: invalid success flag");
   return { txHash: readResponseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
@@ -396,6 +459,15 @@ function invokeStepCallbackSafely<Step>(onStep: ((step: Step) => void) | undefin
     onStep(step);
   } catch (error) {
     console.warn(`onStep(${String(step)}) threw; continuing the flow`, error);
+  }
+}
+
+function invokeSignedCallbackSafely(onSigned: (() => void) | undefined): void {
+  if (!onSigned) return;
+  try {
+    onSigned();
+  } catch (error) {
+    console.warn("onSigned() threw; continuing the flow", error);
   }
 }
 
@@ -667,10 +739,66 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return reply;
   }
 
-  async function provisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
+  /** Whether the backend pays for an owner operation of `aa`: fees are off, or `aa` has a sponsor. */
+  async function isOwnerOperationRelayed(aa: Hex): Promise<boolean> {
+    const sponsorship = await fetchWalletSponsorship(cfg.backendUrl, aa, fetchImpl);
+    return !sponsorship.feesOn || sponsorship.sponsored;
+  }
+
+  /**
+   * Whether the backend pays for a revoke of `safe`. A failed sponsorship read
+   * selects the owner-sent revoke, which needs no backend, so the exit does
+   * not depend on the engine. That fallback refuses when `eoa` holds no gas.
+   */
+  async function isRevokeRelayed(safe: Hex, eoa: Hex): Promise<boolean> {
+    try {
+      return await isOwnerOperationRelayed(safe);
+    } catch (sponsorshipError) {
+      let balanceWei: bigint;
+      try {
+        balanceWei = await cfg.publicClient.getBalance({ address: eoa });
+      } catch (balanceError) {
+        throw new Error(`This deployment could not say whether it pays for the revoke, and the balance of owner ${eoa} could not be read: ${String(balanceError)}`, {
+          cause: sponsorshipError,
+        });
+      }
+      if (balanceWei === 0n) {
+        throw new Error(`This deployment could not say whether it pays for the revoke, and owner ${eoa} holds no gas to send it. ${SELF_FUNDED_REVOKE_HINT}`, {
+          cause: sponsorshipError,
+        });
+      }
+      return false;
+    }
+  }
+
+  /** Sends `data` to `to` from the owner's EOA, runs `onSent` once the wallet returns the hash, and waits for a successful receipt. */
+  async function sendOwnerTransaction(eoa: Hex, to: Hex, data: Hex, onSent?: () => void): Promise<{ txHash: Hex; receipt: OwnerTransactionReceipt }> {
+    const txHash = await cfg.walletClient.sendTransaction({ account: eoa, to, data });
+    invokeSignedCallbackSafely(onSent);
+    const receipt = readOwnerTransactionReceipt(await cfg.publicClient.waitForTransactionReceipt({ hash: txHash, timeout: OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS }), txHash);
+    if (receipt.status !== "success") throw new Error(`owner transaction ${txHash} reverted`);
+    return { txHash, receipt };
+  }
+
+  /** `POST /api/wallets/provision`: the backend deploys `eoa`'s 1-of-1 Safe and pays for it. */
+  async function relayProvisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
     const provisioned = readProvisionWalletResult(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
     if (provisioned.txHash !== undefined) await waitForRelayedTransaction(cfg.publicClient, provisioned.txHash);
     return provisioned;
+  }
+
+  /** Deploys `eoa`'s predicted Safe `safe` from `eoa` itself, with the factory call whose arguments {@link predictSafe} derives from. */
+  async function deployPredictedSafeFromOwner(safe: Hex, eoa: Hex): Promise<ProvisionWalletResult> {
+    if (await isWalletDeployed(safe)) return { aa: safe, accountKind: "safe_module", kind: "already_deployed" };
+    const release = requireSafeAddresses();
+    const calldata = encodeFunctionData({
+      abi: SAFE_PROXY_FACTORY_ABI,
+      functionName: "createProxyWithNonce",
+      args: [release.singleton, safeSetupInitializer({ owner: eoa, toL2Setup: release.toL2Setup, singletonL2: release.singletonL2 }), safeSaltNonce(eoa)],
+    });
+    const { txHash } = await sendOwnerTransaction(eoa, release.proxyFactory, calldata);
+    if (!(await isWalletDeployed(safe))) throw new Error(`owner transaction ${txHash} did not deploy Safe ${safe}`);
+    return { aa: safe, accountKind: "safe_module", kind: "deployed", txHash };
   }
 
   async function provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult> {
@@ -678,7 +806,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!sameAddress(predicted, params.safe)) {
       throw new Error(`requested Safe ${params.safe} is not predicted Safe ${predicted}`);
     }
-    const provisioned = await provisionWallet(params.eoa);
+    if (!(await isOwnerOperationRelayed(predicted))) return deployPredictedSafeFromOwner(predicted, params.eoa);
+    const provisioned = await relayProvisionWallet(params.eoa);
     if (!sameAddress(provisioned.aa, predicted)) {
       throw new Error(`provisioning returned ${provisioned.aa}, not predicted Safe ${predicted}`);
     }
@@ -750,12 +879,11 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "nonce" })) as bigint;
   }
 
-  async function assertSingleSignatureSafe(safe: Hex, eoa?: Hex): Promise<void> {
-    const thresholdPromise = cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" }) as Promise<bigint>;
-    const isOwnerPromise = eoa
-      ? cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] }) as Promise<boolean>
-      : Promise.resolve(true);
-    const [threshold, isOwner] = await Promise.all([thresholdPromise, isOwnerPromise]);
+  async function assertSingleSignatureSafe(safe: Hex, eoa: Hex): Promise<void> {
+    const [threshold, isOwner] = await Promise.all([
+      cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" }) as Promise<bigint>,
+      cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] }) as Promise<boolean>,
+    ]);
     if (threshold !== 1n) throw new Error(`Safe ${safe} has threshold ${threshold}; this client can submit only single-owner Safe transactions`);
     if (!isOwner) throw new Error(`${eoa} is not an owner of Safe ${safe}`);
   }
@@ -780,17 +908,11 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     throw new Error(`Safe ${safe} module list exceeded ${SAFE_MODULE_PAGE_LIMIT} pages`);
   }
 
-  async function sponsorSafeExec(safe: Hex, tx: SafeTransaction, onStep?: () => void, onSigned?: () => void): Promise<SponsoredSafeExecResult> {
+  async function sponsorSafeExec(safe: Hex, tx: SafeTransaction, onStep?: () => void, onSigned?: () => void): Promise<SafeOwnerExecResult> {
     onStep?.();
     const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
-    if (onSigned) {
-      try {
-        onSigned();
-      } catch (error) {
-        console.warn("onSigned() threw; continuing the flow", error);
-      }
-    }
-    const relayed = readSponsoredSafeExecResult(
+    invokeSignedCallbackSafely(onSigned);
+    const relayed = readSafeOwnerExecResult(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
         account: safe,
@@ -800,6 +922,31 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     // An inner revert still landed and moved the Safe's nonce, so it is waited for too.
     await waitForRelayedTransaction(cfg.publicClient, relayed.txHash);
     return relayed;
+  }
+
+  /**
+   * Lands the owner-authorized `tx` on `safe`. When `relayed`, the owner signs
+   * the `SafeTx` and the backend's relay sends it. Otherwise `eoa` sends
+   * `execTransaction` itself under {@link buildSafePreValidatedSignature},
+   * with no typed-data prompt. `onStep` runs before the wallet prompt, and
+   * `onSigned` after the wallet answers it.
+   */
+  async function executeSafeTransaction(params: {
+    safe: Hex;
+    eoa: Hex;
+    tx: SafeTransaction;
+    relayed: boolean;
+    onStep?: () => void;
+    onSigned?: () => void;
+  }): Promise<SafeOwnerExecResult> {
+    if (params.relayed) return sponsorSafeExec(params.safe, params.tx, params.onStep, params.onSigned);
+    params.onStep?.();
+    const calldata = execTransactionCalldata(params.tx, buildSafePreValidatedSignature(params.eoa));
+    const { txHash, receipt } = await sendOwnerTransaction(params.eoa, params.safe, calldata, params.onSigned);
+    // Defensive: the Safe transaction builders set `safeTxGas` and `gasPrice` to 0, so a failed
+    // inner call reverts the whole transaction, and this event does not appear.
+    const innerCallFailed = receipt.logs.some((log) => sameAddress(log.address, params.safe) && log.topics[0] === SAFE_EXECUTION_FAILURE_TOPIC);
+    return { txHash, success: !innerCallFailed };
   }
 
   async function assertSafeAdapter(safe: Hex, adapter: Hex, requireLive: boolean): Promise<void> {
@@ -815,25 +962,38 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  async function enableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult> {
+  async function enableSafeModule(params: { safe: Hex; eoa: Hex; adapter: Hex }): Promise<SafeOwnerExecResult> {
     await assertSafeAdapter(params.safe, params.adapter, true);
-    await assertSingleSignatureSafe(params.safe);
+    const [relayed] = await Promise.all([isOwnerOperationRelayed(params.safe), assertSingleSignatureSafe(params.safe, params.eoa)]);
     const tx = buildSafeCallTransaction(params.safe, buildSafeEnableModuleLeg(params.safe, params.adapter).calldata, await readSafeNonce(params.safe));
-    return sponsorSafeExec(params.safe, tx);
+    return executeSafeTransaction({ safe: params.safe, eoa: params.eoa, tx, relayed });
   }
 
-  async function disableSafeModule(params: { safe: Hex; adapter: Hex }): Promise<SponsoredSafeExecResult> {
+  async function disableSafeModule(params: { safe: Hex; eoa: Hex; adapter: Hex }): Promise<SafeOwnerExecResult> {
     await assertSafeAdapter(params.safe, params.adapter, false);
-    if (!(await isAdapterLive(params.adapter))) {
-      throw new Error(
-        `This deployment will not pay for the revoke because Safe adapter ${params.adapter} is not live. Use the self-funded path instead: disable the module from the Safe itself, for example in its own wallet UI.`,
-      );
+    const relayed = await isRevokeRelayed(params.safe, params.eoa);
+    if (relayed && !(await isAdapterLive(params.adapter))) {
+      throw new Error(`This deployment will not pay for the revoke because Safe adapter ${params.adapter} is not live. ${SELF_FUNDED_REVOKE_HINT}`);
     }
-    await assertSingleSignatureSafe(params.safe);
+    await assertSingleSignatureSafe(params.safe, params.eoa);
     const predecessor = previousSafeModule(await readSafeModules(params.safe), params.adapter);
     if (!predecessor) throw new Error(`${params.safe} does not have adapter ${params.adapter} enabled`);
     const leg = buildSafeDisableModuleLeg(params.safe, params.adapter, predecessor);
-    return sponsorSafeExec(params.safe, buildSafeCallTransaction(leg.target, leg.calldata, await readSafeNonce(params.safe)));
+    const tx = buildSafeCallTransaction(leg.target, leg.calldata, await readSafeNonce(params.safe));
+    return executeSafeTransaction({ safe: params.safe, eoa: params.eoa, tx, relayed });
+  }
+
+  async function executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void }): Promise<SafeOwnerExecResult> {
+    const [firstLeg] = params.legs;
+    if (!firstLeg) throw new Error("a Safe owner operation needs at least one call");
+    const [relayed] = await Promise.all([isOwnerOperationRelayed(params.safe), assertSingleSignatureSafe(params.safe, params.eoa)]);
+    const nonce = await readSafeNonce(params.safe);
+    // One call goes out as a plain Safe transaction: MultiSend is for 2 or more, and the batch builder refuses a batch of 1.
+    const tx =
+      params.legs.length === 1
+        ? buildSafeCallTransaction(firstLeg.target, firstLeg.calldata, nonce)
+        : buildSafeBatchTransaction(requireSafeAddresses().multiSend, params.legs, nonce);
+    return executeSafeTransaction({ safe: params.safe, eoa: params.eoa, tx, relayed, onSigned: params.onSigned });
   }
 
   async function stageDsl(params: StageDslParams): Promise<StagedSafeDsl> {
@@ -844,7 +1004,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         }
         const [, , moduleEnabled] = await Promise.all([
           assertSafeAdapter(params.safe, params.adapter, true),
-          assertSingleSignatureSafe(params.safe, params.write === "arm" ? params.eoa : undefined),
+          assertSingleSignatureSafe(params.safe, params.eoa),
           readSafeModuleEnabled(params.safe, params.adapter),
         ]);
         if (params.write === "update" && !moduleEnabled) {
@@ -857,6 +1017,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const { reply, warnings } = await postDslStage(params.safe, params.adapter, params.yaml, params.salt, sealed, secret);
     return {
       safe: params.safe,
+      eoa: params.eoa,
       adapter: params.adapter,
       yaml: params.yaml,
       salt: params.salt,
@@ -887,12 +1048,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
       engineSig: staged.engineSig,
     });
-    const nonce = await readSafeNonce(staged.safe);
+    const [nonce, relayed] = await Promise.all([readSafeNonce(staged.safe), isOwnerOperationRelayed(staged.safe)]);
     const tx = staged.enableAdapter
       ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
       : buildSafeCallTransaction(commitLeg.target, commitLeg.calldata, nonce);
-    const relayed = await sponsorSafeExec(staged.safe, tx, () => invokeStepCallbackSafely(onStep, "safe"), onSigned);
-    return { txHash: relayed.txHash, kind: relayed.success ? "committed" : "inner_reverted" };
+    const result = await executeSafeTransaction({ safe: staged.safe, eoa: staged.eoa, tx, relayed, onStep: () => invokeStepCallbackSafely(onStep, "safe"), onSigned });
+    return { txHash: result.txHash, kind: result.success ? "committed" : "inner_reverted" };
   }
 
   return {
@@ -908,13 +1069,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     recover,
     requestNotificationEmailCode,
     verifyNotificationEmailCode,
-    provisionWallet,
     provisionPredictedSafe,
     getActivity: (aa) => getActivity(cfg.backendUrl, aa, fetchImpl),
+    fetchFeeTerms: () => fetchFeeTerms(cfg.backendUrl, fetchImpl),
+    fetchWalletSponsorship: (aa) => fetchWalletSponsorship(cfg.backendUrl, aa, fetchImpl),
     discoverAccounts: (eoa) => fetchAccountSuggestions(cfg.backendUrl, eoa, fetchImpl),
     readSafeModuleEnabled,
     enableSafeModule,
     disableSafeModule,
+    executeSafeOwnerCalls,
     stageDsl,
     commitStagedDsl,
     armSafe: async ({ onStep, onSigned, ...params }) => commitStagedDsl({ staged: await stageDsl({ ...params, write: "arm" }), onStep, onSigned }),

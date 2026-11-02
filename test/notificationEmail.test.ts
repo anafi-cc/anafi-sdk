@@ -36,6 +36,7 @@ function makeStubPublicClientWithEngineKey(engineKey: Hex): AnafiPublicClient {
     getCode: vi.fn(),
     getBlockNumber: vi.fn(),
     waitForTransactionReceipt: vi.fn(),
+    getBalance: vi.fn(),
   };
 }
 
@@ -179,6 +180,7 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
         signedMessages.push(message);
         return SIGNATURE;
       }),
+      sendTransaction: vi.fn(),
     },
     fetchImpl: fetchImpl as unknown as typeof fetch,
   });

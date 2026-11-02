@@ -1,4 +1,6 @@
-import type { Hex } from "./types";
+import { isAddress } from "viem";
+import { DECIMAL_INTEGER } from "./decimalInteger";
+import type { Hex, RoutingToken } from "./types";
 
 /**
  * `core/common/src/outbox_task.rs::OutboxTaskStatus`'s wire spellings.
@@ -72,6 +74,27 @@ export interface ActivityItem {
    * A string outside {@link OutboxTaskWaitReason} is unknown to a reader.
    */
   waitReason?: OutboxTaskWaitReason | null;
+  /**
+   * The Anafi fee legs of a `landed` task, empty when it paid none; `null`
+   * for every other task, and absent from a backend that predates the field.
+   * {@link getActivity} checks the shape of the list: a list of a wrong shape
+   * reads as `null`, so it costs the fee and not the row.
+   */
+  fee?: ActivityFeeLeg[] | null;
+}
+
+/** One fee leg of a landed task, in the `camelCase` wire shape of `core/client/src/api.rs::ActivityFeeLeg`. */
+export interface ActivityFeeLeg {
+  /**
+   * The token's symbol, or `null` for a contract that this network's token
+   * table does not name. Checked only as a string, so a reader treats a
+   * symbol outside {@link RoutingToken} as unknown.
+   */
+  token: RoutingToken | null;
+  /** The token contract, or the zero address for the native coin. */
+  tokenAddress: Hex;
+  /** The raw amount, a decimal integer string. */
+  amountRaw: string;
 }
 
 /**
@@ -102,11 +125,33 @@ export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
 /**
  * `GET /api/wallets/:aa/activity` — this wallet's redemption rows, newest
  * first (the backend orders by `seq DESC`; this function does not re-sort).
+ * Each row is cast off the wire except its `fee`, which is checked: a list
+ * of a wrong shape becomes `null`, and the row stays.
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
   const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, { signal: AbortSignal.timeout(ACTIVITY_REQUEST_TIMEOUT_MS) });
   if (!res.ok) {
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }
-  return res.json() as Promise<ActivityItem[]>;
+  const items = (await res.json()) as ActivityItem[];
+  return items.map(dropMalformedActivityFee);
+}
+
+/** `item`, with its `fee` set to `null` when the list does not have the wire shape of {@link ActivityFeeLeg}. */
+function dropMalformedActivityFee(item: ActivityItem): ActivityItem {
+  const fee: unknown = item.fee;
+  if (fee === undefined || fee === null || (Array.isArray(fee) && fee.every(isActivityFeeLeg))) return item;
+  return { ...item, fee: null };
+}
+
+function isActivityFeeLeg(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const leg = value as Record<string, unknown>;
+  return (
+    (leg.token === null || typeof leg.token === "string") &&
+    typeof leg.tokenAddress === "string" &&
+    isAddress(leg.tokenAddress, { strict: false }) &&
+    typeof leg.amountRaw === "string" &&
+    DECIMAL_INTEGER.test(leg.amountRaw)
+  );
 }
