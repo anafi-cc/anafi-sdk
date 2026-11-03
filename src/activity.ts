@@ -51,15 +51,12 @@ export type RedemptionFailureReason =
  */
 export interface ActivityItem {
   /**
-   * An opaque id of the task, as `0x`-prefixed lowercase hex: the identity of
-   * the row. It stays the same for as long as the engine retains the task.
-   *
-   * The backend computes it as the keccak256 of a secret key followed by the
-   * task's redeem digest. The key derives from the backend's executor secret,
-   * so the id survives a backend restart, and a new executor key changes every
-   * id. The raw digest is not served, because its preimage is enumerable: a
-   * stranger could hash a guessed payout and so confirm a payout of a task
-   * that never went on chain.
+   * An opaque 32-byte id of the task, as `0x`-prefixed lowercase hex: the
+   * identity of the row. It stays the same for as long as the engine retains
+   * the task and the backend keeps its key. It is unique per task within a
+   * wallet, and it carries nothing about any other wallet or the platform.
+   * The backend computes it: see `core/backend/src/redemption_id.rs` and the
+   * activity route in `core/backend/AGENTS.md`.
    */
   redemptionId: Hex;
   /** The task status that the engine holds. */
