@@ -6,7 +6,7 @@ const BACKEND = "https://api.example";
 const AA: Hex = "0x1111111111111111111111111111111111111111";
 const USDC: Hex = "0x2222222222222222222222222222222222222222";
 const USDC_LEG = { token: "USDC", tokenAddress: USDC, amountRaw: "200000" };
-const LANDED_ROW = { walletRedemptionNumber: 1, status: "landed", createdAt: 1_700_000_000, failureReason: null };
+const LANDED_ROW = { redemptionId: `0x${"01".repeat(32)}`, status: "landed", createdAt: 1_700_000_000, failureReason: null };
 
 function answering(body: unknown) {
   return vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
@@ -16,9 +16,9 @@ describe("getActivity", () => {
   it("keeps a fee of the wire shape: legs, an empty list, null, or no field", async () => {
     const rows = [
       { ...LANDED_ROW, fee: [USDC_LEG, { token: null, tokenAddress: USDC, amountRaw: "0" }] },
-      { ...LANDED_ROW, walletRedemptionNumber: 2, fee: [] },
-      { ...LANDED_ROW, walletRedemptionNumber: 3, status: "failed", fee: null },
-      { ...LANDED_ROW, walletRedemptionNumber: 4 },
+      { ...LANDED_ROW, redemptionId: `0x${"02".repeat(32)}`, fee: [] },
+      { ...LANDED_ROW, redemptionId: `0x${"03".repeat(32)}`, status: "failed", fee: null },
+      { ...LANDED_ROW, redemptionId: `0x${"04".repeat(32)}` },
     ];
     await expect(getActivity(BACKEND, AA, answering(rows))).resolves.toEqual(rows);
   });

@@ -45,16 +45,23 @@ export type RedemptionFailureReason =
  * anything on this type is readable by anyone who names a wallet address.
  * The engine's own outbox sequence is held back for the same reason: it runs
  * across every tenant, so it would report the whole platform's redemption
- * count to whoever asked about one wallet.
+ * count to whoever asked about one wallet. The task's raw redeem digest is
+ * held back too. {@link ActivityItem.redemptionId} is the row's identity in
+ * their place.
  */
 export interface ActivityItem {
   /**
-   * The task's position among the tasks the engine still retains for the
-   * wallet, oldest first, counted from 1. The engine retains a final task for
-   * 7 days, so the number is stable only within that window. Carries no
-   * information about any other wallet.
+   * An opaque id of the task, as `0x`-prefixed lowercase hex: the identity of
+   * the row. It stays the same for as long as the engine retains the task.
+   *
+   * The backend computes it as the keccak256 of a secret key followed by the
+   * task's redeem digest. The key derives from the backend's executor secret,
+   * so the id survives a backend restart, and a new executor key changes every
+   * id. The raw digest is not served, because its preimage is enumerable: a
+   * stranger could hash a guessed payout and so confirm a payout of a task
+   * that never went on chain.
    */
-  walletRedemptionNumber: number;
+  redemptionId: Hex;
   /** The task status that the engine holds. */
   status: OutboxTaskStatus;
   /**
