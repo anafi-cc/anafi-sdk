@@ -22,7 +22,14 @@ import {
   type NotificationEmailCodeRequestReply,
   type NotificationEmailCodeVerifyReply,
 } from "./notificationEmail";
-import { fetchFeeTerms, fetchWalletSponsorship, type FeeTerms, type WalletSponsorship } from "./fees";
+import {
+  fetchFeeTerms,
+  fetchTestingRoutesEnabled,
+  fetchWalletSponsorship,
+  setTestingSponsorship,
+  type FeeTerms,
+  type WalletSponsorship,
+} from "./fees";
 import { renderSiweMessage } from "./siwe";
 import {
   assertRecoveredTenantValid,
@@ -237,6 +244,14 @@ export interface AnafiClient {
   fetchFeeTerms(): Promise<FeeTerms>;
   /** `GET /api/wallets/:aa/sponsorship`: whether fees are on, and whether `aa` has a sponsor. */
   fetchWalletSponsorship(aa: Hex): Promise<WalletSponsorship>;
+  /** `GET /api/testing/enabled`: whether the backend serves the testing routes, `false` on its `404`. */
+  testingRoutesEnabled(): Promise<boolean>;
+  /**
+   * `POST /api/testing/wallets/:aa/sponsorship`, testing routes only: gives
+   * `aa` Anafi's own sponsor, or removes its sponsor, and answers the
+   * sponsorship the backend then reads.
+   */
+  setTestingSponsorship(aa: Hex, sponsored: boolean): Promise<WalletSponsorship>;
   discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
   readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
   /**
@@ -1073,6 +1088,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     getActivity: (aa) => getActivity(cfg.backendUrl, aa, fetchImpl),
     fetchFeeTerms: () => fetchFeeTerms(cfg.backendUrl, fetchImpl),
     fetchWalletSponsorship: (aa) => fetchWalletSponsorship(cfg.backendUrl, aa, fetchImpl),
+    testingRoutesEnabled: () => fetchTestingRoutesEnabled(cfg.backendUrl, fetchImpl),
+    setTestingSponsorship: (aa, sponsored) => setTestingSponsorship(cfg.backendUrl, aa, sponsored, fetchImpl),
     discoverAccounts: (eoa) => fetchAccountSuggestions(cfg.backendUrl, eoa, fetchImpl),
     readSafeModuleEnabled,
     enableSafeModule,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendRequestError } from "../src/backendErrors";
-import { fetchFeeTerms, fetchWalletSponsorship } from "../src/fees";
+import { fetchFeeTerms, fetchTestingRoutesEnabled, fetchWalletSponsorship, setTestingSponsorship } from "../src/fees";
 import type { Hex } from "../src/types";
 
 const BACKEND = "https://api.example";
@@ -66,5 +66,43 @@ describe("fetchWalletSponsorship", () => {
 
   it("refuses a reply without both booleans", async () => {
     await expect(fetchWalletSponsorship(BACKEND, AA, answering({ feesOn: true }) as unknown as typeof fetch)).rejects.toThrow(/wallet sponsorship/);
+  });
+});
+
+describe("setTestingSponsorship", () => {
+  it("posts the switch to the testing route and reads the sponsorship it answers", async () => {
+    const fetchImpl = answering({ feesOn: false, sponsored: true });
+    await expect(setTestingSponsorship(BACKEND, AA, true, fetchImpl as unknown as typeof fetch)).resolves.toEqual({ feesOn: false, sponsored: true });
+    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/wallets/${AA}/sponsorship`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sponsored: true }),
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("refuses a reply without both booleans, and reports a refused write with its status", async () => {
+    await expect(setTestingSponsorship(BACKEND, AA, false, answering({ sponsored: false }) as unknown as typeof fetch)).rejects.toThrow(/wallet sponsorship/);
+    const refused = await setTestingSponsorship(BACKEND, AA, false, answering("not found", 404) as unknown as typeof fetch).catch((caught: unknown) => caught);
+    expect(refused).toBeInstanceOf(BackendRequestError);
+    expect((refused as BackendRequestError).status).toBe(404);
+  });
+});
+
+describe("fetchTestingRoutesEnabled", () => {
+  it("reads GET /api/testing/enabled, and its 404 as routes that are off", async () => {
+    const fetchImpl = answering({ enabled: true });
+    await expect(fetchTestingRoutesEnabled(BACKEND, fetchImpl as unknown as typeof fetch)).resolves.toBe(true);
+    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/enabled`, { method: "GET", signal: expect.any(AbortSignal) });
+    await expect(fetchTestingRoutesEnabled(BACKEND, answering("not found", 404) as unknown as typeof fetch)).resolves.toBe(false);
+  });
+
+  it("refuses an answer that does not say enabled, and reports any other failure", async () => {
+    for (const body of [{}, { enabled: false }, { enabled: "true" }]) {
+      await expect(fetchTestingRoutesEnabled(BACKEND, answering(body) as unknown as typeof fetch), JSON.stringify(body)).rejects.toThrow(/testing routes/);
+    }
+    const failed = await fetchTestingRoutesEnabled(BACKEND, answering("engine unavailable", 503) as unknown as typeof fetch).catch((caught: unknown) => caught);
+    expect(failed).toBeInstanceOf(BackendRequestError);
+    expect((failed as BackendRequestError).status).toBe(503);
   });
 });

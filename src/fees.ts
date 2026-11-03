@@ -34,18 +34,26 @@ export interface FeeTerms {
   floors: TokenFeeFloor[];
 }
 
-/** How long one fee or sponsorship read may take; the backend answers each from one engine read. */
+/** How long one fee, sponsorship or testing request may take; the backend answers each from one engine call or two. */
 const FEE_READ_TIMEOUT_MS = 10_000;
 
 /** Basis points in a whole: a fee share is never more than its leg. */
 const BPS_IN_WHOLE = 10_000;
 
-/** GETs `url` and parses its JSON body. A missing or non-success answer is a {@link BackendRequestError}. */
-async function getBackendJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
-  const route = `GET ${url}`;
+/**
+ * GETs `url`, or POSTs `postBody` to it as JSON, and parses the JSON body of
+ * the answer. A missing or non-success answer is a {@link BackendRequestError}.
+ */
+async function requestBackendJson(url: string, fetchImpl: typeof fetch, postBody?: unknown): Promise<unknown> {
+  const method = postBody === undefined ? "GET" : "POST";
+  const route = `${method} ${url}`;
+  const signal = AbortSignal.timeout(FEE_READ_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetchImpl(url, { method: "GET", signal: AbortSignal.timeout(FEE_READ_TIMEOUT_MS) });
+    response = await fetchImpl(
+      url,
+      postBody === undefined ? { method, signal } : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(postBody), signal },
+    );
   } catch (error) {
     throw new BackendRequestError({
       route,
@@ -92,7 +100,7 @@ function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
 
 /** `GET /api/fees`, read rather than cast: fees on with a missing term refuses the answer. */
 export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch): Promise<FeeTerms> {
-  const body = responseRecord(await getBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
+  const body = responseRecord(await requestBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
   if (typeof body.feesOn !== "boolean") throw new Error("fee terms feesOn: expected a boolean");
   if (!body.feesOn) return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [] };
   return {
@@ -104,9 +112,41 @@ export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch)
   };
 }
 
-/** `GET /api/wallets/:aa/sponsorship`, read rather than cast. */
-export async function fetchWalletSponsorship(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
-  const body = responseRecord(await getBackendJson(`${backendUrl}/api/wallets/${aa}/sponsorship`, fetchImpl), "wallet sponsorship");
+/** Reads a `{ feesOn, sponsored }` answer rather than casting it. */
+function readWalletSponsorship(value: unknown): WalletSponsorship {
+  const body = responseRecord(value, "wallet sponsorship");
   if (typeof body.feesOn !== "boolean" || typeof body.sponsored !== "boolean") throw new Error("wallet sponsorship: expected boolean feesOn and sponsored");
   return { feesOn: body.feesOn, sponsored: body.sponsored };
+}
+
+/** `GET /api/wallets/:aa/sponsorship`, read rather than cast. */
+export async function fetchWalletSponsorship(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
+  return readWalletSponsorship(await requestBackendJson(`${backendUrl}/api/wallets/${aa}/sponsorship`, fetchImpl));
+}
+
+/**
+ * `POST /api/testing/wallets/:aa/sponsorship`: gives `aa` Anafi's own
+ * sponsor, or removes its sponsor, on a backend that serves the testing
+ * routes, and reads the sponsorship it then answers. A backend without them
+ * answers `404`, a {@link BackendRequestError}.
+ */
+export async function setTestingSponsorship(backendUrl: string, aa: Hex, sponsored: boolean, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
+  return readWalletSponsorship(await requestBackendJson(`${backendUrl}/api/testing/wallets/${aa}/sponsorship`, fetchImpl, { sponsored }));
+}
+
+/**
+ * `GET /api/testing/enabled`: whether the backend serves the testing routes.
+ * Its `404` is `false`. Any other failure, or an answer other than
+ * `{ enabled: true }`, throws.
+ */
+export async function fetchTestingRoutesEnabled(backendUrl: string, fetchImpl: typeof fetch): Promise<boolean> {
+  let answer: unknown;
+  try {
+    answer = await requestBackendJson(`${backendUrl}/api/testing/enabled`, fetchImpl);
+  } catch (error) {
+    if (error instanceof BackendRequestError && error.status === 404) return false;
+    throw error;
+  }
+  if (responseRecord(answer, "testing routes").enabled !== true) throw new Error("testing routes: expected enabled true");
+  return true;
 }
