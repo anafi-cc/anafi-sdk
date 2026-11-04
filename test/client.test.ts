@@ -3,13 +3,15 @@ import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
-import { createAnafiClient, type AnafiPublicClient } from "../src/client";
-import { predictSafeAddress, safeSaltNonce, safeSetupInitializer } from "../src/safe";
+import { createAnafiClient, type AnafiClient, type AnafiPublicClient } from "../src/client";
+import { buildSafeEnableModuleLeg, predictSafeAddress, SAFE_OPERATION_CALL, safeSaltNonce, safeSetupInitializer } from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
 import type { Hex } from "../src/types";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
 import { BackendRequestError, DslStageRefusedError } from "../src/backendErrors";
 import { openRequestAndSealReply } from "./channelHarness";
+import { privateKeyToAccount, sign } from "viem/accounts";
+import { recoverResponseDigest, type RecoveredUserState } from "../src/recover";
 import vectors from "./vectors.json";
 
 const SAFE = `0x${"aa".repeat(20)}` as Hex;
@@ -88,6 +90,12 @@ interface FakeSafeChainOptions {
   liveAdapters?: Hex[];
   engineEncKey?: Hex;
   ownerBalanceWei?: bigint;
+  /** What `getThreshold` answers; 1 by default. */
+  threshold?: bigint;
+  /** What `isOwner(eoa)` answers; true by default. */
+  isOwner?: boolean;
+  /** The registry's `engineSigKey`, the address a recover reply must be signed by. */
+  engineSigKey?: Hex;
 }
 
 function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPublicClient {
@@ -98,17 +106,21 @@ function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPub
     liveAdapters = [SAFE_ADAPTER, OTHER_ADAPTER],
     engineEncKey = `0x${"11".repeat(32)}` as Hex,
     ownerBalanceWei = 10n ** 18n,
+    threshold = 1n,
+    isOwner = true,
+    engineSigKey = `0x${"13".repeat(20)}` as Hex,
   } = options;
   return {
     readContract: vi.fn(async ({ address, functionName, args }) => {
       if (functionName === "delegationAdapters") return liveAdapters;
       if (functionName === "engineEncKey") return engineEncKey;
+      if (functionName === "engineSigKey") return engineSigKey;
       if (functionName === "proxyCreationCode") return "0x60006000";
       if (functionName === "admittedSafeProxyCodehashes") return args?.[0] === keccak256(SAFE_RUNTIME);
       if (functionName === "masterCopy") return SINGLETON;
       if (functionName === "admittedSafeSingletons") return args?.[0] === SINGLETON;
-      if (functionName === "getThreshold") return 1n;
-      if (functionName === "isOwner") return true;
+      if (functionName === "getThreshold") return threshold;
+      if (functionName === "isOwner") return isOwner;
       if (functionName === "nonce") return 3n;
       if (functionName === "isModuleEnabled") {
         if (moduleError) throw moduleError;
@@ -167,6 +179,21 @@ describe("Safe sponsored orchestration", () => {
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
+  it("rejects a stage echo with another commitment before any owner signature or transaction", async () => {
+    const otherDocumentCommitment = `0x${"99".repeat(32)}` as Hex;
+    const fetchImpl = makeSpyRoutedFetch({
+      "/dsl/commit/stage": { ...makeStagedDslReply(), commitment: otherDocumentCommitment },
+      "/safe/sponsor_exec": { txHash: "0xabc", success: true },
+    });
+    const { client, wallet } = makeClient(buildFakeSafePublicClient(), fetchImpl);
+    const params = { safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null };
+    await expect(client.stageDsl({ ...params, write: "update" })).rejects.toThrow(/commitment mismatch/);
+    await expect(client.commitDslFromSafe(params)).rejects.toThrow(/commitment mismatch/);
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalledWith(expect.stringMatching(/\/safe\/sponsor_exec$/), expect.anything());
+  });
+
   it("does not report committed when the relayed Safe execution failed internally", async () => {
     const fetchImpl = makeSpyRoutedFetch({
       "/dsl/commit/stage": makeStagedDslReply(),
@@ -186,12 +213,51 @@ describe("Safe sponsored orchestration", () => {
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
-  it("uses one plain Safe call for standalone enable and disable", async () => {
+  it("sends standalone enable and disable as one plain Safe call each, on the Safe's own module list", async () => {
     const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
     const { client } = makeClient(buildFakeSafePublicClient({ moduleEnabled: false }), fetchImpl);
     await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true });
     await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true });
-    expect(postedBodies(fetchImpl)).toHaveLength(2);
+    const [enableExec, disableExec] = postedBodies(fetchImpl).map(
+      (body) => decodeFunctionData({ abi: SAFE_ABI, data: body.execTransactionCalldata as Hex }).args,
+    );
+    // execTransaction(to, value, data, operation, ...): a call from the Safe to itself, with no value.
+    expect(enableExec.slice(0, 4)).toEqual([getAddress(SAFE), 0n, expect.any(String), SAFE_OPERATION_CALL]);
+    expect(decodeFunctionData({ abi: SAFE_ABI, data: enableExec[2] as Hex })).toEqual({ functionName: "enableModule", args: [getAddress(SAFE_ADAPTER)] });
+    expect(disableExec.slice(0, 4)).toEqual([getAddress(SAFE), 0n, expect.any(String), SAFE_OPERATION_CALL]);
+    // The adapter heads the Safe's module list, so its predecessor is the list's sentinel.
+    expect(decodeFunctionData({ abi: SAFE_ABI, data: disableExec[2] as Hex })).toEqual({
+      functionName: "disableModule",
+      args: [SAFE_MODULE_SENTINEL, getAddress(SAFE_ADAPTER)],
+    });
+  });
+
+  /** Safes this client may not sign for: one that needs a second owner, and one the connected key does not own. */
+  const SAFE_OWNER_AUTHORITY_FAILURES = [
+    { safeShape: "a Safe with threshold 2", chain: { threshold: 2n }, refusal: /threshold 2/ },
+    { safeShape: "a Safe the EOA does not own", chain: { isOwner: false }, refusal: /is not an owner of Safe/ },
+  ];
+  /** Every client operation that ends in an owner-authorized Safe transaction. */
+  const SAFE_OWNER_OPERATIONS = {
+    stageDsl: (client: AnafiClient) =>
+      client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" }),
+    enableSafeModule: (client: AnafiClient) => client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }),
+    disableSafeModule: (client: AnafiClient) => client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }),
+    executeSafeOwnerCalls: (client: AnafiClient) => client.executeSafeOwnerCalls({ safe: SAFE, eoa: EOA, legs: [buildSafeEnableModuleLeg(SAFE, SAFE_ADAPTER)] }),
+  };
+
+  describe.each(SAFE_OWNER_AUTHORITY_FAILURES)("for $safeShape", ({ chain, refusal }) => {
+    it.each(Object.keys(SAFE_OWNER_OPERATIONS) as (keyof typeof SAFE_OWNER_OPERATIONS)[])(
+      "refuses %s before any signature, relay request or owner transaction",
+      async (operation) => {
+        const fetchImpl = makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply(), "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
+        const { client, wallet } = makeClient(buildFakeSafePublicClient(chain), fetchImpl);
+        await expect(SAFE_OWNER_OPERATIONS[operation](client)).rejects.toThrow(refusal);
+        expect(wallet.signTypedData).not.toHaveBeenCalled();
+        expect(wallet.sendTransaction).not.toHaveBeenCalled();
+        expect(postedBodies(fetchImpl)).toEqual([]);
+      },
+    );
   });
 
   // A Safe answering `getModulesPaginated` over `modules` as a real one does: `start` is
@@ -488,36 +554,57 @@ describe("backend failures", () => {
   });
 });
 
-describe("recover request binding", () => {
-  it("seals the requested wallet inside the recover frame", async () => {
-    const engineKeyPair = await suite.kem.generateKeyPair();
-    const engineEncKey = bytesToHex(
-      new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey))
-    );
-    let openedRequest: Record<string, unknown> | undefined;
-    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as {
-        sealed: { kem_pk: number[]; ct: number[] };
-      };
-      const recipientContext = await suite.createRecipientContext({
-        recipientKey: engineKeyPair.privateKey,
-        enc: new Uint8Array(body.sealed.kem_pk),
-        info: CONFIDENTIAL_CALL_REQUEST_INFO,
-      });
-      const requestBytes = await recipientContext.open(new Uint8Array(body.sealed.ct));
-      openedRequest = JSON.parse(new TextDecoder().decode(requestBytes)) as Record<string, unknown>;
-      throw new Error("request captured");
-    }) as unknown as typeof fetch;
-    const { client, wallet } = makeClient(
-      buildFakeSafePublicClient({ engineEncKey }),
-      fetchImpl
-    );
-    wallet.signMessage.mockResolvedValue(OWNER_SIG);
+describe("recover", () => {
+  const ENGINE_SIGNING_KEY = `0x${"42".repeat(32)}` as Hex;
+  const IMPOSTOR_SIGNING_KEY = `0x${"43".repeat(32)}` as Hex;
+  const RECOVERED_STATE: RecoveredUserState = {
+    dsl: { status: "active", yaml: EMPTY_RULES_YAML, version: 1, commitment: dslCommitment(SALT, EMPTY_RULES_YAML) },
+    tenant: { state: "active", adapter: SAFE_ADAPTER, since_block: 7, reason: null },
+    verified_notification_email: null,
+  };
 
-    await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(
-      "request captured"
-    );
-    expect(openedRequest).toMatchObject({ aa: SAFE, signature: OWNER_SIG });
+  /**
+   * A client whose recover relay opens each request as the engine and answers
+   * {@link RECOVERED_STATE}, signed by `signingKey` over the nonce that
+   * `signedNonce` derives from the request's own SIWE nonce. The registry
+   * names {@link ENGINE_SIGNING_KEY}'s address as the engine's signing key.
+   */
+  async function buildClientWithFakeRecoverRelay(params: { signingKey: Hex; signedNonce: (requestNonce: string) => string }) {
+    const engineKeyPair = await suite.kem.generateKeyPair();
+    const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey)));
+    const openedRequests: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith(`/api/wallets/${SAFE}/recover`)) throw new Error(`unrouted fetch ${url}`);
+      const { sealed } = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
+      const recipient = await suite.createRecipientContext({ recipientKey: engineKeyPair.privateKey, enc: new Uint8Array(sealed.kem_pk), info: CONFIDENTIAL_CALL_REQUEST_INFO });
+      const request = JSON.parse(new TextDecoder().decode(await recipient.open(new Uint8Array(sealed.ct)))) as { siwe_message: string };
+      openedRequests.push(request);
+      const requestNonce = /^Nonce: (\S+)$/m.exec(request.siwe_message)?.[1];
+      if (requestNonce === undefined) throw new Error("the recover request's SIWE message carries no nonce");
+      const engineSig = await sign({ hash: recoverResponseDigest(params.signedNonce(requestNonce), RECOVERED_STATE), privateKey: params.signingKey, to: "hex" });
+      const reply = new TextEncoder().encode(JSON.stringify({ state: RECOVERED_STATE, engine_sig: engineSig }));
+      return jsonResponse((await openRequestAndSealReply(engineKeyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO, reply)).response);
+    }) as unknown as typeof fetch;
+    const publicClient = buildFakeSafePublicClient({ engineEncKey, engineSigKey: privateKeyToAccount(ENGINE_SIGNING_KEY).address });
+    const { client, wallet } = makeClient(publicClient, fetchImpl);
+    wallet.signMessage.mockResolvedValue(OWNER_SIG);
+    return { client, openedRequests };
+  }
+
+  it("seals the requested wallet into the request and returns the state the engine key signed for its nonce", async () => {
+    const { client, openedRequests } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, signedNonce: (requestNonce) => requestNonce });
+    await expect(client.recover({ aa: SAFE, eoa: EOA })).resolves.toEqual(RECOVERED_STATE);
+    expect(openedRequests).toEqual([expect.objectContaining({ aa: SAFE, signature: OWNER_SIG })]);
+  });
+
+  it("rejects a correctly sealed reply that another key signed", async () => {
+    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: IMPOSTOR_SIGNING_KEY, signedNonce: (requestNonce) => requestNonce });
+    await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
+  });
+
+  it("rejects a correctly sealed reply that the engine key signed for another request's nonce", async () => {
+    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, signedNonce: () => "an-earlier-request-nonce" });
+    await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
   });
 });
 

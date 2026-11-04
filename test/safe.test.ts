@@ -101,10 +101,34 @@ describe("Safe enable plus commit", () => {
 
 describe("Safe owner transaction helpers", () => {
   it("repeats all signed fields in execTransaction calldata", () => {
-    const tx = buildSafeEnableAndCommitTransaction();
+    // Every field differs from every other of its type, so a swap of two fields changes the calldata.
+    const tx = {
+      to: `0x${"a1".repeat(20)}` as Hex,
+      value: 5n,
+      data: "0xc0ffee" as Hex,
+      operation: SAFE_OPERATION_DELEGATECALL,
+      safeTxGas: 11n,
+      baseGas: 13n,
+      gasPrice: 17n,
+      gasToken: `0x${"b2".repeat(20)}` as Hex,
+      refundReceiver: `0x${"c3".repeat(20)}` as Hex,
+      nonce: 19n,
+    };
     const signature = `0x${"ab".repeat(65)}` as Hex;
     const decoded = decodeFunctionData({ abi: SAFE_ABI, data: execTransactionCalldata(tx, signature) });
-    expect(decoded.args).toEqual([tx.to, tx.value, tx.data, tx.operation, tx.safeTxGas, tx.baseGas, tx.gasPrice, tx.gasToken, tx.refundReceiver, signature]);
+    expect(decoded.functionName).toBe("execTransaction");
+    expect(decoded.args).toEqual([
+      getAddress(`0x${"a1".repeat(20)}`),
+      5n,
+      "0xc0ffee",
+      1,
+      11n,
+      13n,
+      17n,
+      getAddress(`0x${"b2".repeat(20)}`),
+      getAddress(`0x${"c3".repeat(20)}`),
+      signature,
+    ]);
   });
 
   it("finds the actual linked-list predecessor", () => {
