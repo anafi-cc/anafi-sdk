@@ -566,10 +566,10 @@ describe("recover", () => {
   /**
    * A client whose recover relay opens each request as the engine and answers
    * {@link RECOVERED_STATE}, signed by `signingKey` over the nonce that
-   * `signedNonce` derives from the request's own SIWE nonce. The registry
+   * `nonceToSign` derives from the request's own SIWE nonce. The registry
    * names {@link ENGINE_SIGNING_KEY}'s address as the engine's signing key.
    */
-  async function buildClientWithFakeRecoverRelay(params: { signingKey: Hex; signedNonce: (requestNonce: string) => string }) {
+  async function buildClientWithFakeRecoverRelay(params: { signingKey: Hex; nonceToSign: (requestNonce: string) => string }) {
     const engineKeyPair = await suite.kem.generateKeyPair();
     const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey)));
     const openedRequests: Record<string, unknown>[] = [];
@@ -581,7 +581,7 @@ describe("recover", () => {
       openedRequests.push(request);
       const requestNonce = /^Nonce: (\S+)$/m.exec(request.siwe_message)?.[1];
       if (requestNonce === undefined) throw new Error("the recover request's SIWE message carries no nonce");
-      const engineSig = await sign({ hash: recoverResponseDigest(params.signedNonce(requestNonce), RECOVERED_STATE), privateKey: params.signingKey, to: "hex" });
+      const engineSig = await sign({ hash: recoverResponseDigest(params.nonceToSign(requestNonce), RECOVERED_STATE), privateKey: params.signingKey, to: "hex" });
       const reply = new TextEncoder().encode(JSON.stringify({ state: RECOVERED_STATE, engine_sig: engineSig }));
       return jsonResponse((await openRequestAndSealReply(engineKeyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO, reply)).response);
     }) as unknown as typeof fetch;
@@ -592,18 +592,18 @@ describe("recover", () => {
   }
 
   it("seals the requested wallet into the request and returns the state the engine key signed for its nonce", async () => {
-    const { client, openedRequests } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, signedNonce: (requestNonce) => requestNonce });
+    const { client, openedRequests } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, nonceToSign: (requestNonce) => requestNonce });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).resolves.toEqual(RECOVERED_STATE);
     expect(openedRequests).toEqual([expect.objectContaining({ aa: SAFE, signature: OWNER_SIG })]);
   });
 
   it("rejects a correctly sealed reply that another key signed", async () => {
-    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: IMPOSTOR_SIGNING_KEY, signedNonce: (requestNonce) => requestNonce });
+    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: IMPOSTOR_SIGNING_KEY, nonceToSign: (requestNonce) => requestNonce });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
   });
 
   it("rejects a correctly sealed reply that the engine key signed for another request's nonce", async () => {
-    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, signedNonce: () => "an-earlier-request-nonce" });
+    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, nonceToSign: () => "an-earlier-request-nonce" });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
   });
 });
