@@ -111,7 +111,7 @@ export interface RecoveredUserState {
 
 /** The engine's reply as it comes off the confidential channel: the state plus
  * the engine's own signature over it (`core/common/src/recover.rs`'s
- * `RecoverResponsePayload`). */
+ * `RecoverPlaintextResponse`). */
 export interface RecoverResponsePayload {
   state: RecoveredUserState;
   /** 65-byte `r‖s‖v` over {@link recoverResponseDigest}, `0x` hex. */
