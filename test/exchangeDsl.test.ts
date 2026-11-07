@@ -41,6 +41,21 @@ describe("buildSwapDsl", () => {
     expect(yaml).toContain(`      value: "0.. USDC"`);
     expect(yaml).toContain(`        in: "100 WBTC"`);
   });
+
+  it("builds and reads a Polygon swap from USDT0 to USDC without changing either symbol", () => {
+    const polygonSwap: SwapForm = {
+      ...AT_TIME_SWAP,
+      trigger: { kind: "any" },
+      watchedToken: "USDT0",
+      amount: "50",
+      amountUnit: "percent",
+      toToken: "USDC",
+    };
+    const yaml = buildSwapDsl(polygonSwap);
+    expect(yaml).toContain(`      value: "0.. USDT0"`);
+    expect(yaml).toContain(`        in: "trigger.value * 50%"\n        out: USDC`);
+    expect(parseSwapDsl(yaml, "POL")).toEqual(polygonSwap);
+  });
 });
 
 describe("parseSwapDsl", () => {
