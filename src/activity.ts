@@ -132,8 +132,8 @@ export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
 /**
  * `GET /api/wallets/:aa/activity` — this wallet's redemption rows, newest
  * first (the backend orders by `seq DESC`; this function does not re-sort).
- * Each row is cast off the wire except its `fee`, which is checked: a list
- * of a wrong shape becomes `null`, and the row stays.
+ * The reader rejects an unknown task `kind`. It checks each `fee` list, sets
+ * a malformed one to `null`, and keeps the row.
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
   const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, { signal: AbortSignal.timeout(ACTIVITY_REQUEST_TIMEOUT_MS) });

@@ -17,6 +17,7 @@ import {
   readFeesMethod,
   ruleBodyOfBuilt,
   singleRuleDocument,
+  singleRuleDocumentOfBuilt,
   splitDocument,
   type DcaForm,
   type RoutingForm,
@@ -75,6 +76,7 @@ describe("splitDocument / assembleDocument", () => {
     expect(singleRuleDocument(doc!.rules[0])).toBe(buildRoutingDsl(ROUTING));
     expect(singleRuleDocument(doc!.rules[1])).toBe(buildSwapDsl(SWAP));
     expect(singleRuleDocument(doc!.rules[2])).toBe(buildDcaDsl(DCA));
+    expect(singleRuleDocumentOfBuilt(buildRoutingDsl(ROUTING, { type: "fixed_token", token: "USDC" }))).toBe(buildRoutingDsl(ROUTING));
     expect(parseRoutingDsl(singleRuleDocument(doc!.rules[0]), "ETH")).not.toBeNull();
     expect(parseSwapDsl(singleRuleDocument(doc!.rules[1]), "USDC")).not.toBeNull();
     expect(parseDcaDsl(singleRuleDocument(doc!.rules[2]))).not.toBeNull();

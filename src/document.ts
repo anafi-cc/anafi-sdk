@@ -139,6 +139,11 @@ export function ruleBodyOfBuilt(yaml: string): string {
   return document.rules[0].body;
 }
 
+/** Returns the rule-only document from a builder's single-rule output. */
+export function singleRuleDocumentOfBuilt(yaml: string): string {
+  return `${RULES_HEADER}${ruleBodyOfBuilt(yaml)}`;
+}
+
 /** Parses a value from normal text. Normal text quotes every string the engine
  * reads as a string, so the `yaml` library reads the same strings back. */
 function parseNormalTextValue(normalText: string): unknown {
