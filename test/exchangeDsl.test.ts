@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
+import { readFeesMethod } from "../src/document";
 import { normalizeDocument } from "../src/normalLayout";
 import type { DcaForm, SwapForm } from "../src/types";
 
@@ -13,6 +14,8 @@ const AT_TIME_SWAP: SwapForm = {
   amountUnit: "USDT",
   toToken: "ETH",
 };
+
+const USDC_FEES = { type: "fixed_token", token: "USDC" } as const;
 
 describe("buildSwapDsl", () => {
   it("emits a one-shot at_fixed_time exchange, the shape 05_exchange.yaml's action takes", () => {
@@ -131,6 +134,17 @@ const DAILY_DCA: DcaForm = {
   timezone: "UTC",
   expiresAt: "",
 };
+
+describe("fee method round trips", () => {
+  it("keeps the fee method through Swap and DCA form parsing", () => {
+    const swap = buildSwapDsl(AT_TIME_SWAP, USDC_FEES);
+    expect(readFeesMethod(swap)).toEqual(USDC_FEES);
+    expect(parseSwapDsl(swap, "USDT")).toEqual(AT_TIME_SWAP);
+    const dca = buildDcaDsl(DAILY_DCA, USDC_FEES);
+    expect(readFeesMethod(dca)).toEqual(USDC_FEES);
+    expect(parseDcaDsl(dca)).toEqual(DAILY_DCA);
+  });
+});
 
 /** Defines the hourly counterpart to {@link DAILY_DCA} with a 12:45 start.
  * Its nonzero minute distinguishes preserved input from a default. */

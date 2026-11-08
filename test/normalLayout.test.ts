@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeDocument, printRuleDocument } from "../src";
-import { normalTextWithGlobalString, serdePlainScalarKind } from "../src/normalLayout";
+import { normalTextWithGlobalMap, normalTextWithGlobalString, serdePlainScalarKind } from "../src/normalLayout";
 
 /** Returns the normal text of `text` and fails the test if normalization refuses it. */
 function normalizeDocumentOrFail(text: string): string {
@@ -392,5 +392,20 @@ describe("normalTextWithGlobalString", () => {
     for (const spelling of ["", " ~", " null", " Null"]) {
       expect(normalTextWithGlobalString(`global:${spelling}\nrules: {}\n`, "notification_email", "a@b.c")).toBe('global:\n  notification_email: "a@b.c"\nrules: {}\n');
     }
+  });
+});
+
+describe("normalTextWithGlobalMap", () => {
+  it("sets, replaces, and removes one global map without changing its siblings", () => {
+    const rules = "rules: {}\n";
+    const usdc = normalTextWithGlobalMap(rules, "fees_method", { type: "fixed_token", token: "USDC" });
+    expect(usdc).toBe("global:\n  fees_method:\n    type: fixed_token\n    token: USDC\nrules: {}\n");
+    const pol = normalTextWithGlobalMap(usdc, "fees_method", { type: "fixed_token", token: "POL" });
+    expect(pol).toContain("    token: POL\n");
+    expect(normalTextWithGlobalMap(pol, "fees_method", null)).toBe(rules);
+
+    const withEmail = 'global:\n  notification_email: "a@b.c"\nrules: {}\n';
+    const withBoth = normalTextWithGlobalMap(withEmail, "fees_method", { type: "fixed_token", token: "USDC" });
+    expect(normalTextWithGlobalMap(withBoth, "fees_method", null)).toBe(withEmail);
   });
 });

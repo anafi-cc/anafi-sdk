@@ -7,6 +7,7 @@ import {
   tokenAmountOrShareText,
   valueRangeText,
 } from "./dsl";
+import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
 import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
@@ -62,7 +63,7 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * whichever token arrives. The engine's route checks for that shape are
  * `validate_exchange_actions` and `resolve_swap`.
  */
-export function buildSwapDsl(form: SwapForm): string {
+export function buildSwapDsl(form: SwapForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
     form.trigger.kind === "atTime"
       ? { type: "at_fixed_time", timestamps: [form.trigger.timestamp] }
@@ -75,7 +76,12 @@ export function buildSwapDsl(form: SwapForm): string {
           { type: "incoming_tx" }
         : { type: "incoming_tx", value: valueRangeText(form.trigger, form.watchedToken) };
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.swap)] : [];
-  return printRuleDocument(form.ruleName, { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify] });
+  const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
+  return printRuleDocument(
+    form.ruleName,
+    { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify] },
+    global,
+  );
 }
 
 /** Returns the name when exactly 1 line matches a two-space-indented word
@@ -133,7 +139,10 @@ function parseExchangeAction(actionLines: string[]): { amount: string; amountUni
  * any `incoming_tx` trigger. It rejects a share under `at_fixed_time`.
  */
 export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken): SwapForm | null {
-  const lines = yaml.split("\n");
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
   const ruleName = parseSingleRuleName(lines);
   if (ruleName === null) return null;
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
@@ -154,7 +163,7 @@ export function parseSwapDsl(yaml: string, placeholderWatchedToken: RoutingToken
     toToken: action.out,
     notifyByEmail,
   };
-  return buildSwapDsl(form) === yaml ? form : null;
+  return buildSwapDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }
 
 /** The weekday tags `calendar.day_of_week` accepts, in en-US order — exactly
@@ -262,14 +271,19 @@ function normalisedInstant(at: string): string {
  * The amount is always a literal in the spent token's units: a calendar fire
  * has no `trigger.value` for a share to be a share of.
  */
-export function buildDcaDsl(form: DcaForm): string {
+export function buildDcaDsl(form: DcaForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.dca)] : [];
-  return printRuleDocument(form.ruleName, {
-    trigger: dcaTrigger(form),
-    actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken), ...notify],
-    start: normalisedInstant(form.startAt),
-    ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
-  });
+  const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
+  return printRuleDocument(
+    form.ruleName,
+    {
+      trigger: dcaTrigger(form),
+      actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken), ...notify],
+      start: normalisedInstant(form.startAt),
+      ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
+    },
+    global,
+  );
 }
 
 /**
@@ -298,7 +312,10 @@ export function buildDcaDsl(form: DcaForm): string {
  * `trigger.value` to be a share of).
  */
 export function parseDcaDsl(yaml: string): DcaForm | null {
-  const lines = yaml.split("\n");
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
   const ruleName = parseSingleRuleName(lines);
   if (ruleName === null) return null;
   const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
@@ -349,5 +366,5 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
     expiresAt: expiry ? expiry[1] : "",
     notifyByEmail,
   };
-  return buildDcaDsl(form) === yaml ? form : null;
+  return buildDcaDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }

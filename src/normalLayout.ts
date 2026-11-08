@@ -468,10 +468,11 @@ function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
   return map;
 }
 
-/** Prints a one-rule document in the normal layout, with `rules:` followed by
- * the named rule. */
-export function printRuleDocument(name: string, rule: DslMap): string {
-  return printTopLevel([rulesKeyPair([{ pair: new Pair(printedScalar(keyText(name)), nodeOfValue(rule)) }])]);
+/** Prints a one-rule document in the normal layout, with an optional
+ * `global:` map before `rules:`. */
+export function printRuleDocument(name: string, rule: DslMap, global?: DslMap): string {
+  const rulePair = rulesKeyPair([{ pair: new Pair(printedScalar(keyText(name)), nodeOfValue(rule)) }]);
+  return printTopLevel(global === undefined ? [rulePair] : [new Pair(printedScalar("global"), nodeOfValue(global)), rulePair]);
 }
 
 /** Whether `err` is the refusal {@link readNormalTree} throws, whose message
@@ -483,6 +484,42 @@ export function isNormalLayoutRefusal(err: unknown): err is Error {
 /** A printed pair's key text. */
 function printedKey(pair: Pair): string {
   return ((pair.key as Scalar).value as ScalarText).text;
+}
+
+/** Builds a `global:` pair that holds one map entry. */
+function globalMapPair(key: string, value: DslMap): Pair {
+  const map = new YAMLMap();
+  map.items = [new Pair(printedScalar(keyText(key)), nodeOfValue(value))];
+  return new Pair(printedScalar("global"), map);
+}
+
+/** Sets or removes one entry in a document's existing `global:` map. */
+function updateGlobalMap(owner: Pair[], globalPair: Pair, key: string, value: DslMap | null): void {
+  const map = globalPair.value as YAMLMap;
+  const index = map.items.findIndex((pair) => printedKey(pair as Pair) === keyText(key));
+  if (value === null) {
+    if (index >= 0) map.items.splice(index, 1);
+    if (map.items.length === 0) owner.splice(owner.indexOf(globalPair), 1);
+    return;
+  }
+  const next = new Pair(printedScalar(keyText(key)), nodeOfValue(value));
+  if (index < 0) map.items.push(next);
+  else map.items[index] = next;
+}
+
+/**
+ * Returns `text` in the normal layout with the map `value` under
+ * `global.<key>`. A `null` value removes the key and an empty `global:`.
+ */
+export function normalTextWithGlobalMap(text: string, key: string, value: DslMap | null): string {
+  const tree = readNormalTree(text);
+  const owners = [tree.before, tree.after];
+  const owner = owners.find((pairs) => pairs.some((pair) => printedKey(pair) === "global"));
+  const globalPair = owner?.find((pair) => printedKey(pair) === "global");
+  if (!globalPair && value !== null) tree.before.unshift(globalMapPair(key, value));
+  else if (globalPair && !isMap(globalPair.value)) throw new NormalLayoutRefusal("The document's `global:` is not a mapping.");
+  else if (globalPair) updateGlobalMap(owner!, globalPair, key, value);
+  return printNormalTree(tree);
 }
 
 /**

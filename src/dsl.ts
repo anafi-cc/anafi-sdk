@@ -1,4 +1,5 @@
 import { concat, hexToBytes, isAddress, keccak256, toHex } from "viem";
+import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
 import {
   ANY_WATCHED_TOKEN,
@@ -73,7 +74,7 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
  * `notifyByEmail`, the actions end with {@link emailNotifyAction} and the
  * Routing message from {@link FORM_NOTIFY_MESSAGES}.
  */
-export function buildRoutingDsl(form: RoutingForm): string {
+export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
     form.condition.kind === "atTime"
       ? // The one-shot `at_fixed_time` Swap already emits, in the identical
@@ -97,7 +98,8 @@ export function buildRoutingDsl(form: RoutingForm): string {
   const send = onChain.length === 0 ? [] : [sendAction(onChain)];
   const offRamps = form.recipients.flatMap((r) => (r.bank ? [offRampAction(r, r.bank)] : []));
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.routing)] : [];
-  return printRuleDocument(form.ruleName, { trigger, actions: [...send, ...offRamps, ...notify] });
+  const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
+  return printRuleDocument(form.ruleName, { trigger, actions: [...send, ...offRamps, ...notify] }, global);
 }
 
 /**
@@ -169,7 +171,10 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
  * networks. OKB is native on X Layer.
  */
 export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
-  const lines = yaml.split("\n");
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
 
   // Exactly one rule, or this is not a document the form owns. `buildRoutingDsl`
   // emits its name at exactly two spaces of indent, directly under `rules:`.
@@ -224,7 +229,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   // layout, so a change to that layout (`normalLayout.ts`) must change them
   // with it. A committed rule in any other layout still reads back, because
   // the split normalizes it first.
-  return buildRoutingDsl(form) === yaml ? form : null;
+  return buildRoutingDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }
 
 /**

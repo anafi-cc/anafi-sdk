@@ -27,6 +27,7 @@ export * from "./client";
 export * from "./backendErrors";
 export {
   normalizeDocument,
+  normalTextWithGlobalMap,
   printRuleDocument,
   type DocumentNormalization,
   type DslMap,

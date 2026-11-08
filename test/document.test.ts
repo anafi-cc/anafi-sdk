@@ -7,12 +7,14 @@ import {
   documentDestinations,
   documentHasOffRampAction,
   documentHasNoRules,
+  documentWithFeesMethod,
   documentNotificationEmail,
   documentWithNotificationEmail,
   normalizeDocument,
   parseDcaDsl,
   parseRoutingDsl,
   parseSwapDsl,
+  readFeesMethod,
   ruleBodyOfBuilt,
   singleRuleDocument,
   splitDocument,
@@ -50,6 +52,8 @@ const DCA: DcaForm = {
   timezone: "UTC",
   expiresAt: "",
 };
+
+const USDC_FEES = { type: "fixed_token", token: "USDC" } as const;
 
 /** The three builders' outputs concatenated under one header — the exact
  * document the webapp's assembler produces from three tabs. */
@@ -156,6 +160,26 @@ describe("splitDocument / assembleDocument", () => {
     // Duplicate rule names cannot assemble into a valid document.
     const body = ruleBodyOfBuilt(buildRoutingDsl(ROUTING));
     expect(splitDocument(`rules:\n${body}${body}`)).toBeNull();
+  });
+});
+
+describe("document fee method", () => {
+  it("keeps fees_method through normal form, split, and assembly", () => {
+    const flow = `global: {fees_method: {token: USDC, type: fixed_token}}\nrules: {route: {trigger: {type: incoming_tx}, actions: []}}\n`;
+    const normal = normalizeDocument(flow);
+    expect(normal.ok).toBe(true);
+    const split = splitDocument(normal.ok ? normal.text : "");
+    expect(split).not.toBeNull();
+    expect(assembleDocument(split!)).toBe(normal.ok ? normal.text : "");
+  });
+
+  it("replaces, removes, and validates the method", () => {
+    const usdc = documentWithFeesMethod(buildRoutingDsl(ROUTING), USDC_FEES);
+    expect(readFeesMethod(usdc)).toEqual(USDC_FEES);
+    expect(ruleBodyOfBuilt(usdc)).toBe(ruleBodyOfBuilt(buildRoutingDsl(ROUTING)));
+    expect(documentWithFeesMethod(usdc, null)).toBe(buildRoutingDsl(ROUTING));
+    expect(readFeesMethod("global:\n  fees_method: USDC\nrules: {}\n")).toBeNull();
+    expect(readFeesMethod("global:\n  fees_method:\n    type: fixed_token\n    token: EURC\nrules: {}\n")).toBeNull();
   });
 });
 

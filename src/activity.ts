@@ -50,6 +50,8 @@ export type RedemptionFailureReason =
  * their place.
  */
 export interface ActivityItem {
+  /** The task purpose on the activity route. */
+  kind: "payment" | "off_ramp_fee";
   /**
    * An opaque 32-byte id of the task, as `0x`-prefixed lowercase hex: the
    * identity of the row. It stays the same for as long as the engine retains
@@ -139,7 +141,13 @@ export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }
   const items = (await res.json()) as ActivityItem[];
-  return items.map(dropMalformedActivityFee);
+  return items.map((item, index) => dropMalformedActivityFee(readActivityKind(item, index)));
+}
+
+/** Keeps a known activity kind and refuses an unknown wire value. */
+function readActivityKind(item: ActivityItem, index: number): ActivityItem {
+  if (item.kind === "payment" || item.kind === "off_ramp_fee") return item;
+  throw new Error(`activity[${index}].kind: expected payment or off_ramp_fee`);
 }
 
 /** `item`, with its `fee` set to `null` when the list does not have the wire shape of {@link ActivityFeeLeg}. */

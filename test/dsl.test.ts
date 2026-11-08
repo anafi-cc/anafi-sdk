@@ -1,12 +1,22 @@
 import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
-import { documentWithNotificationEmail, singleRuleDocument, splitDocument } from "../src/document";
+import { documentWithNotificationEmail, readFeesMethod, singleRuleDocument, splitDocument } from "../src/document";
 import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, FORM_NOTIFY_MESSAGES, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
 import { ANY_WATCHED_TOKEN } from "../src/types";
 import type { DcaForm, Hex, OnChainDsl, RoutingForm, RoutingToken, SwapForm } from "../src/types";
+
+const ROUTING: RoutingForm = {
+  ruleName: "route_incoming",
+  notifyByEmail: false,
+  token: "USDC",
+  condition: { kind: "any" },
+  recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" }],
+};
+
+const USDC_FEES = { type: "fixed_token", token: "USDC" } as const;
 
 describe("dslCommitment", () => {
   it("matches the Rust vector", () => {
@@ -16,6 +26,18 @@ describe("dslCommitment", () => {
 });
 
 describe("buildRoutingDsl", () => {
+  it("writes and reads a non-native fee method", () => {
+    const yaml = buildRoutingDsl(ROUTING, USDC_FEES);
+    expect(yaml).toMatch(/^global:\n  fees_method:\n    type: fixed_token\n    token: USDC\nrules:\n/);
+    expect(readFeesMethod(yaml)).toEqual(USDC_FEES);
+    expect(parseRoutingDsl(yaml, "ETH")).toEqual(ROUTING);
+  });
+
+  it("omits the native default", () => {
+    expect(buildRoutingDsl(ROUTING)).not.toContain("fees_method");
+    expect(readFeesMethod(buildRoutingDsl(ROUTING))).toBeNull();
+  });
+
   it("emits an any-amount rule as an open-upper range naming the token, not a value-less trigger", () => {
     // A value-less `incoming_tx` watches every token the chain carries, not
     // only the selected token. "Any amount" must name the token through

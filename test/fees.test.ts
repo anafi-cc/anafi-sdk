@@ -9,7 +9,7 @@ const TREASURY: Hex = "0x2222222222222222222222222222222222222222";
 const USDC: Hex = "0x3333333333333333333333333333333333333333";
 const EURC: Hex = "0x4444444444444444444444444444444444444444";
 const USDC_FLOOR = { token: "USDC", tokenAddress: USDC, amountRaw: "200000" };
-const FEES_ON = { feesOn: true, treasury: TREASURY, bps: 20, floorUsdCents: 20, floors: [USDC_FLOOR] };
+const FEES_ON = { feesOn: true, treasury: TREASURY, bps: 20, floorUsdCents: 20, floors: [USDC_FLOOR], feeTokens: ["ETH", "USDC"], observedAt: 1_700_000_000 };
 
 function answering(body: unknown, status = 200) {
   return vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
@@ -25,8 +25,25 @@ describe("fetchFeeTerms", () => {
   it("drops a floor in a token no form names, and keeps no term while fees are off", async () => {
     const withEurc = { ...FEES_ON, floors: [{ token: "EURC", tokenAddress: EURC, amountRaw: "200000" }, USDC_FLOOR] };
     await expect(fetchFeeTerms(BACKEND, answering(withEurc) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
-    const feesOff = { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [] };
+    const feesOff = { ...FEES_ON, feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], observedAt: null };
     await expect(fetchFeeTerms(BACKEND, answering(feesOff) as unknown as typeof fetch)).resolves.toEqual(feesOff);
+  });
+
+  it("reads the new fee fields", async () => {
+    await expect(fetchFeeTerms(BACKEND, answering(FEES_ON) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
+    const off = { ...FEES_ON, feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], observedAt: null };
+    await expect(fetchFeeTerms(BACKEND, answering(off) as unknown as typeof fetch)).resolves.toEqual(off);
+  });
+
+  it.each([
+    { ...FEES_ON, feeTokens: ["USDC", "EURC"] },
+    { ...FEES_ON, feeTokens: ["USDC", "USDC"] },
+    { ...FEES_ON, feeTokens: undefined },
+    { ...FEES_ON, observedAt: -1 },
+    { ...FEES_ON, observedAt: "1700000000" },
+    { ...FEES_ON, observedAt: undefined },
+  ])("refuses bad fee fields", async (body) => {
+    await expect(fetchFeeTerms(BACKEND, answering(body) as unknown as typeof fetch)).rejects.toThrow(/fee terms/);
   });
 
   it("refuses terms that a surface cannot decide with", async () => {

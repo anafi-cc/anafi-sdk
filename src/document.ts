@@ -23,7 +23,23 @@
 
 import { isMap, parse, parseDocument } from "yaml";
 import { canonicalNotificationEmail } from "./notificationEmail";
-import { isNormalLayoutRefusal, normalizeDocument, normalTextWithGlobalString, printTopLevel, readNormalTree, rulesKeyPair, type NormalTree } from "./normalLayout";
+import {
+  isNormalLayoutRefusal,
+  normalizeDocument,
+  normalTextWithGlobalMap,
+  normalTextWithGlobalString,
+  printTopLevel,
+  readNormalTree,
+  rulesKeyPair,
+  type NormalTree,
+} from "./normalLayout";
+import { ROUTING_TOKENS, type RoutingToken } from "./types";
+
+/** Selects one fixed token for all fees in a document. */
+export interface FeesMethod {
+  type: "fixed_token";
+  token: RoutingToken;
+}
 
 /** One rule's slice: its name as the DSL reads it, and its lines — the
  * `  <name>:` line included — as `\n`-terminated normal text. */
@@ -113,20 +129,36 @@ export function singleRuleDocument(rule: DocumentRule): string {
 }
 
 /**
- * The body slice of a builder's single-rule output — the inverse of
- * {@link singleRuleDocument} for text every builder emits (`rules:\n` first,
- * one rule after). This is how a tab turns `buildSwapDsl(form)` into the
- * slice an assembled document carries.
+ * Returns the body slice of a builder's single-rule output. The split keeps
+ * an optional global map outside the body. Throws unless the normal document
+ * has exactly 1 rule.
  */
 export function ruleBodyOfBuilt(yaml: string): string {
-  if (!yaml.startsWith(RULES_HEADER)) throw new Error("not a built single-rule document");
-  return yaml.slice(RULES_HEADER.length);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) throw new Error("not a built single-rule document");
+  return document.rules[0].body;
 }
 
 /** Parses a value from normal text. Normal text quotes every string the engine
  * reads as a string, so the `yaml` library reads the same strings back. */
 function parseNormalTextValue(normalText: string): unknown {
   return parse(normalText, { intAsBigInt: true, stringKeys: true });
+}
+
+/** Reads the document-wide fixed fee token from valid normal text. */
+export function readFeesMethod(yaml: string): FeesMethod | null {
+  const normal = normalizeDocument(yaml);
+  if (!normal.ok) return null;
+  const value = (parseNormalTextValue(normal.text) as { global?: { fees_method?: unknown } } | null)?.global?.fees_method;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (Object.keys(row).length !== 2 || row.type !== "fixed_token" || typeof row.token !== "string") return null;
+  return (ROUTING_TOKENS as readonly string[]).includes(row.token) ? { type: "fixed_token", token: row.token as RoutingToken } : null;
+}
+
+/** Returns the normal document text with `method` set or removed. */
+export function documentWithFeesMethod(yaml: string, method: FeesMethod | null): string {
+  return normalTextWithGlobalMap(yaml, "fees_method", method === null ? null : { type: method.type, token: method.token });
 }
 
 /**

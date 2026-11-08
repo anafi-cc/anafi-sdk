@@ -20,9 +20,9 @@ export interface TokenFeeFloor {
 }
 
 /**
- * `GET /api/fees`: the engine's live fee terms for this network. While fees
- * are off, `treasury`, `bps` and `floorUsdCents` are `null` and `floors` is
- * empty. While fees are on, all 3 are set.
+ * `GET /api/fees`: the engine's live fee terms for this network. `feeTokens`
+ * stays present in all states. When fees are off, `treasury`, `bps`,
+ * `floorUsdCents`, and `observedAt` are `null`, and `floors` is empty.
  */
 export interface FeeTerms {
   feesOn: boolean;
@@ -32,6 +32,10 @@ export interface FeeTerms {
   /** The floor of every leg in US cents, which `floors` gives in each token. */
   floorUsdCents: number | null;
   floors: TokenFeeFloor[];
+  /** The fee tokens this network serves, in server order. */
+  feeTokens: RoutingToken[];
+  /** Unix seconds of the price observation behind `floors`, or `null`. */
+  observedAt: number | null;
 }
 
 /** How long one fee, sponsorship or testing request may take; the backend answers each from one engine call or two. */
@@ -79,6 +83,19 @@ function readFeeWholeNumber(value: unknown, label: string, max: number): number 
   return value;
 }
 
+/** Reads the unique fee tokens that the SDK can route. */
+function readFeeTokens(value: unknown): RoutingToken[] {
+  if (!Array.isArray(value)) throw new Error("fee terms feeTokens: expected an array");
+  const tokens = value.map((token, index) => {
+    if (typeof token !== "string" || !(ROUTING_TOKENS as readonly string[]).includes(token)) {
+      throw new Error(`fee terms feeTokens[${index}]: expected a known token`);
+    }
+    return token as RoutingToken;
+  });
+  if (new Set(tokens).size !== tokens.length) throw new Error("fee terms feeTokens: expected unique tokens");
+  return tokens;
+}
+
 /**
  * Reads the floors that a form can name. A row in a token outside
  * {@link ROUTING_TOKENS} (EURC, which no form offers) is dropped. A row of
@@ -98,17 +115,21 @@ function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
   return floors;
 }
 
-/** `GET /api/fees`, read rather than cast: fees on with a missing term refuses the answer. */
+/** Reads `GET /api/fees` without a cast. A missing or malformed field refuses the answer. */
 export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch): Promise<FeeTerms> {
   const body = responseRecord(await requestBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
+  const feeTokens = readFeeTokens(body.feeTokens);
+  const observedAt = body.observedAt === null ? null : readFeeWholeNumber(body.observedAt, "fee terms observedAt", Number.MAX_SAFE_INTEGER);
   if (typeof body.feesOn !== "boolean") throw new Error("fee terms feesOn: expected a boolean");
-  if (!body.feesOn) return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [] };
+  if (!body.feesOn) return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], feeTokens, observedAt };
   return {
     feesOn: true,
     treasury: readFeeAddress(body.treasury, "fee terms treasury"),
     bps: readFeeWholeNumber(body.bps, "fee terms bps", BPS_IN_WHOLE),
     floorUsdCents: readFeeWholeNumber(body.floorUsdCents, "fee terms floorUsdCents", Number.MAX_SAFE_INTEGER),
     floors: readTokenFeeFloors(body.floors),
+    feeTokens,
+    observedAt,
   };
 }
 
