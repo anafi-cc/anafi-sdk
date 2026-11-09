@@ -258,8 +258,8 @@ export interface RoutingRecipient {
  * fixed instant.
  *
  * `atTime` exists because the DSL has no manual trigger — the whole trigger
- * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`
- * (`core/dsl/docs/dsl_spec.schema`), which is exactly what the engine's fold
+ * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`/
+ * `price_crossed` (`core/dsl/docs/dsl_spec.schema`), which is exactly what the engine's fold
  * builds fires for (`core/engine/src/fold.rs`) — so "swap now" is
  * expressed as a one-shot `at_fixed_time` a moment in the future. The
  * timestamp is the RFC-3339 text the DSL carries verbatim (validated at build
