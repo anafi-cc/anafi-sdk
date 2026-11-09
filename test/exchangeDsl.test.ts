@@ -319,7 +319,7 @@ describe("parseDcaDsl", () => {
   });
 });
 
-describe("limit", () => {
+describe("buildLimitDsl and parseLimitDsl", () => {
   const LIMIT: LimitForm = {
     ruleName: "dapp_limit_5afe04",
     trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },

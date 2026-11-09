@@ -31,8 +31,8 @@ import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type DcaSchedule, type PriceTr
 export type BuilderTriggerSource = "transfer" | "schedule" | "price";
 
 /**
- * The trigger of a Builder rule. Every half is kept whatever
- * {@link source} says, so a switch back restores the half that was set.
+ * The trigger of a Builder rule. Every part is kept whatever
+ * {@link source} says, so a switch back restores the part that was set.
  */
 export interface BuilderTrigger {
   source: BuilderTriggerSource;
@@ -124,7 +124,7 @@ function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
   return { token: native, direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
 }
 
-/** Reads the trigger of a Builder rule, or returns `null`. Each half that the
+/** Reads the trigger of a Builder rule, or returns `null`. Each part that the
  * rule does not use holds a placeholder: `native` with `any`,
  * {@link PLACEHOLDER_SCHEDULE}, or {@link buildPlaceholderPriceTrigger}. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
@@ -178,7 +178,7 @@ function parseBuilderActions(actionLines: string[]): BuilderAction[] | null {
  * representation. The parser accepts normal text from `normalLayout.ts`, and
  * only a document that {@link buildBuilderDsl} reproduces byte for byte.
  *
- * The returned form can differ from the source form. Each trigger half that
+ * The returned form can differ from the source form. Each trigger part that
  * the rule does not use holds a placeholder: `native` with the `any`
  * condition, a `once` schedule with no instant, or a price trigger on
  * `native` with no level. `native` is also the token

@@ -382,7 +382,7 @@ export type DcaSchedule = Pick<DcaForm, "cadence" | "timezone" | "startAt" | "ex
 
 /**
  * Everything the Limit order form collects: sell `amount` of `fromToken` for
- * `toToken` once `trigger` fires, until `expiresAt` — or until revoked, when
+ * `toToken` each time `trigger` fires, until `expiresAt` — or until revoked, when
  * no end is set.
  */
 export interface LimitForm {
