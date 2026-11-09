@@ -12,7 +12,8 @@ import {
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { dcaScheduleRuleFields, exchangeAction, parseDcaSchedule, parseExchangeAction, parseSingleRuleName } from "./exchangeDsl";
 import { printRuleDocument, type DslMap } from "./normalLayout";
-import type { DcaSchedule, RoutingCondition, RoutingRecipient, RoutingToken, SwapForm } from "./types";
+import { parsePriceCrossedTrigger, priceCrossedTriggerMap } from "./priceTriggerDsl";
+import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type DcaSchedule, type PriceTrigger, type RoutingCondition, type RoutingRecipient, type RoutingToken, type SwapForm } from "./types";
 
 /**
  * The Builder rule as DSL YAML: one trigger, then any number of action
@@ -25,11 +26,12 @@ import type { DcaSchedule, RoutingCondition, RoutingRecipient, RoutingToken, Swa
  * that accepts a document only when the builder reproduces it byte for byte.
  */
 
-/** What fires a Builder rule: an incoming transfer or a schedule. */
-export type BuilderTriggerSource = "transfer" | "schedule";
+/** What fires a Builder rule: an incoming transfer, a schedule, or a token's
+ * price crossing a level. */
+export type BuilderTriggerSource = "transfer" | "schedule" | "price";
 
 /**
- * The trigger of a Builder rule. Both halves are kept whatever
+ * The trigger of a Builder rule. Every half is kept whatever
  * {@link source} says, so a switch back restores the half that was set.
  */
 export interface BuilderTrigger {
@@ -40,6 +42,8 @@ export interface BuilderTrigger {
   transfer: { condition: RoutingCondition; token: RoutingToken };
   /** The schedule, as the DCA form holds it. */
   schedule: DcaSchedule;
+  /** The price level whose cross fires the rule. */
+  price: PriceTrigger;
 }
 
 /** A block that pays one or more payees, on chain or to bank accounts. */
@@ -76,6 +80,7 @@ export interface BuilderForm {
 /** The trigger map that `trigger` emits; a schedule emits only its trigger here. */
 function builderTriggerMap(trigger: BuilderTrigger): DslMap {
   if (trigger.source === "schedule") return dcaScheduleRuleFields(trigger.schedule);
+  if (trigger.source === "price") return { trigger: priceCrossedTriggerMap(trigger.price) };
   const { condition, token } = trigger.transfer;
   return { trigger: condition.kind === "anyTx" ? { type: "incoming_tx" } : { type: "incoming_tx", value: valueRangeText(condition, token) } };
 }
@@ -92,7 +97,8 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  *
  * An incoming-transfer trigger emits the `incoming_tx` trigger that Routing
  * emits: a `value` range from {@link valueRangeText}, or none under `anyTx`.
- * A schedule emits {@link dcaScheduleRuleFields}.
+ * A schedule emits {@link dcaScheduleRuleFields}, and a price source emits
+ * `priceCrossedTriggerMap`'s `price_crossed` trigger.
  *
  * Each block emits its actions in block order. A Send block emits
  * {@link payeeActions}, and a Swap block emits one `exchange`. Under
@@ -109,20 +115,31 @@ export function buildBuilderDsl(form: BuilderForm, feesMethod?: FeesMethod): str
   return printRuleDocument(form.ruleName, { ...builderTriggerMap(form.trigger), actions }, global);
 }
 
-/** The placeholder schedule of a Builder rule that an incoming transfer fires. */
+/** The placeholder schedule of a Builder rule that a schedule does not fire. */
 const PLACEHOLDER_SCHEDULE: DcaSchedule = { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" };
 
-/** Reads the trigger of a Builder rule, or returns `null`. The half that the
- * rule does not use holds a placeholder: `native` with `any`, or
- * {@link PLACEHOLDER_SCHEDULE}. */
+/** The placeholder price trigger of a Builder rule that a price does not
+ * fire: no level, on `native`. */
+function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
+  return { token: native, direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
+}
+
+/** Reads the trigger of a Builder rule, or returns `null`. Each half that the
+ * rule does not use holds a placeholder: `native` with `any`,
+ * {@link PLACEHOLDER_SCHEDULE}, or {@link buildPlaceholderPriceTrigger}. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
+  const transferPlaceholder: BuilderTrigger["transfer"] = { condition: { kind: "any" }, token: native };
+  if (triggerLines.some((l) => /^\s*type:\s*price_crossed\s*$/.test(l))) {
+    const price = parsePriceCrossedTrigger(triggerLines);
+    return price === null ? null : { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
+  }
   if (triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) {
     const read = parseRoutingTrigger(triggerLines, native);
     if (read === null || read.condition.kind === "atTime") return null;
-    return { source: "transfer", transfer: { condition: read.condition, token: read.token }, schedule: PLACEHOLDER_SCHEDULE };
+    return { source: "transfer", transfer: { condition: read.condition, token: read.token }, schedule: PLACEHOLDER_SCHEDULE, price: buildPlaceholderPriceTrigger(native) };
   }
   const schedule = parseDcaSchedule(triggerLines, tailLines);
-  return schedule === null ? null : { source: "schedule", transfer: { condition: { kind: "any" }, token: native }, schedule };
+  return schedule === null ? null : { source: "schedule", transfer: transferPlaceholder, schedule, price: buildPlaceholderPriceTrigger(native) };
 }
 
 /**
@@ -161,9 +178,10 @@ function parseBuilderActions(actionLines: string[]): BuilderAction[] | null {
  * representation. The parser accepts normal text from `normalLayout.ts`, and
  * only a document that {@link buildBuilderDsl} reproduces byte for byte.
  *
- * The returned form can differ from the source form. The trigger half that
+ * The returned form can differ from the source form. Each trigger half that
  * the rule does not use holds a placeholder: `native` with the `any`
- * condition, or a `once` schedule with no instant. `native` is also the token
+ * condition, a `once` schedule with no instant, or a price trigger on
+ * `native` with no level. `native` is also the token
  * of an `anyTx` trigger. A `once` schedule reads in UTC. Adjacent Send blocks
  * merge as {@link parseBuilderActions} says.
  */

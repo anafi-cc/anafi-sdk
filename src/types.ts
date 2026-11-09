@@ -380,6 +380,39 @@ export interface DcaForm {
  * first execution and the optional end. */
 export type DcaSchedule = Pick<DcaForm, "cadence" | "timezone" | "startAt" | "expiresAt">;
 
+/** Which side of a `price_crossed` level is the on side: `above` is on at a
+ * price at or over the level, `below` at a price at or under it. */
+export type PriceDirection = "above" | "below";
+
+/**
+ * A `price_crossed` trigger (`core/dsl/docs/dsl_spec.schema`): the rule fires
+ * when the USD price of `token` crosses `priceUsd` in `direction` and stays on
+ * that side for `holdSeconds`. A cross less than `cooldownSeconds` after the
+ * last fire starts no hold.
+ */
+export interface PriceTrigger {
+  token: RoutingToken;
+  direction: PriceDirection;
+  /** The level in US dollars, as typed: a decimal text that `isPriceUsdText`
+   * (`priceTriggerDsl.ts`) accepts once the form is complete. */
+  priceUsd: string;
+  /** One of {@link PRICE_TRIGGER_HOLD_SECONDS}. */
+  holdSeconds: number;
+  /** One of {@link PRICE_TRIGGER_COOLDOWN_SECONDS}. */
+  cooldownSeconds: number;
+}
+
+/** The cooldown that makes a price trigger fire once: 100 years, which no
+ * second cross can outlast. */
+export const PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS = 3_153_600_000;
+
+/** The hold durations a price trigger offers, in seconds, in display order. */
+export const PRICE_TRIGGER_HOLD_SECONDS: readonly number[] = [0, 60, 300, 900, 3600, 86400];
+
+/** The cooldowns a price trigger offers, in seconds, in display order: the
+ * one-shot cooldown first, then none, then the durations. */
+export const PRICE_TRIGGER_COOLDOWN_SECONDS: readonly number[] = [PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, 0, 3600, 86400, 604800];
+
 /**
  * Defines the values that the Routing form collects.
  *

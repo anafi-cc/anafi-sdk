@@ -14,6 +14,7 @@ export * from "./dsl";
 export * from "./document";
 export * from "./exchangeDsl";
 export * from "./builderDsl";
+export * from "./priceTriggerDsl";
 export * from "./seal";
 export * from "./channel";
 export * from "./recover";
@@ -27,6 +28,7 @@ export * from "./generateDsl";
 export * from "./client";
 export * from "./backendErrors";
 export {
+  DslNumberText,
   normalizeDocument,
   normalTextWithGlobalMap,
   printRuleDocument,

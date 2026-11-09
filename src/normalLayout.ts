@@ -29,13 +29,21 @@ export type DocumentNormalization = { ok: true; text: string } | { ok: false; re
 export type PlainScalarKind = "null" | "bool" | "int" | "float" | "string";
 
 /** A value a builder hands {@link printRuleDocument}: a string, a safe
- * integer, a list, or a map whose keys are in the order the builder wants
- * them. */
-export type DslValue = string | number | readonly DslValue[] | DslMap;
+ * integer, a number as its decimal text ({@link DslNumberText}), a list, or a
+ * map whose keys are in the order the builder wants them. */
+export type DslValue = string | number | DslNumberText | readonly DslValue[] | DslMap;
 
 /** A map of {@link DslValue}s. */
 export interface DslMap {
   readonly [key: string]: DslValue;
+}
+
+/** A number a builder hands {@link printRuleDocument} as its source text,
+ * printed verbatim as a plain scalar: a decimal such as `5000.5`, which no
+ * JavaScript number prints back byte for byte. The printer refuses a text
+ * that `serde_yaml` would not read as an integer or a float. */
+export class DslNumberText {
+  constructor(readonly numberText: string) {}
 }
 
 const U128_MAX = (1n << 128n) - 1n;
@@ -451,15 +459,22 @@ export function normalizeDocument(text: string): DocumentNormalization {
 }
 
 /** A {@link DslValue} as a printable node: strings by the string rule,
- * integers as written, a list of scalars in flow style, maps in
- * {@link RULE_KEY_ORDER}. */
+ * integers as written, a {@link DslNumberText} as its text, a list of scalars
+ * in flow style, maps in {@link RULE_KEY_ORDER}. Throws for a
+ * {@link DslNumberText} that `serde_yaml` reads as neither an integer nor a
+ * float. */
 function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
   if (typeof value === "string") return printedScalar(stringText(value));
   if (typeof value === "number") return printedScalar(String(value));
+  if (value instanceof DslNumberText) {
+    const kind = serdePlainScalarKind(value.numberText);
+    if (kind !== "int" && kind !== "float") throw new Error(`"${value.numberText}" is not a number serde_yaml reads`);
+    return printedScalar(value.numberText);
+  }
   if (Array.isArray(value)) {
     const seq = new YAMLSeq();
     seq.items = value.map(nodeOfValue);
-    seq.flow = value.every((item) => typeof item === "string" || typeof item === "number");
+    seq.flow = value.every((item) => typeof item === "string" || typeof item === "number" || item instanceof DslNumberText);
     return seq;
   }
   const map = new YAMLMap();

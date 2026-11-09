@@ -3,7 +3,7 @@ import { buildBuilderDsl, parseBuilderDsl, type BuilderAction, type BuilderForm 
 import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl } from "../src/exchangeDsl";
 import { readFeesMethod } from "../src/document";
-import type { Hex } from "../src/types";
+import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type Hex, type PriceTrigger } from "../src/types";
 
 const PAYEE_A = "0x1111111111111111111111111111111111111111" as Hex;
 const PAYEE_B = "0x2222222222222222222222222222222222222222" as Hex;
@@ -13,18 +13,31 @@ const SAVINGS = { iban: "GB82WEST12345698765432", holder: { kind: "company" as c
 const SEND_60_TO_A: BuilderAction = { kind: "send", recipients: [{ destination: PAYEE_A, amount: "60", amountUnit: "percent" }] };
 const SEND_40_TO_B: BuilderAction = { kind: "send", recipients: [{ destination: PAYEE_B, amount: "40", amountUnit: "percent" }] };
 
-/** Any USDC fires the rule; the schedule half is the placeholder the reader fills in. */
+/** The price half the reader fills in for `ETH` when a price does not fire the rule. */
+const NO_PRICE_ON_ETH: PriceTrigger = { token: "ETH", direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
+
+/** Any USDC fires the rule; the other halves are the placeholders the reader fills in. */
 const ON_USDC: BuilderForm["trigger"] = {
   source: "transfer",
   transfer: { condition: { kind: "any" }, token: "USDC" },
   schedule: { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" },
+  price: NO_PRICE_ON_ETH,
 };
 
-/** A daily schedule; the transfer half is the placeholder the reader fills in for `ETH`. */
+/** A daily schedule; the other halves are the placeholders the reader fills in for `ETH`. */
 const DAILY: BuilderForm["trigger"] = {
   source: "schedule",
   transfer: { condition: { kind: "any" }, token: "ETH" },
   schedule: { cadence: "daily", timezone: "Europe/Berlin", startAt: "2026-12-01T08:00:00.000Z", expiresAt: "2027-01-01T08:00:00.000Z" },
+  price: NO_PRICE_ON_ETH,
+};
+
+/** ETH above $5,000 for 5 minutes, once; the other halves are the placeholders the reader fills in for `ETH`. */
+const ETH_ABOVE_5000: BuilderForm["trigger"] = {
+  source: "price",
+  transfer: { condition: { kind: "any" }, token: "ETH" },
+  schedule: { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" },
+  price: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
 };
 
 const SPLIT: BuilderForm = { ruleName: "split", trigger: ON_USDC, actions: [SEND_60_TO_A, SEND_40_TO_B], notifyByEmail: false };
@@ -84,6 +97,24 @@ describe("buildBuilderDsl", () => {
     expect(yaml).toMatch(/value: "trigger\.value \* 40%"\n {6}- type: notify\n {8}channel: email\n {8}message: "Your Builder automation fired\."\n$/);
     expect(readFeesMethod(yaml)).toEqual({ type: "fixed_token", token: "USDC" });
   });
+
+  it("emits the price_crossed trigger under the price source, and no bounds", () => {
+    const yaml = buildBuilderDsl({ ...SPLIT, trigger: ETH_ABOVE_5000, actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }] });
+    expect(yaml).toBe(`rules:
+  split:
+    trigger:
+      type: price_crossed
+      token: ETH
+      direction: above
+      price_usd: 5000
+      hold_seconds: 300
+      cooldown_seconds: 3153600000
+    actions:
+      - type: exchange
+        in: "1 ETH"
+        out: USDC
+`);
+  });
 });
 
 describe("parseBuilderDsl", () => {
@@ -111,6 +142,8 @@ describe("parseBuilderDsl", () => {
       { ...SPLIT, trigger: DAILY, actions: [{ kind: "swap", amount: "100", amountUnit: "USDC", toToken: "WBTC" }, { kind: "send", recipients: [{ destination: PAYEE_A, amount: "5", amountUnit: "USDC" }] }] },
       { ...SPLIT, trigger: { ...DAILY, schedule: { ...DAILY.schedule, cadence: "weekly", expiresAt: "" } }, actions: [SEND_60_TO_A] },
       { ...SPLIT, trigger: { ...DAILY, schedule: { cadence: "once", timezone: "UTC", startAt: "2026-12-01T08:00:00.000Z", expiresAt: "" } }, actions: [SEND_60_TO_A] },
+      { ...SPLIT, trigger: ETH_ABOVE_5000, actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }], notifyByEmail: true },
+      { ...SPLIT, trigger: { ...ETH_ABOVE_5000, price: { token: "USDC.e", direction: "below", priceUsd: "0.9995", holdSeconds: 0, cooldownSeconds: 86400 } }, actions: [SEND_60_TO_A] },
     ];
     for (const form of forms) {
       expect(parseBuilderDsl(buildBuilderDsl(form), "ETH")).toEqual(form);
@@ -140,5 +173,12 @@ describe("parseBuilderDsl", () => {
     expect(parseBuilderDsl(`${yaml}      - type: notify\n        channel: telegram\n        message: "hi"\n`, "ETH")).toBeNull();
     expect(parseBuilderDsl(yaml.replace("      type: incoming_tx\n", `      type: incoming_tx\n      from: "${PAYEE_B}"\n`), "ETH")).toBeNull();
     expect(parseBuilderDsl(yaml.replace('      type: incoming_tx\n      value: "0.. USDC"\n', "      type: periodic\n      interval_secs: 3600\n"), "ETH")).toBeNull();
+  });
+
+  it("refuses a price trigger with rule bounds or a level the form cannot hold", () => {
+    const yaml = buildBuilderDsl({ ...SPLIT, trigger: ETH_ABOVE_5000 });
+    expect(parseBuilderDsl(`${yaml}    expiry: "2027-01-01T00:00:00Z"\n`, "ETH")).toBeNull();
+    expect(parseBuilderDsl(yaml.replace("price_usd: 5000", "price_usd: 5000.50"), "ETH")).toBeNull();
+    expect(parseBuilderDsl(buildBuilderDsl({ ...SPLIT, trigger: { ...ETH_ABOVE_5000, price: { ...ETH_ABOVE_5000.price, priceUsd: "" } } }), "ETH")).toBeNull();
   });
 });

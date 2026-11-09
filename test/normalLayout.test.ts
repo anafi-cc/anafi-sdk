@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDocument, printRuleDocument } from "../src";
+import { DslNumberText, normalizeDocument, printRuleDocument } from "../src";
 import { normalTextWithGlobalMap, normalTextWithGlobalString, serdePlainScalarKind } from "../src/normalLayout";
 
 /** Returns the normal text of `text` and fails the test if normalization refuses it. */
@@ -384,6 +384,15 @@ describe("printRuleDocument", () => {
     start: "2027-01-04T09:00:00.000Z"
 `);
     expect(normalizeDocumentOrFail(text)).toBe(text);
+  });
+
+  it("prints a number text verbatim as a plain scalar, and refuses one serde_yaml reads as no number", () => {
+    const rule = (level: string) => ({ trigger: { type: "price_crossed", price_usd: new DslNumberText(level) } });
+    const text = printRuleDocument("r", rule("5000.5"));
+    expect(text).toBe("rules:\n  r:\n    trigger:\n      type: price_crossed\n      price_usd: 5000.5\n");
+    expect(normalizeDocumentOrFail(text)).toBe(text);
+    expect(printRuleDocument("r", rule("12"))).toContain("price_usd: 12\n");
+    for (const notNumber of ["", "05", "abc", "null", "1.2.3"]) expect(() => printRuleDocument("r", rule(notNumber))).toThrow();
   });
 });
 
