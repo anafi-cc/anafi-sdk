@@ -290,6 +290,7 @@ describe("parseRoutingDsl", () => {
   it.each<RoutingForm>([
     { ruleName: "route_incoming", notifyByEmail: false, token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] },
     { ruleName: "route_incoming", notifyByEmail: false, token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "5", amountUnit: "ETH" }] },
+    { ruleName: "large_inflows", notifyByEmail: false, token: "USDC", condition: { kind: "above", min: "1000" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }] },
     { ruleName: "savings", notifyByEmail: false, token: "USDC", condition: { kind: "below", max: "100" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }] },
     { ruleName: "route_incoming", notifyByEmail: false, token: "ETH", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "0.5", amountUnit: "ETH" }] },
     // Several payees — `send_batch`, which the engine redeems atomically.

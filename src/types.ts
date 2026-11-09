@@ -57,12 +57,14 @@ export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Ne
  *   anything, and it is what {@link ANY_WATCHED_TOKEN} answers for.
  * - `any` is the open-upper range `0.. <TOKEN>` (`ValueRange::OpenHi`) — any
  *   amount, but of a *named* token.
+ * - `above` is the open-upper range `<min>.. <TOKEN>` with a positive `min`,
+ *   also `ValueRange::OpenHi`.
  * - `below` is `ValueRange::OpenLo`, `between` is `ValueRange::Bounded`.
  *
  * The DSL also has an exact-value shape (`Exact`), which this form doesn't
  * surface.
  */
-export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "below"; max: string } | { kind: "between"; min: string; max: string };
+export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "above"; min: string } | { kind: "below"; max: string } | { kind: "between"; min: string; max: string };
 
 /**
  * A token symbol that a Routing rule can name. This type is the on-chain

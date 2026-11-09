@@ -382,6 +382,8 @@ export function parseValueRangeText(text: string): { condition: RoutingCondition
   const [, bounds, token] = named;
 
   if (bounds === "0..") return { condition: { kind: "any" }, token: token as RoutingToken };
+  const above = bounds.match(/^([\d.]+)\.\.$/);
+  if (above) return { condition: { kind: "above", min: above[1] }, token: token as RoutingToken };
   const below = bounds.match(/^\.\.([\d.]+)$/);
   if (below) return { condition: { kind: "below", max: below[1] }, token: token as RoutingToken };
   const between = bounds.match(/^([\d.]+)\.\.([\d.]+)$/);
@@ -392,6 +394,7 @@ export function parseValueRangeText(text: string): { condition: RoutingCondition
 /** Formats the value range and token for a condition that names a token. */
 export function valueRangeText(c: RoutingCondition, token: RoutingToken): string {
   if (c.kind === "any") return `0.. ${token}`;
+  if (c.kind === "above") return `${c.min}.. ${token}`;
   if (c.kind === "below") return `..${c.max} ${token}`;
   if (c.kind === "between") return `${c.min}..${c.max} ${token}`;
   // `anyTx` emits no range at all; callers must not reach here.
