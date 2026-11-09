@@ -92,9 +92,7 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  *
  * An incoming-transfer trigger emits the `incoming_tx` trigger that Routing
  * emits: a `value` range from {@link valueRangeText}, or none under `anyTx`.
- * A schedule emits {@link dcaScheduleRuleFields}: a one-instant
- * `at_fixed_time` for `once`, else a `calendar` trigger with `start:` and the
- * optional `expiry:`.
+ * A schedule emits {@link dcaScheduleRuleFields}.
  *
  * Each block emits its actions in block order. A Send block emits
  * {@link payeeActions}, and a Swap block emits one `exchange`. Under
