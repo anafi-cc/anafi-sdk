@@ -66,7 +66,7 @@ export interface BuilderForm {
   ruleName: string;
   trigger: BuilderTrigger;
   /** The action blocks, in the order the rule lists them. How the engine runs
-   * them is in `frontend/webapp/AGENTS.md`'s Builder entry. */
+   * them is in `frontend/webapp/src/builder/AGENTS.md`. */
   actions: BuilderAction[];
   /** Whether the rule emails its account's inbox each time it fires — see
    * {@link RoutingForm.notifyByEmail}. */
