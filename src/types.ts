@@ -321,15 +321,17 @@ export interface SwapForm {
 export const SWAP_PIVOT_TOKEN: RoutingToken = "USDG";
 
 /**
- * Defines how often the rule fires. Each value maps to a calendar schedule
- * anchored on the first execution's wall clock. Every schedule carries a day
- * filter. Hourly schedules use `*:MM` as the time of day. Other schedules use
- * `HH:MM`. See {@link buildDcaDsl} for the emitted schedule.
+ * Defines how often the rule fires. `once` fires one time, at the first
+ * execution, as a one-shot `at_fixed_time` trigger. Every other value maps to
+ * a calendar schedule anchored on the first execution's wall clock, and each
+ * such schedule carries a day filter. Hourly schedules use `*:MM` as the time
+ * of day. Other schedules use `HH:MM`. See {@link buildDcaDsl} for the
+ * emitted schedule.
  */
-export type DcaCadence = "hourly" | "daily" | "weekly" | "monthly";
+export type DcaCadence = "once" | "hourly" | "daily" | "weekly" | "monthly";
 
 /** Provides the DCA cadence values in display order. */
-export const DCA_CADENCES: readonly DcaCadence[] = ["hourly", "daily", "weekly", "monthly"];
+export const DCA_CADENCES: readonly DcaCadence[] = ["once", "hourly", "daily", "weekly", "monthly"];
 
 /**
  * Everything the DCA form collects: spend `amount` of `fromToken` for

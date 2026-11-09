@@ -234,6 +234,14 @@ describe("parseDcaDsl", () => {
     expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
   });
 
+  it("writes once as a one-shot at the first execution, with no bounds, and reads it back", () => {
+    const form: DcaForm = { ...DAILY_DCA, cadence: "once", timezone: "UTC", expiresAt: "" };
+    const yaml = buildDcaDsl({ ...form, expiresAt: "2026-12-31T22:59:59.000Z" });
+    expect(yaml).toContain(`      type: at_fixed_time\n      timestamps: ["${DAILY_DCA.startAt}"]`);
+    expect(yaml).not.toMatch(/start:|expiry:|calendar/);
+    expect(parseDcaDsl(yaml)).toEqual(form);
+  });
+
   it("declines the periodic hourly rule an earlier build of this form emitted", () => {
     // Real DSL and a real hourly exchange, but on the engine's own grid
     // minute rather than the start's — shown read-only rather than re-read as
