@@ -1,0 +1,194 @@
+import {
+  actionLinesWithoutNotify,
+  emailNotifyAction,
+  FORM_NOTIFY_MESSAGES,
+  parsePayeeActionItem,
+  parseRoutingTrigger,
+  payeeActions,
+  splitActionItems,
+  tokenAmountOrShareText,
+  valueRangeText,
+} from "./dsl";
+import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
+import { dcaScheduleRuleFields, exchangeAction, parseDcaSchedule, parseExchangeAction, parseSingleRuleName } from "./exchangeDsl";
+import { printRuleDocument, type DslMap } from "./normalLayout";
+import type { DcaSchedule, RoutingCondition, RoutingRecipient, RoutingToken, SwapForm } from "./types";
+
+/**
+ * The Builder rule as DSL YAML: one trigger, then any number of action
+ * blocks in order, then the optional email.
+ *
+ * Every part comes from the builder that another form uses for the same
+ * part, and the whole rule prints through `printRuleDocument`, so a Builder
+ * rule and the matching Routing, Swap or DCA rule are the same bytes. The
+ * reader follows the contract of `dsl.ts`: a line reader over normal text
+ * that accepts a document only when the builder reproduces it byte for byte.
+ */
+
+/** What fires a Builder rule: an incoming transfer or a schedule. */
+export type BuilderTriggerSource = "transfer" | "schedule";
+
+/**
+ * The trigger of a Builder rule. Both halves are kept whatever
+ * {@link source} says, so a switch back restores the half that was set.
+ */
+export interface BuilderTrigger {
+  source: BuilderTriggerSource;
+  /** The incoming-transfer condition and the token its range names, as the
+   * Routing form holds them ({@link RoutingForm.condition},
+   * {@link RoutingForm.token}). `anyTx` ignores `token`. */
+  transfer: { condition: RoutingCondition; token: RoutingToken };
+  /** The schedule, as the DCA form holds it. */
+  schedule: DcaSchedule;
+}
+
+/** A block that pays one or more payees, on chain or to bank accounts. */
+export interface BuilderSendAction {
+  kind: "send";
+  /** The payees, in row order. A valid block contains at least one. */
+  recipients: RoutingRecipient[];
+}
+
+/** A block that sells an amount, or a share of the incoming transfer, for
+ * another token at market. The fields mean what they mean on {@link SwapForm}. */
+export interface BuilderSwapAction extends Pick<SwapForm, "amount" | "amountUnit" | "toToken"> {
+  kind: "swap";
+}
+
+/** One action block of a Builder rule. */
+export type BuilderAction = BuilderSendAction | BuilderSwapAction;
+
+/** The kind of a {@link BuilderAction}. */
+export type BuilderActionKind = BuilderAction["kind"];
+
+/** Everything the Builder form collects. */
+export interface BuilderForm {
+  ruleName: string;
+  trigger: BuilderTrigger;
+  /** The action blocks, in the order the rule runs them. The engine runs each
+   * action on its own, so one that fails does not undo the ones before it. */
+  actions: BuilderAction[];
+  /** Whether the rule emails its account's inbox each time it fires — see
+   * {@link RoutingForm.notifyByEmail}. */
+  notifyByEmail: boolean;
+}
+
+/** The trigger map that `trigger` emits; a schedule emits only its trigger here. */
+function builderTriggerMap(trigger: BuilderTrigger): DslMap {
+  if (trigger.source === "schedule") return dcaScheduleRuleFields(trigger.schedule);
+  const { condition, token } = trigger.transfer;
+  return { trigger: condition.kind === "anyTx" ? { type: "incoming_tx" } : { type: "incoming_tx", value: valueRangeText(condition, token) } };
+}
+
+/** The actions that one block emits: {@link payeeActions} for a Send block,
+ * one {@link exchangeAction} for a Swap block. */
+function builderActionMaps(action: BuilderAction): DslMap[] {
+  if (action.kind === "send") return payeeActions(action.recipients);
+  return [exchangeAction(tokenAmountOrShareText(action.amount, action.amountUnit), action.toToken)];
+}
+
+/**
+ * Builds the Builder rule as DSL YAML.
+ *
+ * An incoming-transfer trigger emits the `incoming_tx` trigger that Routing
+ * emits: a `value` range from {@link valueRangeText}, or none under `anyTx`.
+ * A schedule emits {@link dcaScheduleRuleFields}: a one-instant
+ * `at_fixed_time` for `once`, else a `calendar` trigger with `start:` and the
+ * optional `expiry:`.
+ *
+ * Each block emits its actions in block order. A Send block emits
+ * {@link payeeActions}, and a Swap block emits one `exchange`. Under
+ * `notifyByEmail`, the actions end with {@link emailNotifyAction} and the
+ * Builder message from {@link FORM_NOTIFY_MESSAGES}. `feesMethod` emits
+ * `global.fees_method`.
+ *
+ * A share under a schedule is emitted as written, and the engine refuses it
+ * (`TriggerValueWithoutIncomingTx`), as for the Routing and Swap forms.
+ */
+export function buildBuilderDsl(form: BuilderForm, feesMethod?: FeesMethod): string {
+  const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.builder)] : [];
+  const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
+  const actions = [...form.actions.flatMap(builderActionMaps), ...notify];
+  return printRuleDocument(form.ruleName, { ...builderTriggerMap(form.trigger), actions }, global);
+}
+
+/** The placeholder schedule of a Builder rule that an incoming transfer fires. */
+const PLACEHOLDER_SCHEDULE: DcaSchedule = { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" };
+
+/** Reads the trigger of a Builder rule, or returns `null`. The half that the
+ * rule does not use holds a placeholder: `native` with `any`, or
+ * {@link PLACEHOLDER_SCHEDULE}. */
+function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
+  if (triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) {
+    const read = parseRoutingTrigger(triggerLines, native);
+    if (read === null || read.condition.kind === "atTime") return null;
+    return { source: "transfer", transfer: { condition: read.condition, token: read.token }, schedule: PLACEHOLDER_SCHEDULE };
+  }
+  const schedule = parseDcaSchedule(triggerLines, tailLines);
+  return schedule === null ? null : { source: "schedule", transfer: { condition: { kind: "any" }, token: native }, schedule };
+}
+
+/**
+ * Reads the action blocks back from the lines of the actions.
+ *
+ * A `send_one` or a `send_batch` starts a Send block. An `off_ramp` joins
+ * the Send block above it, or starts one when the block above is a Swap
+ * block or there is none. An `exchange` is one Swap block. Any other action
+ * returns `null`. Two adjacent Send blocks that make the same bytes as one
+ * read back as one.
+ */
+function parseBuilderActions(actionLines: string[]): BuilderAction[] | null {
+  const items = splitActionItems(actionLines);
+  if (items === null) return null;
+  const actions: BuilderAction[] = [];
+  for (const item of items) {
+    if (item.type === "exchange") {
+      const exchange = parseExchangeAction(item.lines);
+      if (exchange === null) return null;
+      actions.push({ kind: "swap", amount: exchange.amount, amountUnit: exchange.amountUnit, toToken: exchange.out });
+      continue;
+    }
+    const recipients = parsePayeeActionItem(item);
+    if (recipients === null) return null;
+    const above = actions[actions.length - 1];
+    if (item.type === "off_ramp" && above?.kind === "send") above.recipients.push(...recipients);
+    else actions.push({ kind: "send", recipients });
+  }
+  return actions;
+}
+
+/**
+ * Parses a Builder rule from its YAML.
+ *
+ * Returns `null` when the document has no complete Builder form
+ * representation. The parser accepts normal text from `normalLayout.ts`, and
+ * only a document that {@link buildBuilderDsl} reproduces byte for byte.
+ *
+ * The returned form can differ from the source form. The trigger half that
+ * the rule does not use holds a placeholder: `native` with the `any`
+ * condition, or a `once` schedule with no instant. `native` is also the token
+ * of an `anyTx` trigger. A `once` schedule reads in UTC. Adjacent Send blocks
+ * merge as {@link parseBuilderActions} says.
+ */
+export function parseBuilderDsl(yaml: string, native: RoutingToken): BuilderForm | null {
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
+  const ruleName = parseSingleRuleName(lines);
+  if (ruleName === null) return null;
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const triggerLines = lines.slice(0, split);
+  // The actions, then the rule's own `start:`/`expiry:` bounds at the rule's
+  // indent, with the email notify read off first.
+  const { lines: tailLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
+  const boundsAt = tailLines.findIndex((l) => /^ {4}\w+:/.test(l));
+  const actionLines = boundsAt === -1 ? tailLines : tailLines.slice(0, boundsAt);
+
+  const trigger = parseBuilderTrigger(triggerLines, tailLines, native);
+  const actions = parseBuilderActions(actionLines);
+  if (trigger === null || actions === null) return null;
+  const form: BuilderForm = { ruleName, trigger, actions, notifyByEmail };
+  return buildBuilderDsl(form, feesMethod ?? undefined) === yaml ? form : null;
+}

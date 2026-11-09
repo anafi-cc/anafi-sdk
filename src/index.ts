@@ -13,6 +13,7 @@ export * from "./notificationEmail";
 export * from "./dsl";
 export * from "./document";
 export * from "./exchangeDsl";
+export * from "./builderDsl";
 export * from "./seal";
 export * from "./channel";
 export * from "./recover";

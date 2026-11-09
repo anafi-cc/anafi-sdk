@@ -9,7 +9,7 @@ import {
 } from "./dsl";
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
-import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
+import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type DcaSchedule, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
 /**
  * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
@@ -36,7 +36,7 @@ import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type RoutingToken, type 
 /** The one exchange action. `in` carries a space, so it prints in double
  * quotes; `out` is a token symbol, which prints plain unless it carries
  * punctuation (`USDC.e`), as the normal layout prints any string scalar. */
-function exchangeAction(inText: string, out: RoutingToken): DslMap {
+export function exchangeAction(inText: string, out: RoutingToken): DslMap {
   return { type: "exchange", in: inText, out };
 }
 
@@ -86,7 +86,7 @@ export function buildSwapDsl(form: SwapForm, feesMethod?: FeesMethod): string {
 
 /** Returns the name when exactly 1 line matches a two-space-indented word
  * followed by a colon. Returns `null` otherwise. */
-function parseSingleRuleName(lines: string[]): string | null {
+export function parseSingleRuleName(lines: string[]): string | null {
   const ruleNames = lines.map((l) => l.match(/^ {2}(\w+):\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
   return ruleNames.length === 1 ? ruleNames[0][1] : null;
 }
@@ -109,10 +109,10 @@ function parseSwapTrigger(triggerLines: string[]): { trigger: SwapTrigger; token
   return parsed ? { trigger: parsed.condition, token: parsed.token } : null;
 }
 
-/** The action half of both documents here: exactly one action, and it is an
- * `exchange` whose `in` is an amount {@link parseTokenAmountOrShareText} can
- * read and whose `out` is a known symbol. */
-function parseExchangeAction(actionLines: string[]): { amount: string; amountUnit: RoutingToken | "percent"; out: RoutingToken } | null {
+/** Reads lines that hold exactly one action, an `exchange` whose `in` is an
+ * amount {@link parseTokenAmountOrShareText} can read and whose `out` is a
+ * known symbol. Returns `null` for anything else. */
+export function parseExchangeAction(actionLines: string[]): { amount: string; amountUnit: RoutingToken | "percent"; out: RoutingToken } | null {
   if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
   if (!actionLines.some((l) => /^\s*-\s*type:\s*exchange\s*$/.test(l))) return null;
   const inText = actionLines.map((l) => l.match(/^\s*in:\s*"([^"]*)"\s*$/)).find((m) => m);
@@ -231,7 +231,7 @@ const DCA_EVERY_DAY_LINE = `      day_of_week: [${DCA_EVERY_DAY.join(", ")}]`;
 /** Builds the trigger map for one cadence. All cadences use `calendar`, with
  * the day filter and `time_of_day` from the first execution's wall clock.
  * Empty values represent an unreadable schedule. */
-function dcaTrigger(form: DcaForm): DslMap {
+function dcaTrigger(form: Pick<DcaSchedule, "cadence" | "startAt" | "timezone">): DslMap {
   const parts = dcaScheduleParts(form);
   const days: DslMap =
     form.cadence === "weekly"
@@ -251,28 +251,41 @@ function normalisedInstant(at: string): string {
 }
 
 /**
- * The DCA rule as DSL YAML: spend `amount` of `fromToken` for `toToken` on
- * {@link DcaForm.cadence}, from `start:` until `expiry:`, or until revoked
- * when no end is set.
+ * The rule-level fields that `schedule` emits.
  *
  * `once` is a one-shot `at_fixed_time` trigger at the first execution, with
  * no `start:` and no `expiry:`: the one instant is the whole schedule, and the
- * timezone and the end do not reach the document. It is the same document as
- * a Swap rule on a schedule ({@link buildSwapDsl}), apart from the email's
- * message.
+ * timezone and the end do not reach the document.
  *
  * Every other cadence rides the engine's `calendar` trigger, anchored on the
- * first execution's wall clock in the form's timezone: {@link dcaTimeOfDay}
+ * first execution's wall clock in the schedule's timezone: {@link dcaTimeOfDay}
  * plus, per cadence, the weekday, the day of month or the whole week. The
  * rule-level `start:` is what defers the first fire to the chosen instant — a
- * weekly rule picked to start next month would otherwise fire this week.
+ * weekly rule picked to start next month would otherwise fire this week. An
+ * end emits `expiry:`. A monthly rule anchored on day 29–31 skips the months
+ * with no such day: the engine's day filter matches, never clamps.
+ */
+export function dcaScheduleRuleFields(schedule: DcaSchedule): DslMap {
+  if (schedule.cadence === "once") return { trigger: { type: "at_fixed_time", timestamps: [normalisedInstant(schedule.startAt)] } };
+  return {
+    trigger: dcaTrigger(schedule),
+    start: normalisedInstant(schedule.startAt),
+    ...(schedule.expiresAt === "" ? {} : { expiry: normalisedInstant(schedule.expiresAt) }),
+  };
+}
+
+/**
+ * The DCA rule as DSL YAML: spend `amount` of `fromToken` for `toToken` on
+ * the schedule {@link dcaScheduleRuleFields} emits.
+ *
+ * A `once` rule is the same document as a Swap rule on a schedule
+ * ({@link buildSwapDsl}), apart from the email's message.
  *
  * A rule committed by an *earlier* build of this form is either an
  * `at_fixed_time` list of enumerated instants or a `periodic` hourly rule on
  * the engine's own grid, neither of which {@link parseDcaDsl} reads — the card
  * falls back to its "not one this form can show" note, and the DSL editor
- * still shows the text. A monthly rule anchored on day 29–31 skips the months
- * with no such day: the engine's day filter matches, never clamps.
+ * still shows the text.
  *
  * The amount is always a literal in the spent token's units: a scheduled fire
  * has no `trigger.value` for a share to be a share of.
@@ -281,42 +294,29 @@ export function buildDcaDsl(form: DcaForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.dca)] : [];
   const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
   const actions = [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken), ...notify];
-  if (form.cadence === "once") {
-    return printRuleDocument(form.ruleName, { trigger: { type: "at_fixed_time", timestamps: [normalisedInstant(form.startAt)] }, actions }, global);
-  }
-  return printRuleDocument(
-    form.ruleName,
-    {
-      trigger: dcaTrigger(form),
-      actions,
-      start: normalisedInstant(form.startAt),
-      ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
-    },
-    global,
-  );
+  return printRuleDocument(form.ruleName, { ...dcaScheduleRuleFields(form), actions }, global);
 }
 
 /** The timezone a read-back `once` rule names: its document carries none, and the instant is absolute. */
 const DCA_ONCE_READ_TIMEZONE = "UTC";
 
 /**
- * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
- * under the same `null`-means-unrepresentable contract as the readers above.
+ * Reads the schedule that {@link dcaScheduleRuleFields} emits back from a
+ * rule's trigger lines and the lines after `actions:`, or returns `null`.
  *
  * The cadence is the `calendar` trigger's own shape. The day filter separates
  * three of the four: any other `day_of_week` list is weekly, a `day_of_month`
  * list is monthly, the full seven-day list ({@link DCA_EVERY_DAY_LINE}) is
  * hourly or daily. `time_of_day` then separates those two — a wildcard hour
  * (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless calendar is not
- * read: the DSL itself refuses one, so this builder never emitted it.
+ * read: the DSL itself refuses one, so no builder emits it.
  *
  * `startAt` is the `start:` bound, `expiresAt` the `expiry:` one (absent means
- * no end), and the timezone rides back verbatim. The re-emission check then
- * re-derives the calendar fields from that start in that timezone, so a
+ * no end), and the timezone rides back verbatim. A caller's re-emission check
+ * then re-derives the calendar fields from that start in that timezone, so a
  * hand-edited `time_of_day` that disagrees with `start:` fails the byte
- * compare — coherence enforced without a rule of its own. That same check is
- * what declines the stepped wildcard hour the DSL also accepts (a `*` with an
- * `N`-hour step): this form offers no cadence to read it back as, so it reads
+ * compare. That same check declines the stepped wildcard hour the DSL also
+ * accepts (a `*` with an `N`-hour step): no cadence reads it back, so it reads
  * as daily and then fails the byte compare.
  *
  * An `at_fixed_time` trigger with exactly one timestamp reads as `once`, with
@@ -324,45 +324,15 @@ const DCA_ONCE_READ_TIMEZONE = "UTC";
  * {@link DCA_ONCE_READ_TIMEZONE}, which a caller may replace without moving
  * the instant.
  *
- * Declined without a reading: any `periodic` rule, any `at_fixed_time` list
- * of more than one instant, a calendar rule carrying both day filters, a pair
- * naming one token twice (names no pool; the engine refuses it), and a
- * percent amount (no `trigger.value` to be a share of).
+ * Declined: any `periodic` rule, any `at_fixed_time` list of more than one
+ * instant, and a calendar rule carrying both day filters.
  */
-export function parseDcaDsl(yaml: string): DcaForm | null {
-  const feesMethod = readFeesMethod(yaml);
-  const document = splitDocument(yaml);
-  if (document === null || document.rules.length !== 1) return null;
-  const lines = singleRuleDocument(document.rules[0]).split("\n");
-  const ruleName = parseSingleRuleName(lines);
-  if (ruleName === null) return null;
-  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
-  if (split === -1) return null;
-  const triggerLines = lines.slice(0, split);
-  // The actions, then the rule's own `start:`/`expiry:` bounds, with the
-  // form's email notify read off first.
-  const { lines: tailLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
-
-  const action = parseExchangeAction(tailLines);
-  if (!action || action.amountUnit === "percent" || action.amountUnit === action.out) return null;
-
+export function parseDcaSchedule(triggerLines: readonly string[], tailLines: readonly string[]): DcaSchedule | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
     // Exactly the one-element list the builder emits; the re-emission check
     // declines anything else, `start:` and `expiry:` included.
     const at = triggerLines.map((l) => l.match(/^\s*timestamps:\s*\["([^"]*)"\]\s*$/)).find((m) => m);
-    if (!at) return null;
-    const once: DcaForm = {
-      ruleName,
-      fromToken: action.amountUnit,
-      toToken: action.out,
-      amount: action.amount,
-      cadence: "once",
-      startAt: at[1],
-      timezone: DCA_ONCE_READ_TIMEZONE,
-      expiresAt: "",
-      notifyByEmail,
-    };
-    return buildDcaDsl(once, feesMethod ?? undefined) === yaml ? once : null;
+    return at ? { cadence: "once", startAt: at[1], timezone: DCA_ONCE_READ_TIMEZONE, expiresAt: "" } : null;
   }
   if (!triggerLines.some((l) => /^\s*type:\s*calendar\s*$/.test(l))) return null;
   // A zone that is an identifier (`UTC`) prints plain in normal text; any
@@ -390,17 +360,37 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const start = tailLines.map((l) => l.match(/^ {4}start:\s*"([^"]*)"\s*$/)).find((m) => m);
   if (!start) return null;
   const expiry = tailLines.map((l) => l.match(/^ {4}expiry:\s*"([^"]*)"\s*$/)).find((m) => m);
+  return { cadence, startAt: start[1], timezone, expiresAt: expiry ? expiry[1] : "" };
+}
 
-  const form: DcaForm = {
-    ruleName,
-    fromToken: action.amountUnit,
-    toToken: action.out,
-    amount: action.amount,
-    cadence,
-    startAt: start[1],
-    timezone,
-    expiresAt: expiry ? expiry[1] : "",
-    notifyByEmail,
-  };
+/**
+ * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
+ * under the same `null`-means-unrepresentable contract as the readers above.
+ * The schedule reads through {@link parseDcaSchedule}.
+ *
+ * Declined without a reading, beyond what that reader declines: a pair naming
+ * one token twice (names no pool; the engine refuses it), and a percent
+ * amount (no `trigger.value` to be a share of).
+ */
+export function parseDcaDsl(yaml: string): DcaForm | null {
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
+  const ruleName = parseSingleRuleName(lines);
+  if (ruleName === null) return null;
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const triggerLines = lines.slice(0, split);
+  // The actions, then the rule's own `start:`/`expiry:` bounds, with the
+  // form's email notify read off first.
+  const { lines: tailLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
+
+  const action = parseExchangeAction(tailLines);
+  if (!action || action.amountUnit === "percent" || action.amountUnit === action.out) return null;
+  const schedule = parseDcaSchedule(triggerLines, tailLines);
+  if (schedule === null) return null;
+
+  const form: DcaForm = { ruleName, fromToken: action.amountUnit, toToken: action.out, amount: action.amount, ...schedule, notifyByEmail };
   return buildDcaDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }

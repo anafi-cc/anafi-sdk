@@ -376,6 +376,10 @@ export interface DcaForm {
   notifyByEmail: boolean;
 }
 
+/** The schedule part of a {@link DcaForm}: the cadence, its timezone, the
+ * first execution and the optional end. */
+export type DcaSchedule = Pick<DcaForm, "cadence" | "timezone" | "startAt" | "expiresAt">;
+
 /**
  * Defines the values that the Routing form collects.
  *

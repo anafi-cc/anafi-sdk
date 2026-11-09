@@ -27,6 +27,7 @@ export const FORM_NOTIFY_MESSAGES = {
   routing: "Your Routing automation fired.",
   swap: "Your Swap automation fired.",
   dca: "Your DCA automation fired.",
+  builder: "Your Builder automation fired.",
 } as const;
 
 /** Builds a `notify` action for the email channel with `message`. */
@@ -69,10 +70,9 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
  * An `atTime` condition emits a one-shot `at_fixed_time` trigger with no
  * value filter.
  *
- * A payee with a bank account ({@link RoutingRecipient.bank}) is not part of
- * the send. Each bank payee is an {@link offRampAction} after the send. Under
- * `notifyByEmail`, the actions end with {@link emailNotifyAction} and the
- * Routing message from {@link FORM_NOTIFY_MESSAGES}.
+ * The payees emit {@link payeeActions}. Under `notifyByEmail`, the actions
+ * end with {@link emailNotifyAction} and the Routing message from
+ * {@link FORM_NOTIFY_MESSAGES}.
  */
 export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
@@ -94,12 +94,22 @@ export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): str
           // the rule fires on any token the chain carries, native coin included.
           { type: "incoming_tx" }
         : { type: "incoming_tx", value: valueRangeText(form.condition, form.token) };
-  const onChain = form.recipients.filter((r) => !r.bank);
-  const send = onChain.length === 0 ? [] : [sendAction(onChain)];
-  const offRamps = form.recipients.flatMap((r) => (r.bank ? [offRampAction(r, r.bank)] : []));
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.routing)] : [];
   const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
-  return printRuleDocument(form.ruleName, { trigger, actions: [...send, ...offRamps, ...notify] }, global);
+  return printRuleDocument(form.ruleName, { trigger, actions: [...payeeActions(form.recipients), ...notify] }, global);
+}
+
+/**
+ * Builds the actions that pay `recipients`: 1 {@link sendAction} for the
+ * on-chain payees, then 1 {@link offRampAction} for each payee with a bank
+ * account ({@link RoutingRecipient.bank}), in row order. No on-chain payee
+ * emits no send.
+ */
+export function payeeActions(recipients: readonly RoutingRecipient[]): DslMap[] {
+  const onChain = recipients.filter((r) => !r.bank);
+  const send = onChain.length === 0 ? [] : [sendAction(onChain)];
+  const offRamps = recipients.flatMap((r) => (r.bank ? [offRampAction(r, r.bank)] : []));
+  return [...send, ...offRamps];
 }
 
 /**
@@ -255,28 +265,54 @@ export function watchedTokenOf(yaml: string, native: RoutingToken): WatchedAsset
   return trigger.condition.kind === "anyTx" ? ANY_WATCHED_TOKEN : trigger.token;
 }
 
+/** One item of a rule's `actions:` list, as normal text prints it: the
+ * item's `type` and its lines, the `- type:` line first. */
+export interface DslActionItem {
+  type: string;
+  lines: string[];
+}
+
 /**
- * The payees of a rule's actions: at most one send (`send_one`/`send_batch`),
- * first, then any number of `off_ramp`s — the order {@link buildRoutingDsl}
- * emits them in — and at least one payee overall. Each action is read against
- * its own lines only, so one action's `value:` cannot pose as another's.
+ * Splits the lines under `actions:` into items, one at each `- type:` line.
+ * Each later line belongs to the item above it, so one action's `value:`
+ * cannot pose as another's. Returns `null` when a non-blank line comes before
+ * the first item.
  */
-function parseRoutingActions(actionLines: string[]): RoutingForm["recipients"] | null {
-  const blocks: { type: string; lines: string[] }[] = [];
+export function splitActionItems(actionLines: readonly string[]): DslActionItem[] | null {
+  const items: DslActionItem[] = [];
   for (const line of actionLines) {
     const head = line.match(/^\s*-\s*type:\s*(\w+)\s*$/);
-    if (head) blocks.push({ type: head[1], lines: [line] });
-    else if (blocks.length > 0) blocks[blocks.length - 1].lines.push(line);
+    if (head) items.push({ type: head[1], lines: [line] });
+    else if (items.length > 0) items[items.length - 1].lines.push(line);
     else if (line.trim() !== "") return null;
   }
+  return items;
+}
+
+/**
+ * The payees of one item that {@link payeeActions} emits: a `send_one`, a
+ * `send_batch` or an `off_ramp`. Returns `null` for another type and for an
+ * item that this form cannot read.
+ */
+export function parsePayeeActionItem(item: DslActionItem): RoutingRecipient[] | null {
+  if (item.type === "off_ramp") return parseOffRamp(item.lines);
+  if (item.type === "send_one") return parseSendOne(item.lines);
+  if (item.type === "send_batch") return parseSendBatch(item.lines);
+  return null;
+}
+
+/**
+ * The payees of a rule's actions: at most one send (`send_one`/`send_batch`),
+ * first, then any number of `off_ramp`s — the order {@link payeeActions}
+ * emits them in — and at least one payee overall.
+ */
+function parseRoutingActions(actionLines: string[]): RoutingForm["recipients"] | null {
+  const items = splitActionItems(actionLines);
+  if (items === null) return null;
   const recipients: RoutingForm["recipients"] = [];
-  for (const [i, block] of blocks.entries()) {
-    let read: RoutingForm["recipients"] | null;
-    if (block.type === "off_ramp") read = parseOffRamp(block.lines);
-    else if (i > 0) return null;
-    else if (block.type === "send_one") read = parseSendOne(block.lines);
-    else if (block.type === "send_batch") read = parseSendBatch(block.lines);
-    else return null;
+  for (const [i, item] of items.entries()) {
+    if (i > 0 && item.type !== "off_ramp") return null;
+    const read = parsePayeeActionItem(item);
     if (!read) return null;
     recipients.push(...read);
   }
@@ -355,7 +391,7 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
  * Value-less `anyTx` and `atTime` triggers return `native` as a form
  * placeholder. Neither trigger names a token.
  */
-function parseRoutingTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
+export function parseRoutingTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
     // Exactly the one-element list the builder emits, the same strictness
     // `parseSwapTrigger` applies: a multi-instant rule is real DSL, but not one
