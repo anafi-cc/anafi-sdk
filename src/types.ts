@@ -356,18 +356,20 @@ export interface DcaForm {
   /** The first execution, as an RFC-3339 instant; `""` while unpicked, which
    * is the state the opening draft is un-committable in.
    *
-   * Emitted as the rule-level `start:` bound (spelled UTC via
-   * `new Date(...).toISOString()`), and also as the anchor every cadence is
-   * read off: its wall-clock reading in {@link timezone} names the
-   * `time_of_day` — the minute alone under `hourly` — and, per cadence, the
-   * weekday or the day of month. */
+   * Under `once`, emitted as the one `at_fixed_time` timestamp. Under every
+   * calendar cadence, emitted as the rule-level `start:` bound (spelled UTC via
+   * `new Date(...).toISOString()`), and also as the anchor the cadence is read
+   * off: its wall-clock reading in {@link timezone} names the `time_of_day` —
+   * the minute alone under `hourly` — and, per cadence, the weekday or the day
+   * of month. */
   startAt: string;
-  /** The IANA timezone every cadence keeps time in — the browser's own at
-   * draft time, read back verbatim from a committed document. */
+  /** The IANA timezone every calendar cadence keeps time in — the browser's
+   * own at draft time, read back verbatim from a committed document. A `once`
+   * document names no zone. */
   timezone: string;
   /** The stop time as an RFC-3339 instant, emitted as the rule's `expiry:`.
    * An empty string means no end. The rule then runs until revocation or
-   * removal. */
+   * removal. A `once` rule emits no `expiry:`. */
   expiresAt: string;
   /** Whether the rule emails its account's inbox each time it fires — see
    * {@link RoutingForm.notifyByEmail}. */
