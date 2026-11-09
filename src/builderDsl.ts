@@ -65,8 +65,9 @@ export type BuilderActionKind = BuilderAction["kind"];
 export interface BuilderForm {
   ruleName: string;
   trigger: BuilderTrigger;
-  /** The action blocks, in the order the rule runs them. The engine runs each
-   * action on its own, so one that fails does not undo the ones before it. */
+  /** The action blocks, in the order the rule lists them. The engine runs
+   * each action on its own: the actions may complete in any order, and one
+   * that fails does not undo the others. */
   actions: BuilderAction[];
   /** Whether the rule emails its account's inbox each time it fires — see
    * {@link RoutingForm.notifyByEmail}. */
