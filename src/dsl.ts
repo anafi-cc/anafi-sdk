@@ -381,9 +381,11 @@ export function parseValueRangeText(text: string): { condition: RoutingCondition
   if (!named) return null;
   const [, bounds, token] = named;
 
+  // Only the literal `0..` is `any`. Another spelling of a zero minimum is not
+  // `above` either, which needs a positive minimum.
   if (bounds === "0..") return { condition: { kind: "any" }, token: token as RoutingToken };
   const above = bounds.match(/^([\d.]+)\.\.$/);
-  if (above) return { condition: { kind: "above", min: above[1] }, token: token as RoutingToken };
+  if (above) return Number(above[1]) === 0 ? null : { condition: { kind: "above", min: above[1] }, token: token as RoutingToken };
   const below = bounds.match(/^\.\.([\d.]+)$/);
   if (below) return { condition: { kind: "below", max: below[1] }, token: token as RoutingToken };
   const between = bounds.match(/^([\d.]+)\.\.([\d.]+)$/);

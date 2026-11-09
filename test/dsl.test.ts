@@ -388,6 +388,15 @@ describe("parseRoutingDsl", () => {
     expect(parseRoutingDsl(untrimmed, "ETH")).toBeNull();
   });
 
+  // Only the literal `0..` is the `any` range. Another spelling of a zero
+  // minimum is not `above`, which needs a positive minimum, so the rule stays
+  // outside the form.
+  it("returns null for a zero minimum spelled other than `0..`", () => {
+    for (const range of ["0.0.. USDC", "00.. USDC", "0.000.. USDC"]) {
+      expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "${range}"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`, "ETH")).toBeNull();
+    }
+  });
+
   // These inputs include invalid documents and documents outside the form's
   // supported shapes. The parser must return null instead of a partial form
   // that misrepresents the document.
