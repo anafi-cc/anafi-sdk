@@ -65,9 +65,8 @@ export type BuilderActionKind = BuilderAction["kind"];
 export interface BuilderForm {
   ruleName: string;
   trigger: BuilderTrigger;
-  /** The action blocks, in the order the rule lists them. The engine runs
-   * each action on its own: the actions may complete in any order, and one
-   * that fails does not undo the others. */
+  /** The action blocks, in the order the rule lists them. How the engine runs
+   * them is in `frontend/webapp/AGENTS.md`'s Builder entry. */
   actions: BuilderAction[];
   /** Whether the rule emails its account's inbox each time it fires — see
    * {@link RoutingForm.notifyByEmail}. */
@@ -103,8 +102,7 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  * Builder message from {@link FORM_NOTIFY_MESSAGES}. `feesMethod` emits
  * `global.fees_method`.
  *
- * A share under a schedule is emitted as written, and the engine refuses it
- * (`TriggerValueWithoutIncomingTx`), as for the Routing and Swap forms.
+ * The builder refuses nothing: a share under a schedule is emitted as written.
  */
 export function buildBuilderDsl(form: BuilderForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.builder)] : [];

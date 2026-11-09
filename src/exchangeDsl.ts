@@ -312,12 +312,10 @@ const DCA_ONCE_READ_TIMEZONE = "UTC";
  * read: the DSL itself refuses one, so no builder emits it.
  *
  * `startAt` is the `start:` bound, `expiresAt` the `expiry:` one (absent means
- * no end), and the timezone rides back verbatim. A caller's re-emission check
- * then re-derives the calendar fields from that start in that timezone, so a
- * hand-edited `time_of_day` that disagrees with `start:` fails the byte
- * compare. That same check declines the stepped wildcard hour the DSL also
- * accepts (a `*` with an `N`-hour step): no cadence reads it back, so it reads
- * as daily and then fails the byte compare.
+ * no end), and the timezone rides back verbatim. It does not check that
+ * `time_of_day` agrees with `start:`, and it reads the stepped wildcard hour
+ * the DSL also accepts (a `*` with an `N`-hour step) as daily; see
+ * {@link parseDcaDsl} for what declines both.
  *
  * An `at_fixed_time` trigger with exactly one timestamp reads as `once`, with
  * that instant as `startAt`, no end, and the timezone
@@ -366,7 +364,11 @@ export function parseDcaSchedule(triggerLines: readonly string[], tailLines: rea
 /**
  * Read a DCA rule back out of its YAML — the inverse of {@link buildDcaDsl},
  * under the same `null`-means-unrepresentable contract as the readers above.
- * The schedule reads through {@link parseDcaSchedule}.
+ * The schedule reads through {@link parseDcaSchedule}, and the rule is kept
+ * only when {@link buildDcaDsl} reproduces it byte for byte. That compare
+ * re-derives the calendar fields from the read `start:` in the read timezone,
+ * so a hand-edited `time_of_day` that disagrees with `start:` is declined, and
+ * so is the stepped wildcard hour, which reads as daily and prints otherwise.
  *
  * Declined without a reading, beyond what that reader declines: a pair naming
  * one token twice (names no pool; the engine refuses it), and a percent
