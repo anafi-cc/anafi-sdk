@@ -9,14 +9,15 @@ import {
 } from "./dsl";
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
-import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type DcaSchedule, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
+import { parsePriceCrossedTrigger, priceCrossedTriggerMap } from "./priceTriggerDsl";
+import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type DcaSchedule, type LimitForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
 
 /**
- * The Swap and DCA rules as DSL YAML — the two forms built around the DSL's
- * `exchange` action (`core/dsl/examples/05_exchange.yaml`), which the engine
- * prices through the chain's DEX aggregator and signs as one atomic redeem
- * (`core/engine/src/swap_pricer.rs`: an exact-amount `approve`, the
- * aggregator's router call, and the approval's reset).
+ * The Swap, DCA and Limit order rules as DSL YAML — the forms built around
+ * the DSL's `exchange` action (`core/dsl/examples/05_exchange.yaml`), which
+ * the engine prices through the chain's DEX aggregator and signs as one
+ * atomic redeem (`core/engine/src/swap_pricer.rs`: an exact-amount `approve`,
+ * the aggregator's router call, and the approval's reset).
  *
  * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
  * here: each builder prints its rule in the normal layout (`normalLayout.ts`),
@@ -395,4 +396,65 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
 
   const form: DcaForm = { ruleName, fromToken: action.amountUnit, toToken: action.out, amount: action.amount, ...schedule, notifyByEmail };
   return buildDcaDsl(form, feesMethod ?? undefined) === yaml ? form : null;
+}
+
+/**
+ * The Limit order rule as DSL YAML: sell `amount` of `fromToken` for
+ * `toToken` when `trigger` (a `price_crossed`) fires, until `expiresAt` when
+ * set. Never throws on an unfinished draft: `priceCrossedTriggerMap` prints
+ * an unfinished level as `0`, which the engine and {@link parseLimitDsl}
+ * both refuse.
+ */
+export function buildLimitDsl(form: LimitForm, feesMethod?: FeesMethod): string {
+  const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.limit)] : [];
+  const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
+  return printRuleDocument(
+    form.ruleName,
+    {
+      trigger: priceCrossedTriggerMap(form.trigger),
+      actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.fromToken), form.toToken), ...notify],
+      ...(form.expiresAt === "" ? {} : { expiry: normalisedInstant(form.expiresAt) }),
+    },
+    global,
+  );
+}
+
+/**
+ * Parses a Limit order rule from its YAML: one rule, a `price_crossed`
+ * trigger {@link parsePriceCrossedTrigger} accepts, exactly one `exchange`
+ * with a literal amount, an optional `expiry:`, the optional email, and no
+ * other rule field; then only if {@link buildLimitDsl} reproduces the text
+ * byte for byte. That compare declines a `start:`, which the builder never
+ * prints. `watchedTokenFollows` is `false`: a committed trigger never follows
+ * a later trade edit.
+ */
+export function parseLimitDsl(yaml: string): LimitForm | null {
+  const feesMethod = readFeesMethod(yaml);
+  const document = splitDocument(yaml);
+  if (document === null || document.rules.length !== 1) return null;
+  const lines = singleRuleDocument(document.rules[0]).split("\n");
+  const ruleName = parseSingleRuleName(lines);
+  if (ruleName === null) return null;
+  const split = lines.findIndex((l) => /^\s*actions:\s*$/.test(l));
+  if (split === -1) return null;
+  const trigger = parsePriceCrossedTrigger(lines.slice(0, split));
+  if (trigger === null) return null;
+  // The actions, then the rule's own `expiry:` bound, with the form's email
+  // notify read off first.
+  const { lines: tailLines, notifyByEmail } = actionLinesWithoutNotify(lines.slice(split + 1));
+  const action = parseExchangeAction(tailLines);
+  if (!action || action.amountUnit === "percent") return null;
+  const expiry = tailLines.map((l) => l.match(/^ {4}expiry:\s*"([^"]*)"\s*$/)).find((m) => m);
+
+  const form: LimitForm = {
+    ruleName,
+    trigger,
+    watchedTokenFollows: false,
+    amount: action.amount,
+    fromToken: action.amountUnit,
+    toToken: action.out,
+    expiresAt: expiry ? expiry[1] : "",
+    notifyByEmail,
+  };
+  return buildLimitDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }

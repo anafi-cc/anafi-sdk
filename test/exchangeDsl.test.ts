@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
-import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
+import { buildDcaDsl, buildLimitDsl, buildSwapDsl, parseDcaDsl, parseLimitDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { readFeesMethod } from "../src/document";
 import { normalizeDocument } from "../src/normalLayout";
-import type { DcaForm, SwapForm } from "../src/types";
+import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type DcaForm, type LimitForm, type SwapForm } from "../src/types";
 
 const AT_TIME_SWAP: SwapForm = {
   ruleName: "swap",
@@ -316,6 +316,62 @@ describe("parseDcaDsl", () => {
   it("declines a document carrying a field the form has no control for", () => {
     const yaml = buildDcaDsl(DAILY_DCA).replace(`    trigger:`, `    enabled: false\n    trigger:`);
     expect(parseDcaDsl(yaml)).toBeNull();
+  });
+});
+
+describe("limit", () => {
+  const LIMIT: LimitForm = {
+    ruleName: "dapp_limit_5afe04",
+    trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+    watchedTokenFollows: false,
+    amount: "1",
+    fromToken: "ETH",
+    toToken: "USDC",
+    expiresAt: "",
+    notifyByEmail: false,
+  };
+
+  it("prints a one-shot limit order and reads it back", () => {
+    const yaml = buildLimitDsl(LIMIT);
+    expect(yaml).toBe(
+      "rules:\n  dapp_limit_5afe04:\n    trigger:\n      type: price_crossed\n      token: ETH\n      direction: above\n      price_usd: 5000\n      hold_seconds: 300\n      cooldown_seconds: 3153600000\n    actions:\n      - type: exchange\n        in: \"1 ETH\"\n        out: USDC\n",
+    );
+    expect(parseLimitDsl(yaml)).toEqual(LIMIT);
+  });
+
+  it("prints the end and the email, and reads them back", () => {
+    const form = {
+      ...LIMIT,
+      trigger: { ...LIMIT.trigger, direction: "below" as const, priceUsd: "0.0001", cooldownSeconds: 3600 },
+      expiresAt: "2027-06-01T00:00:00.000Z",
+      notifyByEmail: true,
+    };
+    const yaml = buildLimitDsl(form);
+    expect(yaml).toContain('    expiry: "2027-06-01T00:00:00.000Z"\n');
+    expect(yaml).toContain('      - type: notify\n        channel: email\n        message: "Your Limit order automation fired."\n');
+    expect(parseLimitDsl(yaml)).toEqual(form);
+  });
+
+  it("keeps the fee method through a read", () => {
+    const yaml = buildLimitDsl(LIMIT, USDC_FEES);
+    expect(readFeesMethod(yaml)).toEqual(USDC_FEES);
+    expect(parseLimitDsl(yaml)).toEqual(LIMIT);
+  });
+
+  it("prints an unfinished level as 0 and does not read it back", () => {
+    const yaml = buildLimitDsl({ ...LIMIT, trigger: { ...LIMIT.trigger, priceUsd: "" } });
+    expect(yaml).toContain("      price_usd: 0\n");
+    expect(parseLimitDsl(yaml)).toBeNull();
+  });
+
+  it.each([
+    ["a share amount", (y: string) => y.replace('in: "1 ETH"', 'in: "trigger.value * 50%"')],
+    ["a start", (y: string) => y + '    start: "2027-01-04T09:00:00.000Z"\n'],
+    ["a second action", (y: string) => y + '      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n'],
+    ["a hold outside the list", (y: string) => y.replace("hold_seconds: 300", "hold_seconds: 37")],
+    ["a cooldown outside the list", (y: string) => y.replace("cooldown_seconds: 3153600000", "cooldown_seconds: 437")],
+  ])("refuses %s", (_name, edit) => {
+    expect(parseLimitDsl(edit(buildLimitDsl(LIMIT)))).toBeNull();
   });
 });
 

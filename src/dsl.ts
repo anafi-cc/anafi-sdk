@@ -27,6 +27,7 @@ export const FORM_NOTIFY_MESSAGES = {
   routing: "Your Routing automation fired.",
   swap: "Your Swap automation fired.",
   dca: "Your DCA automation fired.",
+  limit: "Your Limit order automation fired.",
   builder: "Your Builder automation fired.",
 } as const;
 

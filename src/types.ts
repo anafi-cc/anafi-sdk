@@ -380,6 +380,33 @@ export interface DcaForm {
  * first execution and the optional end. */
 export type DcaSchedule = Pick<DcaForm, "cadence" | "timezone" | "startAt" | "expiresAt">;
 
+/**
+ * Everything the Limit order form collects: sell `amount` of `fromToken` for
+ * `toToken` once `trigger` fires, until `expiresAt` — or until revoked, when
+ * no end is set.
+ */
+export interface LimitForm {
+  ruleName: string;
+  /** The `price_crossed` trigger the trade waits on. Its token is always a
+   * concrete symbol, so the document follows from the form alone. */
+  trigger: PriceTrigger;
+  /** Draft-only: whether the card keeps `trigger.token` equal to the trade's
+   * priced side on every trade edit. The document never carries it; the
+   * reader answers `false`. */
+  watchedTokenFollows: boolean;
+  /** The number as typed, counted in {@link fromToken}'s units. */
+  amount: string;
+  /** The asset the trade sells — always a literal amount of it. */
+  fromToken: RoutingToken;
+  /** The asset the trade buys. */
+  toToken: RoutingToken;
+  /** RFC-3339 instant of the rule's `expiry:`, or "" for no end. */
+  expiresAt: string;
+  /** Whether the rule emails its account's inbox each time it fires — see
+   * {@link RoutingForm.notifyByEmail}. */
+  notifyByEmail: boolean;
+}
+
 /** Which side of a `price_crossed` level is the on side: `above` is on at a
  * price at or over the level, `below` at a price at or under it. */
 export type PriceDirection = "above" | "below";

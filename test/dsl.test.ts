@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
 import { documentWithNotificationEmail, readFeesMethod, singleRuleDocument, splitDocument } from "../src/document";
 import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, FORM_NOTIFY_MESSAGES, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
-import { buildDcaDsl, buildSwapDsl, parseDcaDsl, parseSwapDsl } from "../src/exchangeDsl";
+import { buildDcaDsl, buildLimitDsl, buildSwapDsl, parseDcaDsl, parseLimitDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
-import { ANY_WATCHED_TOKEN } from "../src/types";
-import type { DcaForm, Hex, OnChainDsl, RoutingForm, RoutingToken, SwapForm } from "../src/types";
+import { ANY_WATCHED_TOKEN, PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS } from "../src/types";
+import type { DcaForm, Hex, LimitForm, OnChainDsl, RoutingForm, RoutingToken, SwapForm } from "../src/types";
 
 const ROUTING: RoutingForm = {
   ruleName: "route_incoming",
@@ -883,9 +883,20 @@ describe("the form rules with an email notify, against the Rust vector", () => {
       expiresAt: "2027-06-01T00:00:00.000Z",
       notifyByEmail: true,
     };
+    const limit: LimitForm = {
+      ruleName: "dapp_limit_5afe04",
+      trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+      watchedTokenFollows: false,
+      amount: "1",
+      fromToken: "ETH",
+      toToken: "USDC",
+      expiresAt: "2027-06-01T00:00:00.000Z",
+      notifyByEmail: true,
+    };
     expect(documentWithNotificationEmail(buildRoutingDsl(routing), vector.inbox)).toBe(vector.routing);
     expect(documentWithNotificationEmail(buildSwapDsl(swap), vector.inbox)).toBe(vector.swap);
     expect(documentWithNotificationEmail(buildDcaDsl(dca), vector.inbox)).toBe(vector.dca);
+    expect(documentWithNotificationEmail(buildLimitDsl(limit), vector.inbox)).toBe(vector.limit);
   });
 
   it("reads each rule back from its document's slice with the switch on", () => {
@@ -893,6 +904,7 @@ describe("the form rules with an email notify, against the Rust vector", () => {
     expect(parseRoutingDsl(ruleOf(vector.routing), "ETH")?.notifyByEmail).toBe(true);
     expect(parseSwapDsl(ruleOf(vector.swap), "USDT")?.notifyByEmail).toBe(true);
     expect(parseDcaDsl(ruleOf(vector.dca))?.notifyByEmail).toBe(true);
+    expect(parseLimitDsl(ruleOf(vector.limit))?.notifyByEmail).toBe(true);
   });
 });
 
