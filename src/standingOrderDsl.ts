@@ -5,18 +5,14 @@ import { printRuleDocument } from "./normalLayout";
 import { STANDING_ORDER_CADENCES, type StandingOrderCadence, type StandingOrderForm } from "./types";
 
 /**
- * The Standing order rule as DSL YAML: pay `recipients` on the schedule
- * `dcaScheduleRuleFields` emits for the form's cadence, then the optional
- * email.
+ * The Standing order rule as DSL YAML: the rule-level schedule fields
+ * `dcaScheduleRuleFields` emits for the form's cadence, then
+ * {@link payeeActions} for `recipients` (one send, then one `off_ramp` per
+ * bank payee), then the email `notify` when `notifyByEmail` is set.
+ * `feesMethod` emits `global.fees_method`.
  *
- * The schedule is the DCA rule's and the payees are the Routing rule's
- * ({@link payeeActions}: one send, then one `off_ramp` per bank payee), so a
- * Standing order rule and the Builder rule of the same schedule and one Send
- * block are the same bytes, apart from the email's message. `feesMethod`
- * emits `global.fees_method`.
- *
- * The builder refuses nothing: a share is emitted as written, and the form's
- * own checks refuse it.
+ * It refuses nothing: a share is printed as written, and
+ * {@link parseStandingOrderDsl} declines the result.
  */
 export function buildStandingOrderDsl(form: StandingOrderForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.standing_order)] : [];
