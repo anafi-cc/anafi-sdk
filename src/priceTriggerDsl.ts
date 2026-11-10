@@ -71,8 +71,8 @@ function parseOfferedSeconds(text: string, offered: readonly number[]): number |
  *
  * The lines after `trigger:` must be exactly the keys
  * {@link priceCrossedTriggerMap} prints, in its order: `token` a
- * {@link ROUTING_TOKENS} symbol, plain or double-quoted; `direction` `above`
- * or `below`; `price_usd` a plain level {@link isPriceUsdText} accepts;
+ * {@link ROUTING_TOKENS} symbol, plain or double-quoted; `direction` a
+ * `PriceDirection`; `price_usd` a plain level {@link isPriceUsdText} accepts;
  * `hold_seconds` one of {@link PRICE_TRIGGER_OFFERED_HOLD_SECONDS}; and
  * `cooldown_seconds` one of {@link PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS}.
  */
