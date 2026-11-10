@@ -1,4 +1,4 @@
-import { bytesToHex, decodeFunctionData, getAddress, hexToBigInt, hexToNumber, InvalidInputRpcError, keccak256, size, slice, toEventSelector } from "viem";
+import { bytesToHex, createPublicClient, custom, decodeFunctionData, getAddress, hexToBigInt, hexToNumber, InvalidInputRpcError, keccak256, size, slice, toEventSelector } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
@@ -555,6 +555,54 @@ describe("staging before signing", () => {
     );
     expect(safeReadsAfterProvision.every(({ blockNumber }) => blockNumber === provisionBlock)).toBe(true);
     expect(reads.slice(readsBeforeCommit)).toEqual([{ read: "nonce", blockNumber: provisionBlock }]);
+  });
+
+  it("reports a provision's block as soon as it lands, even when the stage after it fails", async () => {
+    let deployed = false;
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient(),
+      getCode: vi.fn(async () => (deployed ? SAFE_RUNTIME : undefined)),
+      waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", blockNumber: 15n }),
+    };
+    const fetchImpl = makeSpyRoutedFetch({
+      "/api/wallets/provision": () => {
+        deployed = true;
+        return { aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "deployed", txHash: `0x${"d0".repeat(32)}` };
+      },
+      // The engine echoes another adapter, so the stage fails after the provision.
+      "/dsl/commit/stage": makeStagedDslReply(OTHER_ADAPTER),
+    });
+    const { client } = makeClient(publicClient, fetchImpl);
+    const onProvisioned = vi.fn();
+
+    await expect(
+      client.stageDsl({ safe: PREDICTED_SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm", onProvisioned }),
+    ).rejects.toThrow(/echoed adapter/);
+    expect(onProvisioned).toHaveBeenCalledOnce();
+    expect(onProvisioned).toHaveBeenCalledWith(15n);
+  });
+
+  it("reads a null code answer as no code, and as a node behind the block where the Safe is known to have code", async () => {
+    vi.useFakeTimers();
+    try {
+      /** A real viem public client over a node that answers each `eth_getCode` with the next of `answers`. */
+      const nodeAnswering = (answers: (Hex | null)[]) =>
+        createPublicClient({
+          transport: custom({ request: async ({ method }: { method: string }) => (method === "eth_getCode" ? answers.shift() : null) }, { retryCount: 0 }),
+        }) as unknown as AnafiPublicClient;
+      const pinned = { block: 15n, deadline: Date.now() + 20_000 };
+
+      const absent = makeClient(nodeAnswering([null, null]), makeSpyRoutedFetch({})).client;
+      await expect(absent.isWalletDeployed(SAFE)).resolves.toBe(false);
+      await expect(absent.isWalletDeployed(SAFE, pinned)).resolves.toBe(false);
+
+      const behind = makeClient(nodeAnswering([null, SAFE_RUNTIME]), makeSpyRoutedFetch({})).client;
+      const reading = behind.isWalletDeployed(SAFE, { ...pinned, accountHasCode: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(reading).resolves.toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

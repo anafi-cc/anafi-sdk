@@ -1,4 +1,4 @@
-import { createPublicClient, custom, encodeErrorResult, encodeFunctionResult, numberToHex, parseAbi } from "viem";
+import { createPublicClient, custom, encodeErrorResult, encodeFunctionResult, http, numberToHex, parseAbi } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAtBlock, resolveReadBlock, type BlockReadOptions } from "../src/blockRead";
 import type { Hex } from "../src/types";
@@ -40,6 +40,34 @@ function pinnedAt(options: Partial<BlockReadOptions> = {}): BlockReadOptions {
   return { block: PINNED_BLOCK, deadline: Date.now() + 20_000, ...options };
 }
 
+/**
+ * A real viem public client over HTTP whose node answers each request with the
+ * next of `bodies`, as raw response text with the HTTP status beside it.
+ * Counts the requests.
+ */
+function buildHttpNodeClient(bodies: { status: number; text: string }[]) {
+  let requests = 0;
+  const fetchFn = vi.fn(async () => {
+    requests += 1;
+    const body = bodies.shift();
+    if (body === undefined) throw new Error("the scripted node ran out of answers");
+    return new Response(body.text, { status: body.status, headers: { "content-type": "application/json" } });
+  });
+  const client = createPublicClient({ transport: http("https://rpc.test", { fetchFn, retryCount: 0 }) });
+  const readNonce = (blockNumber: bigint | undefined) => client.readContract({ address: SAFE, abi: SAFE_NONCE_ABI, functionName: "nonce", blockNumber });
+  return { readNonce, requestCount: () => requests };
+}
+
+/** A read that never answers, recording when each attempt started. */
+function buildPendingRead() {
+  const startedAt: number[] = [];
+  const read = vi.fn(() => {
+    startedAt.push(Date.now());
+    return new Promise<bigint>(() => undefined);
+  });
+  return { read, startedAt };
+}
+
 describe("resolveReadBlock", () => {
   it("reads at the node's tip when it is at or above the floor, and at the floor when the tip is below it", async () => {
     const node = { getBlockNumber: vi.fn().mockResolvedValue(20n) };
@@ -48,6 +76,18 @@ describe("resolveReadBlock", () => {
     await expect(resolveReadBlock(node, 12n)).resolves.toBe(20n);
     await expect(resolveReadBlock(node, 25n)).resolves.toBe(25n);
     expect(node.getBlockNumber).toHaveBeenCalledWith({ cacheTime: 0 });
+  });
+
+  it("stops a pending tip read at its deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const node = { getBlockNumber: vi.fn(() => new Promise<bigint>(() => undefined)) };
+      const choosing = resolveReadBlock(node, 12n, { deadline: Date.now() + 3_000 }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(String(await choosing)).toMatch(/deadline/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -97,8 +137,54 @@ describe("readAtBlock under the retry rule", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     const failure = await reading;
     expect(String(failure)).toMatch(/unsupported block number/);
-    // Waits of 1 s, 2 s, 3 s, then the last 1 s left: five attempts inside 7 s.
-    expect(node.calledBlocks).toHaveLength(5);
+    // Waits of 1 s, 2 s, then 3 s and the last 1 s: no attempt starts at the deadline.
+    expect(node.calledBlocks).toHaveLength(4);
+  });
+
+  it("starts no attempt once the deadline has passed", async () => {
+    const pending = buildPendingRead();
+    await expect(readAtBlock(pinnedAt({ deadline: Date.now() }), pending.read)).rejects.toThrow(/deadline/);
+    expect(pending.read).not.toHaveBeenCalled();
+  });
+
+  it("ends a read whose attempt is still pending at the deadline, or when the signal aborts", async () => {
+    const pendingAtDeadline = buildPendingRead();
+    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 5_000 }), pendingAtDeadline.read).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(String(await reading)).toMatch(/deadline/);
+    expect(pendingAtDeadline.startedAt).toHaveLength(1);
+
+    const pendingAtAbort = buildPendingRead();
+    const controller = new AbortController();
+    const aborted = readAtBlock(pinnedAt({ signal: controller.signal }), pendingAtAbort.read).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(new Error("the account switched"));
+    expect(String(await aborted)).toMatch(/the account switched/);
+  });
+
+  it("does not take an answer that arrives after the deadline", async () => {
+    const read = vi.fn(() => new Promise<bigint>((resolve) => setTimeout(() => resolve(7n), 6_000)));
+    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 5_000 }), read).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await reading).toBeInstanceOf(Error);
+  });
+
+  it("asks again after an HTTP 400 that carries a JSON-RPC error, and ends at once on a body that is not JSON", async () => {
+    const behindOverHttp = buildHttpNodeClient([
+      { status: 400, text: JSON.stringify({ jsonrpc: "2.0", id: 0, error: { code: -32019, message: "block is out of range" } }) },
+      { status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, result: NONCE_ANSWER }) },
+    ]);
+    const reading = readAtBlock(pinnedAt(), behindOverHttp.readNonce);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(reading).resolves.toBe(7n);
+    expect(behindOverHttp.requestCount()).toBe(2);
+
+    const malformed = buildHttpNodeClient([
+      { status: 200, text: "<html>not json</html>" },
+      { status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, result: NONCE_ANSWER }) },
+    ]);
+    await expect(readAtBlock(pinnedAt(), malformed.readNonce)).rejects.toThrow();
+    expect(malformed.requestCount()).toBe(1);
   });
 
   it("stops with the last error as soon as the signal aborts", async () => {

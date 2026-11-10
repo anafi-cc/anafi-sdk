@@ -2,6 +2,7 @@ import { bytesToHex, encodeFunctionData, hexToBytes, isAddress, isHex, toEventSe
 import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "./abi";
 import {
   accountMatchesSafeAdapter,
+  isEmptyCode,
   readClassifiedAccountAdapter,
   readLiveConfiguredAdapters,
   type AdapterPublicClient,
@@ -155,6 +156,12 @@ export type StageDslParams = {
    */
   parent: OnChainDsl | null;
   write: DslWrite;
+  /**
+   * Called once, right after an `arm` provisions the Safe, with the block the
+   * provision confirmed (`null` where its receipt did not arrive), whether or
+   * not the stage then succeeds. A thrown callback does not stop the stage.
+   */
+  onProvisioned?: (confirmedBlock: bigint | null) => void;
 };
 
 /**
@@ -222,8 +229,8 @@ export interface AnafiClient {
    * address or empty creation code.
    */
   predictSafe(eoa: Hex): Promise<Hex>;
-  /** The block a read pinned after `floor` uses: see {@link resolveReadBlock}. */
-  resolveReadBlock(floor: bigint | null): Promise<bigint>;
+  /** The block a read pinned after `floor` uses, the tip read stopping at `bounds`: see {@link resolveReadBlock}. */
+  resolveReadBlock(floor: bigint | null, bounds?: Pick<BlockReadOptions, "deadline" | "signal">): Promise<bigint>;
   isWalletDeployed(aa: Hex, options?: BlockReadOptions): Promise<boolean>;
   readLiveDelegationAdapters(options?: BlockReadOptions): Promise<DelegationAdapters>;
   readAccountAdapter(aa: Hex, options?: BlockReadOptions): Promise<Hex | null>;
@@ -288,8 +295,9 @@ export interface AnafiClient {
    * several — as one Safe transaction, and lands it, relayed or owner-sent as
    * every owner operation is. Runs `onSigned` once the wallet answers its
    * prompt. Resolves with the Safe's verdict, and rejects on a reverted receipt.
-   * With `minReadBlock`, the block of a provision that just made the Safe, the
-   * owner checks and the nonce read at or above that block.
+   * With `minReadBlock`, the block of an earlier write on the Safe, such as
+   * the provision that just made it, the owner checks and the nonce read at
+   * or above that block.
    */
   executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void; minReadBlock?: bigint | null }): Promise<SafeOwnerExecResult>;
   /**
@@ -656,9 +664,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const code = await readAtBlock(
       options,
       (blockNumber) => cfg.publicClient.getCode({ address: aa, ...(blockNumber === undefined ? {} : { blockNumber }) }),
-      (answer) => answer === undefined || answer === "0x",
+      isEmptyCode,
     );
-    return code !== undefined && code !== "0x";
+    return !isEmptyCode(code);
+  }
+
+  /**
+   * Pins the client's own reads after its own write at `writeBlock`: one
+   * {@link READ_AFTER_WRITE_DEADLINE_MS} deadline from now covers the block
+   * choice and every read, and the Safe is known to have code.
+   */
+  async function pinReadsAfterOwnWrite(writeBlock: bigint | null): Promise<BlockReadOptions> {
+    const deadline = Date.now() + READ_AFTER_WRITE_DEADLINE_MS;
+    return { block: await resolveReadBlock(cfg.publicClient, writeBlock, { deadline }), deadline, accountHasCode: true };
   }
 
   async function readLiveDelegationAdapters(options?: BlockReadOptions): Promise<DelegationAdapters> {
@@ -1055,10 +1073,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }): Promise<SafeOwnerExecResult> {
     const [firstLeg] = params.legs;
     if (!firstLeg) throw new Error("a Safe owner operation needs at least one call");
-    const readsAt: BlockReadOptions | undefined =
-      params.minReadBlock === undefined || params.minReadBlock === null
-        ? undefined
-        : { block: await resolveReadBlock(cfg.publicClient, params.minReadBlock), deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true };
+    const readsAt = params.minReadBlock === undefined || params.minReadBlock === null ? undefined : await pinReadsAfterOwnWrite(params.minReadBlock);
     const [relayed] = await Promise.all([isOwnerOperationRelayed(params.safe), assertSingleSignatureSafe(params.safe, params.eoa, readsAt)]);
     const nonce = await readSafeNonce(params.safe, readsAt);
     // One call goes out as a plain Safe transaction: MultiSend is for 2 or more, and the batch builder refuses a batch of 1.
@@ -1077,8 +1092,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         let provisionBlock: bigint | null = null;
         if (params.write === "arm" && !(await isWalletDeployed(params.safe))) {
           provisionBlock = (await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa })).confirmedBlock;
-          const block = await resolveReadBlock(cfg.publicClient, provisionBlock);
-          checksAt = { block, deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true };
+          try {
+            params.onProvisioned?.(provisionBlock);
+          } catch (error) {
+            console.warn("onProvisioned() threw; continuing the stage", error);
+          }
+          checksAt = await pinReadsAfterOwnWrite(provisionBlock);
         }
         const [, , moduleEnabled] = await Promise.all([
           assertSafeAdapter(params.safe, params.adapter, true, checksAt),
@@ -1127,12 +1146,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
       engineSig: staged.engineSig,
     });
-    const nonceRead =
-      staged.minReadBlock === null
-        ? readSafeNonce(staged.safe)
-        : resolveReadBlock(cfg.publicClient, staged.minReadBlock).then((block) =>
-            readSafeNonce(staged.safe, { block, deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true }),
-          );
+    const nonceRead = staged.minReadBlock === null ? readSafeNonce(staged.safe) : pinReadsAfterOwnWrite(staged.minReadBlock).then((at) => readSafeNonce(staged.safe, at));
     const [nonce, relayed] = await Promise.all([nonceRead, isOwnerOperationRelayed(staged.safe)]);
     const tx = staged.enableAdapter
       ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
@@ -1144,7 +1158,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   return {
     readEngineEncKey,
     predictSafe,
-    resolveReadBlock: (floor) => resolveReadBlock(cfg.publicClient, floor),
+    resolveReadBlock: (floor, bounds) => resolveReadBlock(cfg.publicClient, floor, bounds),
     isWalletDeployed,
     readLiveDelegationAdapters,
     readAccountAdapter,

@@ -40,10 +40,23 @@ const MAX_CAUSE_DEPTH = 16;
 /**
  * Chooses the block a read pinned after `floor` uses: this client's chain tip,
  * read once and uncached, or `floor` when the node that answered is below it.
- * It does not loop. The reads pinned at `floor` do the waiting.
+ * It does not loop. The reads pinned at `floor` do the waiting. With `bounds`,
+ * the tip read stops at their deadline or abort, even while it is pending.
  */
-export async function resolveReadBlock(publicClient: Pick<AdapterPublicClient, "getBlockNumber">, floor: bigint | null): Promise<bigint> {
-  const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+export async function resolveReadBlock(
+  publicClient: Pick<AdapterPublicClient, "getBlockNumber">,
+  floor: bigint | null,
+  bounds?: Pick<BlockReadOptions, "deadline" | "signal">,
+): Promise<bigint> {
+  let head: bigint;
+  if (bounds === undefined) {
+    head = await publicClient.getBlockNumber({ cacheTime: 0 });
+  } else {
+    if (bounds.signal?.aborted || Date.now() >= bounds.deadline) throw boundsStopReason(bounds, "the tip read");
+    const settled = await settleWithinBounds(publicClient.getBlockNumber({ cacheTime: 0 }), bounds);
+    if (!settled.inTime) throw boundsStopReason(bounds, "the tip read");
+    head = settled.value;
+  }
   return floor !== null && floor > head ? floor : head;
 }
 
@@ -54,9 +67,11 @@ export async function resolveReadBlock(publicClient: Pick<AdapterPublicClient, "
  * With {@link BlockReadOptions} it applies the retry rule: after an answer
  * that is a JSON-RPC error, or an empty answer (`isEmptyAnswer`, or viem's
  * zero-data error) where `accountHasCode` holds, it waits a backoff and asks
- * again. It stops with the last failure once the deadline passes or the signal
- * aborts. A contract revert that carries data, and any other failure, such as
- * a malformed answer, end the read at once.
+ * again. No attempt starts at or after the deadline or after the signal
+ * aborted, and an attempt still pending then, or answering later, ends the
+ * read: it stops with the last failure, or with the deadline or the abort
+ * where no attempt failed. A contract revert that carries data, and any other
+ * failure, such as a malformed answer, end the read at once.
  */
 export async function readAtBlock<Answer>(
   at: bigint | BlockReadOptions | undefined,
@@ -65,32 +80,77 @@ export async function readAtBlock<Answer>(
 ): Promise<Answer> {
   if (at === undefined || typeof at === "bigint") return read(at);
   const { block, deadline, signal, accountHasCode = false } = at;
-  if (signal?.aborted) throw signal.reason;
+  const what = `the read at block ${block}`;
+  let lastFailure: unknown = undefined;
   let backoffMs = FIRST_RETRY_BACKOFF_MS;
   for (;;) {
-    let lastFailure: unknown;
+    if (signal?.aborted || Date.now() >= deadline) throw lastFailure ?? boundsStopReason(at, what);
+    let attempt: SettledWithinBounds<Answer> | null = null;
     try {
-      const answer = await read(block);
-      if (!(accountHasCode && isEmptyAnswer?.(answer))) return answer;
-      lastFailure = new Error(`the node answered empty at block ${block}, where the account has code`);
+      attempt = await settleWithinBounds(read(block), at);
     } catch (error) {
       const failure = classifyPinnedReadFailure(error);
       if (failure === "final" || (failure === "empty" && !accountHasCode)) throw error;
       lastFailure = error;
     }
+    if (attempt !== null) {
+      if (!attempt.inTime) throw lastFailure ?? boundsStopReason(at, what);
+      if (!(accountHasCode && isEmptyAnswer?.(attempt.value))) return attempt.value;
+      lastFailure = new Error(`the node answered empty at block ${block}, where the account has code`);
+    }
     const waitMs = Math.min(backoffMs, deadline - Date.now());
-    if (waitMs <= 0 || signal?.aborted) throw lastFailure;
+    if (waitMs <= 0) throw lastFailure;
     await sleepUnlessAborted(waitMs, signal);
-    if (signal?.aborted) throw lastFailure;
     backoffMs = Math.min(backoffMs * 2, MAX_RETRY_BACKOFF_MS);
   }
 }
 
+/** One attempt's outcome: its answer when it came before the deadline and the abort, else none. */
+type SettledWithinBounds<Answer> = { inTime: true; value: Answer } | { inTime: false };
+
+/**
+ * Settles with `work`'s answer when it arrives before `bounds`' deadline and
+ * abort, and with `inTime: false` as soon as either comes first, `work` still
+ * pending. A rejection before them rejects; anything `work` does later is
+ * ignored.
+ */
+function settleWithinBounds<Answer>(work: Promise<Answer>, bounds: Pick<BlockReadOptions, "deadline" | "signal">): Promise<SettledWithinBounds<Answer>> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      cleanUp();
+      resolve({ inTime: false });
+    };
+    const timer = setTimeout(stop, Math.max(0, bounds.deadline - Date.now()));
+    bounds.signal?.addEventListener("abort", stop, { once: true });
+    const cleanUp = () => {
+      clearTimeout(timer);
+      bounds.signal?.removeEventListener("abort", stop);
+    };
+    work.then(
+      (value) => {
+        cleanUp();
+        resolve(Date.now() >= bounds.deadline || bounds.signal?.aborted ? { inTime: false } : { inTime: true, value });
+      },
+      (error: unknown) => {
+        cleanUp();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Why a bounded read stopped with no failure of its own: the signal's reason, or the deadline. */
+function boundsStopReason(bounds: Pick<BlockReadOptions, "deadline" | "signal">, what: string): unknown {
+  return bounds.signal?.aborted ? bounds.signal.reason : new Error(`${what} passed its deadline`);
+}
+
 /**
  * What a failed pinned read says about the node that answered:
- * - `behind` — a JSON-RPC error answer, or an HTTP failure of the request;
+ * - `behind` — a JSON-RPC error answer, the shape a node gives for a block it
+ *   has not reached;
  * - `empty` — viem's zero-data error, an empty answer to a contract call;
- * - `final` — a revert that carries data, or anything else.
+ * - `final` — a revert that carries data, or anything else, such as a body
+ *   that is not JSON (viem's `HttpRequestError` over a `SyntaxError`).
  *
  * It reads the error names viem gives its error classes, rather than
  * `instanceof`, so an error from another copy of viem classifies the same.
@@ -102,7 +162,8 @@ function classifyPinnedReadFailure(error: unknown): "behind" | "empty" | "final"
     const { name, raw, code } = link as { name?: unknown; raw?: unknown; code?: unknown };
     if (name === "ContractFunctionRevertedError" && typeof raw === "string" && raw !== "0x") return "final";
     if (name === "ContractFunctionZeroDataError" || name === "AbiDecodingZeroDataError") return "empty";
-    if (typeof code === "number" || name === "HttpRequestError") behind = true;
+    if (name === "HttpRequestError") return "final";
+    if (typeof code === "number") behind = true;
     link = (link as { cause?: unknown }).cause;
   }
   return behind ? "behind" : "final";

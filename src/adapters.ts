@@ -17,7 +17,8 @@ export interface AdapterPublicClient {
     args?: readonly unknown[];
     blockNumber?: bigint;
   }): Promise<unknown>;
-  getCode(args: { address: Hex; blockNumber?: bigint }): Promise<Hex | undefined>;
+  /** The code at `address`. viem answers `undefined` for `0x`, and passes a proxy's `null` through. */
+  getCode(args: { address: Hex; blockNumber?: bigint }): Promise<Hex | null | undefined>;
   /**
    * The chain tip. Every snapshot read passes `cacheTime: 0`: viem otherwise
    * answers from a cache of up to its polling interval, and a snapshot pinned
@@ -29,6 +30,14 @@ export interface AdapterPublicClient {
 
 function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
+}
+
+/**
+ * Whether a `getCode` answer says the address has no code: `0x`, viem's
+ * `undefined` for it, or the `null` some proxies answer.
+ */
+export function isEmptyCode(code: Hex | null | undefined): code is "0x" | null | undefined {
+  return code === undefined || code === null || code === "0x";
 }
 
 /**
@@ -60,12 +69,8 @@ export async function accountMatchesSafeAdapter(
   adapter: Hex,
   at: bigint | BlockReadOptions,
 ): Promise<boolean> {
-  const runtime = await readAtBlock(
-    at,
-    (blockNumber) => publicClient.getCode({ address: account, blockNumber }),
-    (code) => code === undefined || code === "0x",
-  );
-  if (runtime === undefined || runtime === "0x") return false;
+  const runtime = await readAtBlock(at, (blockNumber) => publicClient.getCode({ address: account, blockNumber }), isEmptyCode);
+  if (isEmptyCode(runtime)) return false;
   const runtimeAdmitted = (await readAtBlock(at, (blockNumber) =>
     publicClient.readContract({
       address: adapter,
