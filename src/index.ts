@@ -19,6 +19,7 @@ export * from "./seal";
 export * from "./channel";
 export * from "./recover";
 export * from "./adapters";
+export * from "./blockRead";
 export * from "./accounts";
 export * from "./safe";
 export * from "./abi";
