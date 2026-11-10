@@ -254,6 +254,23 @@ describe("documentDestinations", () => {
     expect(documentDestinations(unquoted)).toEqual(["0x1111111111111111111111111111111111111111"]);
     expect(documentDestinations("rules: [unclosed")).toBeNull();
   });
+
+  it("lists only the actions' destinations, never the `to` filter of an `outgoing_tx`", () => {
+    const yaml = [
+      "rules:",
+      "  forward:",
+      "    trigger:",
+      "      type: outgoing_tx",
+      '      to: "0x5555555555555555555555555555555555555555"',
+      '      value: "1..5 USDC"',
+      "    actions:",
+      "      - type: send_one",
+      '        to: "0x6666666666666666666666666666666666666666"',
+      '        value: "1 USDC"',
+      "",
+    ].join("\n");
+    expect(documentDestinations(yaml)).toEqual(["0x6666666666666666666666666666666666666666"]);
+  });
 });
 
 describe("documentHasOffRampAction", () => {

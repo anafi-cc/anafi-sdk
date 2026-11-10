@@ -167,10 +167,12 @@ export function documentWithFeesMethod(yaml: string, method: FeesMethod | null):
 }
 
 /**
- * Every destination the document names: the value of each `to` key anywhere
- * in its tree — a `send_one`'s, and each `send_batch` row's — or `null` for a
- * text `normalizeDocument` refuses. A `to:` inside a string, such as a
- * `notify` message, is text, not a destination, and is not listed.
+ * Every destination the document's actions name: the value of each `to` key
+ * inside a rule's `actions` — a `send_one`'s, and each `send_batch` row's —
+ * or `null` for a text `normalizeDocument` refuses. The `to` filter of an
+ * `outgoing_tx` trigger watches a counterparty and pays nothing, so it is not
+ * listed. A `to:` inside a string, such as a `notify` message, is text, not a
+ * destination, and is not listed either.
  */
 export function documentDestinations(yaml: string): string[] | null {
   const normal = normalizeDocument(yaml);
@@ -190,7 +192,9 @@ export function documentDestinations(yaml: string): string[] | null {
       walk(item);
     }
   };
-  walk(parseNormalTextValue(normal.text));
+  const rules = (parseNormalTextValue(normal.text) as { rules?: unknown } | null)?.rules;
+  if (rules === null || typeof rules !== "object") return found;
+  for (const rule of Object.values(rules)) walk((rule as { actions?: unknown } | null)?.actions);
   return found;
 }
 
