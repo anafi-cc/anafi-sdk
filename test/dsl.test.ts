@@ -705,7 +705,7 @@ describe("buildRoutingDsl, scheduled trigger", () => {
 
   // Routing and Swap emit the same one-element `at_fixed_time` timestamp list.
   // A literal `send_one` amount is valid under this trigger. Validation rejects
-  // `trigger.value` expressions under any trigger other than `incoming_tx`.
+  // `trigger.value` expressions under a trigger other than `incoming_tx` or `outgoing_tx`.
   it("emits the one-element timestamp list, and no value filter", () => {
     const yaml = buildRoutingDsl(scheduled);
     expect(yaml).toContain("      type: at_fixed_time");
@@ -937,5 +937,74 @@ describe("the case-kept symbols in a Routing rule", () => {
   it("reads USDT0 as USDT0, not as USDT followed by a digit", () => {
     const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDT0", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDT0" }] };
     expect(parseRoutingDsl(buildRoutingDsl(form), "OKB")).toEqual(form);
+  });
+});
+
+// The form readers have no control for a watched account, so the
+// byte-for-byte check refuses a trigger that names one. The account sits
+// where the normal layout puts it, so each refusal is the reader's.
+describe("the form readers on a trigger that names an account", () => {
+  /** The account that each test adds to a trigger, in mixed case. */
+  const WATCHED_ACCOUNT = "0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa";
+
+  /** `yaml` with an `account` line under its trigger's `type: <type>` line. */
+  function addTriggerAccount(yaml: string, type: string): string {
+    const typed = yaml.replace(`      type: ${type}\n`, `      type: ${type}\n      account: "${WATCHED_ACCOUNT}"\n`);
+    expect(typed, "the premise: the account line was added").not.toBe(yaml);
+    expect(normalizeDocument(typed), "the premise: the account sits where the normal layout puts it").toEqual({ ok: true, text: typed });
+    return typed;
+  }
+
+  it("refuses a Routing rule on another account, and a Routing rule on an outgoing transfer", () => {
+    const yaml = buildRoutingDsl(ROUTING);
+    expect(parseRoutingDsl(yaml, "ETH"), "the premise: the rule reads without the account").toEqual(ROUTING);
+    expect(parseRoutingDsl(addTriggerAccount(yaml, "incoming_tx"), "ETH")).toBeNull();
+    expect(parseRoutingDsl(yaml.replace("      type: incoming_tx\n", "      type: outgoing_tx\n"), "ETH")).toBeNull();
+  });
+
+  it("refuses a Swap rule on another account, and a Swap rule on an outgoing transfer", () => {
+    const swap: SwapForm = { ruleName: "swap_incoming", trigger: { kind: "any" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "WBTC", notifyByEmail: false };
+    const yaml = buildSwapDsl(swap);
+    expect(parseSwapDsl(yaml, "ETH"), "the premise: the rule reads without the account").toEqual(swap);
+    expect(parseSwapDsl(addTriggerAccount(yaml, "incoming_tx"), "ETH")).toBeNull();
+    expect(parseSwapDsl(yaml.replace("      type: incoming_tx\n", "      type: outgoing_tx\n"), "ETH")).toBeNull();
+  });
+
+  it("refuses a DCA rule whose trigger names an account", () => {
+    const dca: DcaForm = { ruleName: "dca_weekly", fromToken: "USDT", toToken: "ETH", amount: "25", cadence: "weekly", startAt: "2027-01-04T09:00:00.000Z", timezone: "UTC", expiresAt: "", notifyByEmail: false };
+    const yaml = buildDcaDsl(dca);
+    expect(parseDcaDsl(yaml), "the premise: the rule reads without the account").toEqual(dca);
+    expect(parseDcaDsl(addTriggerAccount(yaml, "calendar"))).toBeNull();
+  });
+
+  it("refuses a Limit order rule whose trigger names an account", () => {
+    const limit: LimitForm = {
+      ruleName: "limit_eth",
+      trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+      watchedTokenFollows: false,
+      amount: "1",
+      fromToken: "ETH",
+      toToken: "USDC",
+      expiresAt: "",
+      notifyByEmail: false,
+    };
+    const yaml = buildLimitDsl(limit);
+    expect(parseLimitDsl(yaml), "the premise: the rule reads without the account").toEqual(limit);
+    expect(parseLimitDsl(addTriggerAccount(yaml, "price_crossed"))).toBeNull();
+  });
+
+  it("refuses a Standing order rule whose trigger names an account", () => {
+    const standingOrder: StandingOrderForm = {
+      ruleName: "rent_monthly",
+      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "1000", amountUnit: "USDC" }],
+      cadence: "monthly",
+      startAt: "2027-01-01T09:00:00.000Z",
+      timezone: "UTC",
+      expiresAt: "",
+      notifyByEmail: false,
+    };
+    const yaml = buildStandingOrderDsl(standingOrder);
+    expect(parseStandingOrderDsl(yaml), "the premise: the rule reads without the account").toEqual(standingOrder);
+    expect(parseStandingOrderDsl(addTriggerAccount(yaml, "calendar"))).toBeNull();
   });
 });

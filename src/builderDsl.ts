@@ -4,6 +4,7 @@ import {
   FORM_NOTIFY_MESSAGES,
   parsePayeeActionItem,
   parseRoutingTrigger,
+  parseTransferTriggerAccount,
   payeeActions,
   splitActionItems,
   tokenAmountOrShareText,
@@ -26,9 +27,13 @@ import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type DcaSchedule, type PriceTr
  * that accepts a document only when the builder reproduces it byte for byte.
  */
 
-/** What fires a Builder rule: an incoming transfer, a schedule, or a token's
- * price crossing a level. */
+/** What fires a Builder rule: a transfer into or out of an account, a
+ * schedule, or a token's price crossing a level. */
 export type BuilderTriggerSource = "transfer" | "schedule" | "price";
+
+/** The side of a transfer that the watched account is on: `incoming` when it
+ * receives (`incoming_tx`), `outgoing` when it sends (`outgoing_tx`). */
+export type BuilderTransferDirection = "incoming" | "outgoing";
 
 /**
  * The trigger of a Builder rule. Every part is kept whatever
@@ -36,10 +41,18 @@ export type BuilderTriggerSource = "transfer" | "schedule" | "price";
  */
 export interface BuilderTrigger {
   source: BuilderTriggerSource;
-  /** The incoming-transfer condition and the token its range names, as the
-   * Routing form holds them ({@link RoutingForm.condition},
-   * {@link RoutingForm.token}). `anyTx` ignores `token`. */
-  transfer: { condition: RoutingCondition; token: RoutingToken };
+  /** The transfer that fires the rule: the condition and the token its range
+   * names, as the Routing form holds them ({@link RoutingForm.condition},
+   * {@link RoutingForm.token}), then the direction and the watched account.
+   * `anyTx` ignores `token`. */
+  transfer: {
+    condition: RoutingCondition;
+    token: RoutingToken;
+    /** Which side of the transfer the watched account is on. */
+    direction: BuilderTransferDirection;
+    /** The watched account as a 0x address; `null` is this account. */
+    account: string | null;
+  };
   /** The schedule, as the DCA form holds it. */
   schedule: DcaSchedule;
   /** The price level whose cross fires the rule. */
@@ -53,7 +66,7 @@ export interface BuilderSendAction {
   recipients: RoutingRecipient[];
 }
 
-/** A block that sells an amount, or a share of the incoming transfer, for
+/** A block that sells an amount, or a share of the transfer that fired the rule, for
  * another token at market. The fields mean what they mean on {@link SwapForm}. */
 export interface BuilderSwapAction extends Pick<SwapForm, "amount" | "amountUnit" | "toToken"> {
   kind: "swap";
@@ -81,8 +94,14 @@ export interface BuilderForm {
 function builderTriggerMap(trigger: BuilderTrigger): DslMap {
   if (trigger.source === "schedule") return dcaScheduleRuleFields(trigger.schedule);
   if (trigger.source === "price") return { trigger: priceCrossedTriggerMap(trigger.price) };
-  const { condition, token } = trigger.transfer;
-  return { trigger: condition.kind === "anyTx" ? { type: "incoming_tx" } : { type: "incoming_tx", value: valueRangeText(condition, token) } };
+  const { condition, token, direction, account } = trigger.transfer;
+  return {
+    trigger: {
+      type: direction === "incoming" ? "incoming_tx" : "outgoing_tx",
+      ...(account === null ? {} : { account }),
+      ...(condition.kind === "anyTx" ? {} : { value: valueRangeText(condition, token) }),
+    },
+  };
 }
 
 /** The actions that one block emits: {@link payeeActions} for a Send block,
@@ -95,9 +114,11 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
 /**
  * Builds the Builder rule as DSL YAML.
  *
- * An incoming-transfer trigger emits the `incoming_tx` trigger that Routing
- * emits: a `value` range from {@link valueRangeText}, or none under `anyTx`.
- * A schedule emits {@link dcaScheduleRuleFields}, and a price source emits
+ * A transfer trigger emits `incoming_tx` or `outgoing_tx` by its direction,
+ * then `account` unless the account is this account, then a `value` range
+ * from {@link valueRangeText}, or none under `anyTx`. An incoming transfer on
+ * this account is the `incoming_tx` trigger that Routing emits. A schedule
+ * emits {@link dcaScheduleRuleFields}, and a price source emits
  * `priceCrossedTriggerMap`'s `price_crossed` trigger.
  *
  * Each block emits its actions in block order. A Send block emits
@@ -125,18 +146,28 @@ function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
 }
 
 /** Reads the trigger of a Builder rule, or returns `null`. Each part that the
- * rule does not use holds a placeholder: `native` with `any`,
- * {@link PLACEHOLDER_SCHEDULE}, or {@link buildPlaceholderPriceTrigger}. */
+ * rule does not use holds a placeholder: an incoming transfer on this account
+ * with `any` and `native`, {@link PLACEHOLDER_SCHEDULE}, or
+ * {@link buildPlaceholderPriceTrigger}. A transfer trigger reads its type, its
+ * `account` and its range; a `from` or a `to` filter has no control, so the
+ * byte-for-byte check of {@link parseBuilderDsl} refuses it. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
-  const transferPlaceholder: BuilderTrigger["transfer"] = { condition: { kind: "any" }, token: native };
+  const transferPlaceholder: BuilderTrigger["transfer"] = { condition: { kind: "any" }, token: native, direction: "incoming", account: null };
   if (triggerLines.some((l) => /^\s*type:\s*price_crossed\s*$/.test(l))) {
     const price = parsePriceCrossedTrigger(triggerLines);
     return price === null ? null : { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
   }
-  if (triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) {
+  const transferType = triggerLines.map((l) => l.match(/^\s*type:\s*(incoming_tx|outgoing_tx)\s*$/)).find((m) => m);
+  if (transferType) {
     const read = parseRoutingTrigger(triggerLines, native);
     if (read === null || read.condition.kind === "atTime") return null;
-    return { source: "transfer", transfer: { condition: read.condition, token: read.token }, schedule: PLACEHOLDER_SCHEDULE, price: buildPlaceholderPriceTrigger(native) };
+    const transfer: BuilderTrigger["transfer"] = {
+      condition: read.condition,
+      token: read.token,
+      direction: transferType[1] === "incoming_tx" ? "incoming" : "outgoing",
+      account: parseTransferTriggerAccount(triggerLines),
+    };
+    return { source: "transfer", transfer, schedule: PLACEHOLDER_SCHEDULE, price: buildPlaceholderPriceTrigger(native) };
   }
   const schedule = parseDcaSchedule(triggerLines, tailLines);
   return schedule === null ? null : { source: "schedule", transfer: transferPlaceholder, schedule, price: buildPlaceholderPriceTrigger(native) };
@@ -179,11 +210,11 @@ function parseBuilderActions(actionLines: string[]): BuilderAction[] | null {
  * only a document that {@link buildBuilderDsl} reproduces byte for byte.
  *
  * The returned form can differ from the source form. Each trigger part that
- * the rule does not use holds a placeholder: `native` with the `any`
- * condition, a `once` schedule with no instant, or a price trigger on
- * `native` with no level. `native` is also the token
- * of an `anyTx` trigger. A `once` schedule reads in UTC. Adjacent Send blocks
- * merge as {@link parseBuilderActions} says.
+ * the rule does not use holds a placeholder: an incoming transfer on this
+ * account with `native` and the `any` condition, a `once` schedule with no
+ * instant, or a price trigger on `native` with no level. `native` is also the
+ * token of an `anyTx` trigger. A `once` schedule reads in UTC. Adjacent Send
+ * blocks merge as {@link parseBuilderActions} says.
  */
 export function parseBuilderDsl(yaml: string, native: RoutingToken): BuilderForm | null {
   const feesMethod = readFeesMethod(yaml);

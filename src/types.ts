@@ -52,7 +52,7 @@ export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Ne
  *   along with the amount filter. Such a rule watches *every* token the chain
  *   carries: its native coin plus every token the engine has an address for,
  *   narrowed by `global.token_allowlist` where a document sets one
- *   (`core/engine/src/triggers/incoming_tx.rs`'s `TokenWatch`). That is what
+ *   (`core/engine/src/triggers/transfer.rs`'s `TokenWatch`). That is what
  *   makes it the one condition firing on a plain wallet-to-wallet send of
  *   anything, and it is what {@link ANY_WATCHED_TOKEN} answers for.
  * - `any` is the open-upper range `0.. <TOKEN>` (`ValueRange::OpenHi`) — any
@@ -258,7 +258,7 @@ export interface RoutingRecipient {
  * fixed instant.
  *
  * `atTime` exists because the DSL has no manual trigger — the whole trigger
- * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`/
+ * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`/`outgoing_tx`/
  * `price_crossed` (`core/dsl/docs/dsl_spec.schema`), which is exactly what the engine's fold
  * builds fires for (`core/engine/src/fold.rs`) — so "swap now" is
  * expressed as a one-shot `at_fixed_time` a moment in the future. The

@@ -138,6 +138,26 @@ rules:
 `);
   });
 
+  it("puts a transfer trigger's account after its type, then its receiver filter, then its value", () => {
+    const typed = `rules:
+  r:
+    trigger: {value: "1..500 USDC", to: "0x3333333333333333333333333333333333333333", account: "0x2222222222222222222222222222222222222222", type: outgoing_tx}
+    actions: [{value: "trigger.value * 50%", to: "0x2222222222222222222222222222222222222222", type: send_one}]
+`;
+    expect(normalizeDocumentOrFail(typed)).toBe(`rules:
+  r:
+    trigger:
+      type: outgoing_tx
+      account: "0x2222222222222222222222222222222222222222"
+      to: "0x3333333333333333333333333333333333333333"
+      value: "1..500 USDC"
+    actions:
+      - type: send_one
+        to: "0x2222222222222222222222222222222222222222"
+        value: "trigger.value * 50%"
+`);
+  });
+
   it("keeps each value and type as serde_yaml reads it", () => {
     const typed = `plugins:
   big: 18446744073709551615

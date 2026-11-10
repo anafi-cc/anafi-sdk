@@ -87,7 +87,7 @@ export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): str
         // A `"percent"` payee is *not* rewritten here: a Routing payee's unit
         // IS its token, so a fallback would have to invent the asset someone
         // is paid in. The engine refuses the document
-        // (`TriggerValueWithoutIncomingTx`), and `routingIncompleteReason`
+        // (`TriggerValueWithoutTransferTrigger`), and `routingIncompleteReason`
         // refuses it first with a reason the form can show — see its note.
         // `buildSwapDsl` treats a share under this trigger the same way.
         { type: "at_fixed_time", timestamps: [form.condition.timestamp] }
@@ -226,7 +226,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   // Everything above finds the lines it is looking for and ignores every other
   // one, which is not enough on its own: the DSL admits fields this form has no
   // control for on exactly the elements it does read — `from:` on the trigger
-  // (`core/dsl/src/build.rs`'s `incoming_tx` arm accepts `type`/`from`/`value`)
+  // (`core/dsl/src/build.rs`'s `incoming_tx` arm accepts `type`/`account`/`from`/`value`)
   // and `enabled:`/`expiry:` on the rule (its `build_rule`) — so a document
   // carrying one of them matched every pattern above and read back as though
   // the field were absent. That reading is worse than no reading: the caller
@@ -408,6 +408,18 @@ export function parseRoutingTrigger(triggerLines: string[], native: RoutingToken
   if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: native };
   if (ranges.length !== 1) return null;
   return parseValueRangeText(ranges[0][1]);
+}
+
+/**
+ * Reads the watched account of an `incoming_tx` or an `outgoing_tx` trigger:
+ * the 0x address of its `account: "0x…"` line, with its letter case kept.
+ * Returns `null` when no such line exists. A reader that rebuilds the text
+ * refuses an `account` this function cannot read, such as a `$variable`,
+ * because the rebuilt text lacks it.
+ */
+export function parseTransferTriggerAccount(triggerLines: readonly string[]): string | null {
+  const account = triggerLines.map((l) => l.match(/^\s*account:\s*"(0x[0-9a-fA-F]{40})"\s*$/)).find((m) => m);
+  return account ? account[1] : null;
 }
 
 /**

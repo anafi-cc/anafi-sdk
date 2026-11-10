@@ -57,7 +57,7 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * shared {@link tokenAmountOrShareText}, exactly as a Routing payee's is, and
  * is not rewritten under any trigger: a `"percent"` amount under `atTime` is
  * emitted as written and the engine refuses it
- * (`TriggerValueWithoutIncomingTx`) — the treatment `buildRoutingDsl` gives a
+ * (`TriggerValueWithoutTransferTrigger`) — the treatment `buildRoutingDsl` gives a
  * share under the same trigger.
  *
  * Under `anyTx` a `"percent"` amount is emitted as written: a share of

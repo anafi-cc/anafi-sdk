@@ -53,7 +53,7 @@ describe("buildStandingOrderDsl", () => {
       ruleName: RENT.ruleName,
       trigger: {
         source: "schedule",
-        transfer: { condition: { kind: "any" }, token: "ETH" },
+        transfer: { condition: { kind: "any" }, token: "ETH", direction: "incoming", account: null },
         schedule: { cadence: RENT.cadence, timezone: RENT.timezone, startAt: RENT.startAt, expiresAt: RENT.expiresAt },
         price: { token: "ETH", direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
       },
