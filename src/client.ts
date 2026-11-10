@@ -7,6 +7,7 @@ import {
   type AdapterPublicClient,
   type DelegationAdapters,
 } from "./adapters";
+import { readAtBlock, resolveReadBlock, type BlockReadOptions } from "./blockRead";
 import { discoverAccounts as fetchAccountSuggestions, type AccountKind, type DiscoverAccountsResponse } from "./accounts";
 import { getActivity, type ActivityItem } from "./activity";
 import { BackendRequestError, DslStageRefusedError } from "./backendErrors";
@@ -115,12 +116,18 @@ export interface ProvisionWalletResult {
   accountKind: AccountKind;
   kind: "deployed" | "already_deployed";
   txHash?: Hex;
+  /** The block of the deploy's receipt; `null` when nothing was sent, or when a
+   * relayed deploy's receipt did not arrive (see {@link waitForRelayedTransaction}). */
+  confirmedBlock: bigint | null;
 }
 
 /** Result of a DSL commit, including the actual inner execution outcome. */
 export interface DslCommitSubmitResult {
   txHash: Hex;
   kind: "committed" | "inner_reverted";
+  /** The block of the commit's receipt; `null` when a relayed commit's receipt
+   * did not arrive (see {@link waitForRelayedTransaction}). */
+  confirmedBlock: bigint | null;
 }
 
 /**
@@ -175,6 +182,9 @@ export interface StagedSafeDsl {
   enableAdapter: boolean;
   /** The engine's sanity findings, verbatim and in its order; empty for a clean document. */
   warnings: string[];
+  /** The block of the provision the stage made, or `null` when it made none or
+   * its receipt did not arrive: the lowest block the commit reads the Safe at. */
+  minReadBlock: bigint | null;
 }
 
 /** The outcome of one owner-authorized Safe execution, relayed or sent from the owner's EOA. */
@@ -182,6 +192,9 @@ export interface SafeOwnerExecResult {
   txHash: Hex;
   /** Whether the Safe reports that its inner call succeeded. */
   success: boolean;
+  /** The block of the transaction's receipt; `null` when a relayed transaction's
+   * receipt did not arrive (see {@link waitForRelayedTransaction}). */
+  confirmedBlock: bigint | null;
 }
 
 /** A wallet's registry identity together with the block it was read at, so the two describe one chain state. */
@@ -197,6 +210,9 @@ export interface OnChainDslAtBlock {
  * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
  * otherwise. A relayed write passes through {@link waitForRelayedTransaction}
  * before it resolves. An owner-sent write resolves on its own receipt.
+ *
+ * A read that takes {@link BlockReadOptions} reads at its block under the
+ * retry rule of {@link readAtBlock}; without them it reads as it always did.
  */
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
@@ -206,14 +222,15 @@ export interface AnafiClient {
    * address or empty creation code.
    */
   predictSafe(eoa: Hex): Promise<Hex>;
-  isWalletDeployed(aa: Hex): Promise<boolean>;
-  readLiveDelegationAdapters(): Promise<DelegationAdapters>;
-  readAccountAdapter(aa: Hex): Promise<Hex | null>;
+  /** The block a read pinned after `floor` uses: see {@link resolveReadBlock}. */
+  resolveReadBlock(floor: bigint | null): Promise<bigint>;
+  isWalletDeployed(aa: Hex, options?: BlockReadOptions): Promise<boolean>;
+  readLiveDelegationAdapters(options?: BlockReadOptions): Promise<DelegationAdapters>;
+  readAccountAdapter(aa: Hex, options?: BlockReadOptions): Promise<Hex | null>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
-  /** Reads `commitments(aa)` at the current block, and returns that block with it. */
-  readDslCommitmentAt(aa: Hex): Promise<OnChainDslAtBlock>;
-  /** Reads `commitments(aa)` as it stood at `block`: `null` when the account had committed nothing by then. */
-  readDslCommitmentAtBlock(aa: Hex, block: bigint): Promise<OnChainDsl | null>;
+  /** Reads `commitments(aa)` as it stood at `at`'s block, once at a bare block:
+   * `null` when the account had committed nothing by then. */
+  readDslCommitmentAtBlock(aa: Hex, at: bigint | BlockReadOptions): Promise<OnChainDsl | null>;
   /**
    * The last block the engine's fold has processed, as the backend's
    * `GET /health/deep` relays it (`engine.synced_block_height`). `null` on
@@ -253,7 +270,7 @@ export interface AnafiClient {
    */
   setTestingSponsorship(aa: Hex, sponsored: boolean): Promise<WalletSponsorship>;
   discoverAccounts(eoa: Hex): Promise<DiscoverAccountsResponse>;
-  readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean>;
+  readSafeModuleEnabled(safe: Hex, adapter: Hex, options?: BlockReadOptions): Promise<boolean>;
   /**
    * Has the owner `eoa` authorize the bare `enableModule` for an admitted Safe
    * with threshold 1. Requires the configured adapter to be live.
@@ -271,13 +288,16 @@ export interface AnafiClient {
    * several — as one Safe transaction, and lands it, relayed or owner-sent as
    * every owner operation is. Runs `onSigned` once the wallet answers its
    * prompt. Resolves with the Safe's verdict, and rejects on a reverted receipt.
+   * With `minReadBlock`, the block of a provision that just made the Safe, the
+   * owner checks and the nonce read at or above that block.
    */
-  executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void }): Promise<SafeOwnerExecResult>;
+  executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void; minReadBlock?: bigint | null }): Promise<SafeOwnerExecResult>;
   /**
    * Stages `yaml` for `write` and opens the engine's sanity findings. An
    * `arm` provisions a predicted Safe with no code first. That raises no
    * prompt when the backend pays, and the owner's deploy transaction when it
-   * does not. Nothing else in the stage prompts the wallet.
+   * does not. Nothing else in the stage prompts the wallet. After a provision
+   * the Safe checks read at or above its block.
    * The method refuses an invalid Safe or adapter before it sends the stage
    * request. A stale parent throws {@link DslStaleParentError}. Another engine
    * refusal throws {@link DslStageRefusedError}.
@@ -286,10 +306,11 @@ export interface AnafiClient {
   /**
    * Has the Safe's owner authorize one Safe transaction that commits
    * `staged`, relayed or owner-sent. The transaction also enables the module
-   * when `staged.enableAdapter` is true. It reports the wallet prompt through
-   * `onStep` and the wallet's answer through `onSigned`, before the relay
-   * request or the receipt wait. A thrown callback does not stop the write.
-   * It refuses a staged document whose attestation has lapsed.
+   * when `staged.enableAdapter` is true. It reads the Safe's nonce after the
+   * stage, at or above `staged.minReadBlock`. It reports the wallet prompt
+   * through `onStep` and the wallet's answer through `onSigned`, before the
+   * relay request or the receipt wait. A thrown callback does not stop the
+   * write. It refuses a staged document whose attestation has lapsed.
    */
   commitStagedDsl(params: { staged: StagedSafeDsl; onStep?: (step: "safe") => void; onSigned?: () => void }): Promise<DslCommitSubmitResult>;
   /** {@link AnafiClient.stageDsl} for `arm`, then {@link AnafiClient.commitStagedDsl}. */
@@ -348,6 +369,12 @@ const SAFE_MODULE_PAGE_LIMIT = 20;
 const RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS = 60_000;
 /** How long an owner-sent transaction may take to return its receipt: the bound that a relayed request gets, {@link REQUEST_TIMEOUT_MS}. */
 const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
+/**
+ * How long the SDK's own reads pinned after its own write may take, retries
+ * included (see {@link readAtBlock}): the deploy check after an owner-sent
+ * deploy, the Safe checks after a provision, and the nonce read after one.
+ */
+const READ_AFTER_WRITE_DEADLINE_MS = 20_000;
 /** The way out a revoke names when this client cannot send it: the owner disables the module through another wallet and pays its gas. */
 const SELF_FUNDED_REVOKE_HINT = "Use the self-funded path instead: disable the module from the Safe itself, for example in its own wallet UI.";
 /**
@@ -357,10 +384,17 @@ const SELF_FUNDED_REVOKE_HINT = "Use the self-funded path instead: disable the m
  */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
 
-/** The receipt fields that decide an owner-sent transaction's outcome. */
+/** The receipt fields that decide an owner-sent transaction's outcome, and the block it landed in. */
 interface OwnerTransactionReceipt {
   status: "success" | "reverted";
   logs: { address: Hex; topics: Hex[] }[];
+  blockNumber: bigint;
+}
+
+/** Reads the block number of a receipt record, and throws on a missing or malformed one. */
+function readReceiptBlockNumber(receipt: Record<string, unknown>, label: string): bigint {
+  if (typeof receipt.blockNumber !== "bigint" || receipt.blockNumber < 0n) throw new Error(`${label}: invalid blockNumber`);
+  return receipt.blockNumber;
 }
 
 /** Reads the receipt that `publicClient` returned for `txHash`, rather than casting it. */
@@ -375,24 +409,27 @@ function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransact
     if (!Array.isArray(log.topics) || !log.topics.every((topic) => typeof topic === "string" && isHex(topic))) throw new Error(`${label} log ${index}: invalid topics`);
     return { address: log.address as Hex, topics: log.topics as Hex[] };
   });
-  return { status: receipt.status, logs };
+  return { status: receipt.status, logs, blockNumber: readReceiptBlockNumber(receipt, label) };
 }
 
 /**
  * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
  * `publicClient`'s own RPC to return the receipt of `txHash`, a transaction
- * the backend's relay reported landed, then resolves whether or not the
- * receipt arrived.
+ * the backend's relay reported landed. Resolves with the receipt's block, or
+ * with `null` when the receipt did not arrive or carried no valid block.
  *
  * The relay reads the chain through another provider, which can be ahead of
  * this client's, so a read made the moment the relay answers can miss the
  * write. It never rejects.
  */
-export async function waitForRelayedTransaction(publicClient: AnafiPublicClient, txHash: Hex): Promise<void> {
+export async function waitForRelayedTransaction(publicClient: AnafiPublicClient, txHash: Hex): Promise<bigint | null> {
   try {
-    await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS });
+    const label = `receipt of relayed transaction ${txHash}`;
+    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS });
+    return readReceiptBlockNumber(responseRecord(receipt, label), label);
   } catch (error) {
     console.warn(`this client's RPC returned no receipt for relayed transaction ${txHash}; reading on without it`, error);
+    return null;
   }
 }
 
@@ -452,7 +489,8 @@ function readStagedDslReply(value: unknown): StagedDslReply {
   };
 }
 
-function readProvisionWalletResult(value: unknown): ProvisionWalletResult {
+/** Reads the provisioning route's reply; the block comes from this client's own receipt wait. */
+function readProvisionWalletResult(value: unknown): Omit<ProvisionWalletResult, "confirmedBlock"> {
   const body = responseRecord(value, "provisionWallet");
   if (typeof body.aa !== "string" || !isAddress(body.aa, { strict: false })) throw new Error("provisionWallet: invalid account address");
   if (body.accountKind !== "safe_module") throw new Error("provisionWallet: invalid account kind");
@@ -462,7 +500,8 @@ function readProvisionWalletResult(value: unknown): ProvisionWalletResult {
   return { aa: account, accountKind: body.accountKind, kind: body.kind, ...(txHash === undefined ? {} : { txHash }) };
 }
 
-function readSafeOwnerExecResult(value: unknown): SafeOwnerExecResult {
+/** Reads the relay's reply to a Safe execution; the block comes from this client's own receipt wait. */
+function readSafeOwnerExecResult(value: unknown): Omit<SafeOwnerExecResult, "confirmedBlock"> {
   const body = responseRecord(value, "safe.sponsor_exec");
   if (typeof body.success !== "boolean") throw new Error("safe.sponsor_exec: invalid success flag");
   return { txHash: readResponseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
@@ -585,13 +624,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return cfg.addresses.safe;
   }
 
-  async function isAdapterLive(adapter: Hex): Promise<boolean> {
-    const live = await readLiveDelegationAdapters();
+  async function isAdapterLive(adapter: Hex, options?: BlockReadOptions): Promise<boolean> {
+    const live = await readLiveDelegationAdapters(options);
     return live.safe !== undefined && sameAddress(live.safe, adapter);
   }
 
-  async function assertAdapterLive(adapter: Hex): Promise<void> {
-    if (!(await isAdapterLive(adapter))) throw new Error(`${adapter} is not the live configured safe_module adapter`);
+  async function assertAdapterLive(adapter: Hex, options?: BlockReadOptions): Promise<void> {
+    if (!(await isAdapterLive(adapter, options))) throw new Error(`${adapter} is not the live configured safe_module adapter`);
   }
 
   async function predictSafe(eoa: Hex): Promise<Hex> {
@@ -613,42 +652,44 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     });
   }
 
-  async function isWalletDeployed(aa: Hex): Promise<boolean> {
-    const code = await cfg.publicClient.getCode({ address: aa });
+  async function isWalletDeployed(aa: Hex, options?: BlockReadOptions): Promise<boolean> {
+    const code = await readAtBlock(
+      options,
+      (blockNumber) => cfg.publicClient.getCode({ address: aa, ...(blockNumber === undefined ? {} : { blockNumber }) }),
+      (answer) => answer === undefined || answer === "0x",
+    );
     return code !== undefined && code !== "0x";
   }
 
-  async function readLiveDelegationAdapters(): Promise<DelegationAdapters> {
-    return readLiveConfiguredAdapters(cfg.publicClient, cfg.addresses.anafiRegistry, cfg.delegationAdapters);
+  async function readLiveDelegationAdapters(options?: BlockReadOptions): Promise<DelegationAdapters> {
+    return readLiveConfiguredAdapters(cfg.publicClient, cfg.addresses.anafiRegistry, cfg.delegationAdapters, options);
   }
 
-  async function readAccountAdapter(aa: Hex): Promise<Hex | null> {
+  async function readAccountAdapter(aa: Hex, options?: BlockReadOptions): Promise<Hex | null> {
     return readClassifiedAccountAdapter({
       publicClient: cfg.publicClient,
       registry: cfg.addresses.anafiRegistry,
       configured: cfg.delegationAdapters,
       account: aa,
+      options,
     });
   }
 
-  async function readDslCommitmentAtBlock(aa: Hex, blockNumber: bigint | undefined): Promise<OnChainDsl | null> {
-    const [hash, version] = (await cfg.publicClient.readContract({
-      address: cfg.addresses.dslRegistry,
-      abi: ANAFI_DSL_REGISTRY_ABI,
-      functionName: "commitments",
-      args: [aa],
-      ...(blockNumber === undefined ? {} : { blockNumber }),
-    })) as [Hex, bigint];
+  async function readDslCommitmentAtBlock(aa: Hex, at: bigint | BlockReadOptions | undefined): Promise<OnChainDsl | null> {
+    const [hash, version] = (await readAtBlock(at, (blockNumber) =>
+      cfg.publicClient.readContract({
+        address: cfg.addresses.dslRegistry,
+        abi: ANAFI_DSL_REGISTRY_ABI,
+        functionName: "commitments",
+        args: [aa],
+        ...(blockNumber === undefined ? {} : { blockNumber }),
+      }),
+    )) as [Hex, bigint];
     return version === 0n ? null : { hash, version: Number(version) };
   }
 
   async function readDslCommitment(aa: Hex): Promise<OnChainDsl | null> {
     return readDslCommitmentAtBlock(aa, undefined);
-  }
-
-  async function readDslCommitmentAt(aa: Hex): Promise<OnChainDslAtBlock> {
-    const block = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
-    return { dsl: await readDslCommitmentAtBlock(aa, block), block };
   }
 
   async function readEngineSyncedHeight(): Promise<bigint | null> {
@@ -798,22 +839,29 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   /** `POST /api/wallets/provision`: the backend deploys `eoa`'s 1-of-1 Safe and pays for it. */
   async function relayProvisionWallet(eoa: Hex): Promise<ProvisionWalletResult> {
     const provisioned = readProvisionWalletResult(await postJson("/api/wallets/provision", { eoa, kind: "safe_1of1" }));
-    if (provisioned.txHash !== undefined) await waitForRelayedTransaction(cfg.publicClient, provisioned.txHash);
-    return provisioned;
+    const confirmedBlock = provisioned.txHash === undefined ? null : await waitForRelayedTransaction(cfg.publicClient, provisioned.txHash);
+    return { ...provisioned, confirmedBlock };
   }
 
-  /** Deploys `eoa`'s predicted Safe `safe` from `eoa` itself, with the factory call whose arguments {@link predictSafe} derives from. */
+  /**
+   * Deploys `eoa`'s predicted Safe `safe` from `eoa` itself, with the factory
+   * call whose arguments {@link predictSafe} derives from, and checks the code
+   * at the receipt's block under the retry rule.
+   */
   async function deployPredictedSafeFromOwner(safe: Hex, eoa: Hex): Promise<ProvisionWalletResult> {
-    if (await isWalletDeployed(safe)) return { aa: safe, accountKind: "safe_module", kind: "already_deployed" };
+    if (await isWalletDeployed(safe)) return { aa: safe, accountKind: "safe_module", kind: "already_deployed", confirmedBlock: null };
     const release = requireSafeAddresses();
     const calldata = encodeFunctionData({
       abi: SAFE_PROXY_FACTORY_ABI,
       functionName: "createProxyWithNonce",
       args: [release.singleton, safeSetupInitializer({ owner: eoa, toL2Setup: release.toL2Setup, singletonL2: release.singletonL2 }), safeSaltNonce(eoa)],
     });
-    const { txHash } = await sendOwnerTransaction(eoa, release.proxyFactory, calldata);
-    if (!(await isWalletDeployed(safe))) throw new Error(`owner transaction ${txHash} did not deploy Safe ${safe}`);
-    return { aa: safe, accountKind: "safe_module", kind: "deployed", txHash };
+    const { txHash, receipt } = await sendOwnerTransaction(eoa, release.proxyFactory, calldata);
+    // The check is what proves the code, so an empty answer is not read as a node behind the block.
+    if (!(await isWalletDeployed(safe, { block: receipt.blockNumber, deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS }))) {
+      throw new Error(`owner transaction ${txHash} did not deploy Safe ${safe}`);
+    }
+    return { aa: safe, accountKind: "safe_module", kind: "deployed", txHash, confirmedBlock: receipt.blockNumber };
   }
 
   async function provisionPredictedSafe(params: { safe: Hex; eoa: Hex }): Promise<ProvisionWalletResult> {
@@ -881,23 +929,22 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return { reply, warnings: await openDslWarnings(secret, reply.sealedWarnings) };
   }
 
-  async function readSafeModuleEnabled(safe: Hex, adapter: Hex): Promise<boolean> {
-    return (await cfg.publicClient.readContract({
-      address: safe,
-      abi: SAFE_ABI,
-      functionName: "isModuleEnabled",
-      args: [adapter],
-    })) as boolean;
+  async function readSafeModuleEnabled(safe: Hex, adapter: Hex, options?: BlockReadOptions): Promise<boolean> {
+    return (await readAtBlock(options, (blockNumber) =>
+      cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isModuleEnabled", args: [adapter], blockNumber }),
+    )) as boolean;
   }
 
-  async function readSafeNonce(safe: Hex): Promise<bigint> {
-    return (await cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "nonce" })) as bigint;
+  async function readSafeNonce(safe: Hex, options?: BlockReadOptions): Promise<bigint> {
+    return (await readAtBlock(options, (blockNumber) => cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "nonce", blockNumber }))) as bigint;
   }
 
-  async function assertSingleSignatureSafe(safe: Hex, eoa: Hex): Promise<void> {
+  async function assertSingleSignatureSafe(safe: Hex, eoa: Hex, options?: BlockReadOptions): Promise<void> {
     const [threshold, isOwner] = await Promise.all([
-      cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold" }) as Promise<bigint>,
-      cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa] }) as Promise<boolean>,
+      readAtBlock(options, (blockNumber) => cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "getThreshold", blockNumber })) as Promise<bigint>,
+      readAtBlock(options, (blockNumber) =>
+        cfg.publicClient.readContract({ address: safe, abi: SAFE_ABI, functionName: "isOwner", args: [eoa], blockNumber }),
+      ) as Promise<boolean>,
     ]);
     if (threshold !== 1n) throw new Error(`Safe ${safe} has threshold ${threshold}; this client can submit only single-owner Safe transactions`);
     if (!isOwner) throw new Error(`${eoa} is not an owner of Safe ${safe}`);
@@ -935,8 +982,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       }),
     );
     // An inner revert still landed and moved the Safe's nonce, so it is waited for too.
-    await waitForRelayedTransaction(cfg.publicClient, relayed.txHash);
-    return relayed;
+    const confirmedBlock = await waitForRelayedTransaction(cfg.publicClient, relayed.txHash);
+    return { ...relayed, confirmedBlock };
   }
 
   /**
@@ -961,18 +1008,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     // Defensive: the Safe transaction builders set `safeTxGas` and `gasPrice` to 0, so a failed
     // inner call reverts the whole transaction, and this event does not appear.
     const innerCallFailed = receipt.logs.some((log) => sameAddress(log.address, params.safe) && log.topics[0] === SAFE_EXECUTION_FAILURE_TOPIC);
-    return { txHash, success: !innerCallFailed };
+    return { txHash, success: !innerCallFailed, confirmedBlock: receipt.blockNumber };
   }
 
-  async function assertSafeAdapter(safe: Hex, adapter: Hex, requireLive: boolean): Promise<void> {
+  /** Refuses `adapter` unless it is this chain's configured one and admits `safe`, every read at `options`' block or the uncached tip. */
+  async function assertSafeAdapter(safe: Hex, adapter: Hex, requireLive: boolean, options?: BlockReadOptions): Promise<void> {
     if (!cfg.delegationAdapters.safe || !sameAddress(cfg.delegationAdapters.safe, adapter)) {
       throw new Error(`${adapter} is not this chain's configured Safe adapter`);
     }
-    const [blockNumber] = await Promise.all([
-      cfg.publicClient.getBlockNumber({ cacheTime: 0 }),
-      requireLive ? assertAdapterLive(adapter) : Promise.resolve(),
+    const [at] = await Promise.all([
+      options ?? cfg.publicClient.getBlockNumber({ cacheTime: 0 }),
+      requireLive ? assertAdapterLive(adapter, options) : Promise.resolve(),
     ]);
-    if (!(await accountMatchesSafeAdapter(cfg.publicClient, safe, adapter, blockNumber))) {
+    if (!(await accountMatchesSafeAdapter(cfg.publicClient, safe, adapter, at))) {
       throw new Error(`${safe} is not a Safe admitted by adapter ${adapter}`);
     }
   }
@@ -998,11 +1046,21 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return executeSafeTransaction({ safe: params.safe, eoa: params.eoa, tx, relayed });
   }
 
-  async function executeSafeOwnerCalls(params: { safe: Hex; eoa: Hex; legs: readonly SafeBatchLeg[]; onSigned?: () => void }): Promise<SafeOwnerExecResult> {
+  async function executeSafeOwnerCalls(params: {
+    safe: Hex;
+    eoa: Hex;
+    legs: readonly SafeBatchLeg[];
+    onSigned?: () => void;
+    minReadBlock?: bigint | null;
+  }): Promise<SafeOwnerExecResult> {
     const [firstLeg] = params.legs;
     if (!firstLeg) throw new Error("a Safe owner operation needs at least one call");
-    const [relayed] = await Promise.all([isOwnerOperationRelayed(params.safe), assertSingleSignatureSafe(params.safe, params.eoa)]);
-    const nonce = await readSafeNonce(params.safe);
+    const readsAt: BlockReadOptions | undefined =
+      params.minReadBlock === undefined || params.minReadBlock === null
+        ? undefined
+        : { block: await resolveReadBlock(cfg.publicClient, params.minReadBlock), deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true };
+    const [relayed] = await Promise.all([isOwnerOperationRelayed(params.safe), assertSingleSignatureSafe(params.safe, params.eoa, readsAt)]);
+    const nonce = await readSafeNonce(params.safe, readsAt);
     // One call goes out as a plain Safe transaction: MultiSend is for 2 or more, and the batch builder refuses a batch of 1.
     const tx =
       params.legs.length === 1
@@ -1012,20 +1070,25 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function stageDsl(params: StageDslParams): Promise<StagedSafeDsl> {
-    const [enableAdapter, { sealed, secret }] = await Promise.all([
+    const [{ enableAdapter, minReadBlock }, { sealed, secret }] = await Promise.all([
       (async () => {
+        // After a provision the checks read at or above its block, and the Safe has code there.
+        let checksAt: BlockReadOptions | undefined;
+        let provisionBlock: bigint | null = null;
         if (params.write === "arm" && !(await isWalletDeployed(params.safe))) {
-          await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa });
+          provisionBlock = (await provisionPredictedSafe({ safe: params.safe, eoa: params.eoa })).confirmedBlock;
+          const block = await resolveReadBlock(cfg.publicClient, provisionBlock);
+          checksAt = { block, deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true };
         }
         const [, , moduleEnabled] = await Promise.all([
-          assertSafeAdapter(params.safe, params.adapter, true),
-          assertSingleSignatureSafe(params.safe, params.eoa),
-          readSafeModuleEnabled(params.safe, params.adapter),
+          assertSafeAdapter(params.safe, params.adapter, true, checksAt),
+          assertSingleSignatureSafe(params.safe, params.eoa, checksAt),
+          readSafeModuleEnabled(params.safe, params.adapter, checksAt),
         ]);
         if (params.write === "update" && !moduleEnabled) {
           throw new Error(`Safe ${params.safe} has not enabled adapter ${params.adapter}`);
         }
-        return params.write === "arm" && !moduleEnabled;
+        return { enableAdapter: params.write === "arm" && !moduleEnabled, minReadBlock: provisionBlock };
       })(),
       sealDsl(params.safe, params.adapter, params.yaml, params.salt, params.parent),
     ]);
@@ -1041,6 +1104,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       attestationValidUntilUnixSeconds: reply.attestationValidUntil,
       enableAdapter,
       warnings,
+      minReadBlock,
     };
   }
 
@@ -1063,22 +1127,28 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
       engineSig: staged.engineSig,
     });
-    const [nonce, relayed] = await Promise.all([readSafeNonce(staged.safe), isOwnerOperationRelayed(staged.safe)]);
+    const nonceRead =
+      staged.minReadBlock === null
+        ? readSafeNonce(staged.safe)
+        : resolveReadBlock(cfg.publicClient, staged.minReadBlock).then((block) =>
+            readSafeNonce(staged.safe, { block, deadline: Date.now() + READ_AFTER_WRITE_DEADLINE_MS, accountHasCode: true }),
+          );
+    const [nonce, relayed] = await Promise.all([nonceRead, isOwnerOperationRelayed(staged.safe)]);
     const tx = staged.enableAdapter
       ? buildSafeBatchTransaction(requireSafeAddresses().multiSend, [buildSafeEnableModuleLeg(staged.safe, staged.adapter), commitLeg], nonce)
       : buildSafeCallTransaction(commitLeg.target, commitLeg.calldata, nonce);
     const result = await executeSafeTransaction({ safe: staged.safe, eoa: staged.eoa, tx, relayed, onStep: () => invokeStepCallbackSafely(onStep, "safe"), onSigned });
-    return { txHash: result.txHash, kind: result.success ? "committed" : "inner_reverted" };
+    return { txHash: result.txHash, kind: result.success ? "committed" : "inner_reverted", confirmedBlock: result.confirmedBlock };
   }
 
   return {
     readEngineEncKey,
     predictSafe,
+    resolveReadBlock: (floor) => resolveReadBlock(cfg.publicClient, floor),
     isWalletDeployed,
     readLiveDelegationAdapters,
     readAccountAdapter,
     readDslCommitment,
-    readDslCommitmentAt,
     readDslCommitmentAtBlock,
     readEngineSyncedHeight,
     recover,
