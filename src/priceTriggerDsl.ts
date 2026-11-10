@@ -6,14 +6,12 @@ import { PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS, PRICE_TRIGGER_OFFERED_HOLD_SECO
  * builder and a reader, under the contract of `dsl.ts`: the builder prints
  * through the normal layout, and the reader is a line reader over normal text.
  *
- * The level prints as a plain number scalar, so the engine reads it through
- * `serde_yaml` as an i64 or an f64 and prints it back with ryu's shortest
- * text (`core/dsl/src/build.rs`'s `as_text`). {@link isPriceUsdText} admits
- * only the texts that survive that trip unchanged: ryu prints exponent text
- * outside `1e-5 <= |v| < 1e16`, which the DSL's number grammar refuses, and
- * an f64 keeps every decimal of at most 15 significant digits. So the level
- * the engine prices is the level the form shows, and a document reads back
- * byte for byte.
+ * {@link isPriceUsdText}'s bounds hold the levels the engine reads back as
+ * their own text: `core/dsl/src/build.rs` reads a plain level as an i64 or an
+ * f64 and takes its shortest text, and `core/dsl/tests/unit/build.rs`'s
+ * `price_crossed_reads_a_plain_float_level_exactly_at_both_ends_of_its_range`
+ * pins both ends. So the level the engine prices is the level the form shows,
+ * and a document reads back byte for byte.
  */
 
 /** The level's decimal grammar: no sign, no leading zero, up to 8 decimals. */
@@ -45,11 +43,8 @@ export function isPriceUsdText(text: string): boolean {
 }
 
 /**
- * The `price_crossed` trigger map of `trigger`, its keys in the order `type`,
- * `token`, `direction`, `price_usd`, `hold_seconds`, `cooldown_seconds`.
- *
- * A level {@link isPriceUsdText} refuses prints as `0`, which the engine
- * refuses at staging: the builder throws on no draft, however unfinished.
+ * The `price_crossed` trigger map of `trigger`. Never throws: a level
+ * {@link isPriceUsdText} refuses prints as `0`, which that check also refuses.
  */
 export function priceCrossedTriggerMap(trigger: PriceTrigger): DslMap {
   return {

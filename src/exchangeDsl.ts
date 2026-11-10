@@ -401,9 +401,8 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
 /**
  * The Limit order rule as DSL YAML: sell `amount` of `fromToken` for
  * `toToken` when `trigger` (a `price_crossed`) fires, until `expiresAt` when
- * set. Never throws on an unfinished draft: `priceCrossedTriggerMap` prints
- * an unfinished level as `0`, which the engine and {@link parseLimitDsl}
- * both refuse.
+ * set. Never throws on an unfinished draft: a level `isPriceUsdText` refuses
+ * prints as `0`, a text {@link parseLimitDsl} refuses.
  */
 export function buildLimitDsl(form: LimitForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.limit)] : [];
@@ -424,9 +423,8 @@ export function buildLimitDsl(form: LimitForm, feesMethod?: FeesMethod): string 
  * trigger {@link parsePriceCrossedTrigger} accepts, exactly one `exchange`
  * with a literal amount, an optional `expiry:`, the optional email, and no
  * other rule field; then only if {@link buildLimitDsl} reproduces the text
- * byte for byte. That compare declines a `start:`, which the builder never
- * prints. `watchedTokenFollows` is `false`: a committed trigger never follows
- * a later trade edit.
+ * byte for byte, so a `start:` is refused. The form it returns has
+ * `watchedTokenFollows` `false`.
  */
 export function parseLimitDsl(yaml: string): LimitForm | null {
   const feesMethod = readFeesMethod(yaml);
