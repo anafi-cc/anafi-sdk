@@ -39,9 +39,8 @@ export interface DslMap {
 }
 
 /** A number a builder hands {@link printRuleDocument} as its source text,
- * printed verbatim as a plain scalar: a decimal such as `5000.5`, which no
- * JavaScript number prints back byte for byte. The printer refuses a text
- * that `serde_yaml` would not read as an integer or a float. */
+ * such as `5000.5`, printed verbatim as a plain scalar. The printer refuses a
+ * text that `serde_yaml` would not read as an integer or a float. */
 export class DslNumberText {
   constructor(readonly numberText: string) {}
 }

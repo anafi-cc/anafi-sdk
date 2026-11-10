@@ -6,12 +6,10 @@ import { PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS, PRICE_TRIGGER_OFFERED_HOLD_SECO
  * builder and a reader, under the contract of `dsl.ts`: the builder prints
  * through the normal layout, and the reader is a line reader over normal text.
  *
- * {@link isPriceUsdText}'s bounds hold the levels the engine reads back as
- * their own text: `core/dsl/src/build.rs` reads a plain level as an i64 or an
- * f64 and takes its shortest text, and `core/dsl/tests/unit/build.rs`'s
+ * {@link isPriceUsdText}'s bounds admit only levels the DSL reads back as
+ * their own text, so a document carries its level byte for byte. The test
  * `price_crossed_reads_a_plain_float_level_exactly_at_both_ends_of_its_range`
- * pins both ends. So the level the engine prices is the level the form shows,
- * and a document reads back byte for byte.
+ * in `core/dsl/tests/unit/build.rs` pins both ends.
  */
 
 /** The level's decimal grammar: no sign, no leading zero, up to 8 decimals. */

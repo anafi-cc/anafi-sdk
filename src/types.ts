@@ -390,9 +390,10 @@ export interface LimitForm {
   /** The `price_crossed` trigger the trade waits on. Its token is always a
    * concrete symbol, so the document follows from the form alone. */
   trigger: PriceTrigger;
-  /** Draft-only: whether the card keeps `trigger.token` equal to the trade's
-   * priced side on every trade edit. The document never carries it; the
-   * reader answers `false`. */
+  /** Draft-only, never in the document. `true`: the watched token is not
+   * the user's pick and may follow the trade's priced side; `false`: the user
+   * picked it, or the trigger is committed, from this draft or read back from
+   * a committed document. See `frontend/webapp/src/limit/limitForm.ts`. */
   watchedTokenFollows: boolean;
   /** The number as typed, counted in {@link fromToken}'s units. */
   amount: string;
