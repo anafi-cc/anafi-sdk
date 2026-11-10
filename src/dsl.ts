@@ -29,6 +29,7 @@ export const FORM_NOTIFY_MESSAGES = {
   dca: "Your DCA automation fired.",
   limit: "Your Limit order automation fired.",
   standing_order: "Your Standing order automation fired.",
+  reimburse: "Your Reimburse automation fired.",
   builder: "Your Builder automation fired.",
 } as const;
 

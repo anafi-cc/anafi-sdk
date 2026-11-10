@@ -5,6 +5,7 @@ import { documentWithNotificationEmail, readFeesMethod, singleRuleDocument, spli
 import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, FORM_NOTIFY_MESSAGES, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
 import { buildDcaDsl, buildLimitDsl, buildSwapDsl, parseDcaDsl, parseLimitDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
+import { buildReimburseDsl, parseReimburseDsl, type ReimburseForm } from "../src/reimburseDsl";
 import { buildStandingOrderDsl, parseStandingOrderDsl } from "../src/standingOrderDsl";
 import { ANY_WATCHED_TOKEN, PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS } from "../src/types";
 import type { DcaForm, Hex, LimitForm, OnChainDsl, RoutingForm, RoutingToken, StandingOrderForm, SwapForm } from "../src/types";
@@ -903,11 +904,20 @@ describe("the form rules with an email notify, against the Rust vector", () => {
       expiresAt: "2028-01-01T09:00:00.000Z",
       notifyByEmail: true,
     };
+    const reimburse: ReimburseForm = {
+      ruleName: "dapp_reimburse_5afe06",
+      account: "0x2222222222222222222222222222222222222222",
+      token: "USDC",
+      condition: { kind: "between", min: "1", max: "500" },
+      percent: "50",
+      notifyByEmail: true,
+    };
     expect(documentWithNotificationEmail(buildRoutingDsl(routing), vector.inbox)).toBe(vector.routing);
     expect(documentWithNotificationEmail(buildSwapDsl(swap), vector.inbox)).toBe(vector.swap);
     expect(documentWithNotificationEmail(buildDcaDsl(dca), vector.inbox)).toBe(vector.dca);
     expect(documentWithNotificationEmail(buildLimitDsl(limit), vector.inbox)).toBe(vector.limit);
     expect(documentWithNotificationEmail(buildStandingOrderDsl(standingOrder), vector.inbox)).toBe(vector.standing_order);
+    expect(documentWithNotificationEmail(buildReimburseDsl(reimburse), vector.inbox)).toBe(vector.reimburse);
   });
 
   it("reads each rule back from its document's slice with the switch on", () => {
@@ -917,6 +927,7 @@ describe("the form rules with an email notify, against the Rust vector", () => {
     expect(parseDcaDsl(ruleOf(vector.dca))?.notifyByEmail).toBe(true);
     expect(parseLimitDsl(ruleOf(vector.limit))?.notifyByEmail).toBe(true);
     expect(parseStandingOrderDsl(ruleOf(vector.standing_order))?.notifyByEmail).toBe(true);
+    expect(parseReimburseDsl(ruleOf(vector.reimburse), "ETH")?.notifyByEmail).toBe(true);
   });
 });
 
