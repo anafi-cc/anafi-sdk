@@ -28,6 +28,7 @@ export const FORM_NOTIFY_MESSAGES = {
   swap: "Your Swap automation fired.",
   dca: "Your DCA automation fired.",
   limit: "Your Limit order automation fired.",
+  standing_order: "Your Standing order automation fired.",
   builder: "Your Builder automation fired.",
 } as const;
 
@@ -214,7 +215,7 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
 
   if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/)) return null;
 
-  const recipients = parseRoutingActions(actionLines);
+  const recipients = parsePayeeActions(actionLines);
   if (!recipients) return null;
 
   const trigger = parseRoutingTrigger(triggerLines, native);
@@ -305,9 +306,10 @@ export function parsePayeeActionItem(item: DslActionItem): RoutingRecipient[] | 
 /**
  * The payees of a rule's actions: at most one send (`send_one`/`send_batch`),
  * first, then any number of `off_ramp`s — the order {@link payeeActions}
- * emits them in — and at least one payee overall.
+ * emits them in — and at least one payee overall. Returns `null` for any
+ * other list.
  */
-function parseRoutingActions(actionLines: string[]): RoutingForm["recipients"] | null {
+export function parsePayeeActions(actionLines: string[]): RoutingForm["recipients"] | null {
   const items = splitActionItems(actionLines);
   if (items === null) return null;
   const recipients: RoutingForm["recipients"] = [];

@@ -380,6 +380,37 @@ export interface DcaForm {
  * first execution and the optional end. */
 export type DcaSchedule = Pick<DcaForm, "cadence" | "timezone" | "startAt" | "expiresAt">;
 
+/** The cadences a standing order repeats on: the calendar cadences of a
+ * recurring payment. Every one is a {@link DcaCadence}, so the schedule emits
+ * through the DCA rule's schedule builder. */
+export type StandingOrderCadence = Extract<DcaCadence, "daily" | "weekly" | "monthly">;
+
+/** Provides the standing order cadence values in display order. */
+export const STANDING_ORDER_CADENCES: readonly StandingOrderCadence[] = ["daily", "weekly", "monthly"];
+
+/**
+ * Everything the Standing order form collects: pay `recipients` on
+ * `cadence`, from `startAt` until `expiresAt` — or until revoked, when no end
+ * is set. The schedule fields mean what they mean on {@link DcaForm}.
+ */
+export interface StandingOrderForm {
+  ruleName: string;
+  /** The payees, in row order, never empty. Each is paid a literal amount: a
+   * calendar fire carries no `trigger.value` for a share to be a share of. */
+  recipients: RoutingRecipient[];
+  /** How often the rule pays — see {@link StandingOrderCadence}. */
+  cadence: StandingOrderCadence;
+  /** The first payment, as an RFC-3339 instant — see {@link DcaForm.startAt}. */
+  startAt: string;
+  /** The IANA timezone the schedule keeps time in — see {@link DcaForm.timezone}. */
+  timezone: string;
+  /** The stop time as an RFC-3339 instant, or `""` for no end — see {@link DcaForm.expiresAt}. */
+  expiresAt: string;
+  /** Whether the rule emails its account's inbox each time it fires — see
+   * {@link RoutingForm.notifyByEmail}. */
+  notifyByEmail: boolean;
+}
+
 /**
  * Everything the Limit order form collects: sell `amount` of `fromToken` for
  * `toToken` each time `trigger` fires, until `expiresAt` — or until revoked, when

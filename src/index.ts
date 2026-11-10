@@ -14,6 +14,7 @@ export * from "./dsl";
 export * from "./document";
 export * from "./exchangeDsl";
 export * from "./builderDsl";
+export * from "./standingOrderDsl";
 export * from "./priceTriggerDsl";
 export * from "./seal";
 export * from "./channel";
