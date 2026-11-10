@@ -423,9 +423,9 @@ export interface PriceTrigger {
   /** The level in US dollars, as typed: a decimal text that `isPriceUsdText`
    * (`priceTriggerDsl.ts`) accepts once the form is complete. */
   priceUsd: string;
-  /** One of {@link PRICE_TRIGGER_HOLD_SECONDS}. */
+  /** One of {@link PRICE_TRIGGER_OFFERED_HOLD_SECONDS}. */
   holdSeconds: number;
-  /** One of {@link PRICE_TRIGGER_COOLDOWN_SECONDS}. */
+  /** One of {@link PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS}. */
   cooldownSeconds: number;
 }
 
@@ -434,11 +434,11 @@ export interface PriceTrigger {
 export const PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS = 3_153_600_000;
 
 /** The hold durations a price trigger offers, in seconds, in display order. */
-export const PRICE_TRIGGER_HOLD_SECONDS: readonly number[] = [0, 60, 300, 900, 3600, 86400];
+export const PRICE_TRIGGER_OFFERED_HOLD_SECONDS: readonly number[] = [0, 60, 300, 900, 3600, 86400];
 
 /** The cooldowns a price trigger offers, in seconds, in display order: the
  * one-shot cooldown first, then none, then the durations. */
-export const PRICE_TRIGGER_COOLDOWN_SECONDS: readonly number[] = [PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, 0, 3600, 86400, 604800];
+export const PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS: readonly number[] = [PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, 0, 3600, 86400, 604800];
 
 /**
  * Defines the values that the Routing form collects.

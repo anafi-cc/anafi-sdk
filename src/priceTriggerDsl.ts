@@ -1,5 +1,5 @@
 import { DslNumberText, type DslMap } from "./normalLayout";
-import { PRICE_TRIGGER_COOLDOWN_SECONDS, PRICE_TRIGGER_HOLD_SECONDS, ROUTING_TOKENS, type PriceTrigger, type RoutingToken } from "./types";
+import { PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS, PRICE_TRIGGER_OFFERED_HOLD_SECONDS, ROUTING_TOKENS, type PriceTrigger, type RoutingToken } from "./types";
 
 /**
  * The DSL's `price_crossed` trigger (`core/dsl/docs/dsl_spec.schema`) as a
@@ -80,8 +80,8 @@ function parseOfferedSeconds(text: string, offered: readonly number[]): number |
  * {@link priceCrossedTriggerMap} prints, in its order: `token` a
  * {@link ROUTING_TOKENS} symbol, plain or double-quoted; `direction` `above`
  * or `below`; `price_usd` a plain level {@link isPriceUsdText} accepts;
- * `hold_seconds` one of {@link PRICE_TRIGGER_HOLD_SECONDS}; and
- * `cooldown_seconds` one of {@link PRICE_TRIGGER_COOLDOWN_SECONDS}.
+ * `hold_seconds` one of {@link PRICE_TRIGGER_OFFERED_HOLD_SECONDS}; and
+ * `cooldown_seconds` one of {@link PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS}.
  */
 export function parsePriceCrossedTrigger(triggerLines: readonly string[]): PriceTrigger | null {
   const at = triggerLines.findIndex((line) => /^\s*trigger:\s*$/.test(line));
@@ -98,8 +98,8 @@ export function parsePriceCrossedTrigger(triggerLines: readonly string[]): Price
   const token = (ROUTING_TOKENS as readonly string[]).includes(symbol) ? (symbol as RoutingToken) : null;
   const direction = fields.get("direction");
   const priceUsd = fields.get("price_usd")!;
-  const holdSeconds = parseOfferedSeconds(fields.get("hold_seconds")!, PRICE_TRIGGER_HOLD_SECONDS);
-  const cooldownSeconds = parseOfferedSeconds(fields.get("cooldown_seconds")!, PRICE_TRIGGER_COOLDOWN_SECONDS);
+  const holdSeconds = parseOfferedSeconds(fields.get("hold_seconds")!, PRICE_TRIGGER_OFFERED_HOLD_SECONDS);
+  const cooldownSeconds = parseOfferedSeconds(fields.get("cooldown_seconds")!, PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS);
   if (token === null || (direction !== "above" && direction !== "below") || !isPriceUsdText(priceUsd) || holdSeconds === null || cooldownSeconds === null) return null;
   return { token, direction, priceUsd, holdSeconds, cooldownSeconds };
 }
