@@ -9,10 +9,21 @@ const TREASURY: Hex = "0x2222222222222222222222222222222222222222";
 const USDC: Hex = "0x3333333333333333333333333333333333333333";
 const EURC: Hex = "0x4444444444444444444444444444444444444444";
 const USDC_FLOOR = { token: "USDC", tokenAddress: USDC, amountRaw: "200000" };
-const FEES_ON = { feesOn: true, treasury: TREASURY, bps: 20, floorUsdCents: 20, floors: [USDC_FLOOR], feeTokens: ["ETH", "USDC"], observedAt: 1_700_000_000 };
+const FEES_ON = {
+  feesOn: true,
+  treasury: TREASURY,
+  bps: 20,
+  floorUsdCents: 20,
+  floors: [USDC_FLOOR],
+  feeTokens: ["ETH", "USDC"],
+  observedAt: 1_700_000_000,
+};
 
 function answering(body: unknown, status = 200) {
-  return vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  return vi.fn(
+    async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }),
+  );
 }
 
 describe("fetchFeeTerms", () => {
@@ -25,13 +36,29 @@ describe("fetchFeeTerms", () => {
   it("drops a floor in a token no form names, and keeps no term while fees are off", async () => {
     const withEurc = { ...FEES_ON, floors: [{ token: "EURC", tokenAddress: EURC, amountRaw: "200000" }, USDC_FLOOR] };
     await expect(fetchFeeTerms(BACKEND, answering(withEurc) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
-    const feesOff = { ...FEES_ON, feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], observedAt: null };
+    const feesOff = {
+      ...FEES_ON,
+      feesOn: false,
+      treasury: null,
+      bps: null,
+      floorUsdCents: null,
+      floors: [],
+      observedAt: null,
+    };
     await expect(fetchFeeTerms(BACKEND, answering(feesOff) as unknown as typeof fetch)).resolves.toEqual(feesOff);
   });
 
   it("reads the new fee fields", async () => {
     await expect(fetchFeeTerms(BACKEND, answering(FEES_ON) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
-    const off = { ...FEES_ON, feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], observedAt: null };
+    const off = {
+      ...FEES_ON,
+      feesOn: false,
+      treasury: null,
+      bps: null,
+      floorUsdCents: null,
+      floors: [],
+      observedAt: null,
+    };
     await expect(fetchFeeTerms(BACKEND, answering(off) as unknown as typeof fetch)).resolves.toEqual(off);
   });
 
@@ -56,12 +83,18 @@ describe("fetchFeeTerms", () => {
       { ...FEES_ON, feesOn: "true" },
     ];
     for (const body of refused) {
-      await expect(fetchFeeTerms(BACKEND, answering(body) as unknown as typeof fetch), JSON.stringify(body)).rejects.toThrow(/fee terms/);
+      await expect(
+        fetchFeeTerms(BACKEND, answering(body) as unknown as typeof fetch),
+        JSON.stringify(body),
+      ).rejects.toThrow(/fee terms/);
     }
   });
 
   it("reports a failed answer with its status, and no answer with none", async () => {
-    const failed = await fetchFeeTerms(BACKEND, answering({ error: "engine unavailable" }, 503) as unknown as typeof fetch).catch((caught: unknown) => caught);
+    const failed = await fetchFeeTerms(
+      BACKEND,
+      answering({ error: "engine unavailable" }, 503) as unknown as typeof fetch,
+    ).catch((caught: unknown) => caught);
     expect(failed).toBeInstanceOf(BackendRequestError);
     expect((failed as BackendRequestError).status).toBe(503);
     const unanswered = vi.fn(async () => {
@@ -77,19 +110,30 @@ describe("fetchFeeTerms", () => {
 describe("fetchWalletSponsorship", () => {
   it("reads GET /api/wallets/:aa/sponsorship", async () => {
     const fetchImpl = answering({ feesOn: true, sponsored: false });
-    await expect(fetchWalletSponsorship(BACKEND, AA, fetchImpl as unknown as typeof fetch)).resolves.toEqual({ feesOn: true, sponsored: false });
-    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/wallets/${AA}/sponsorship`, { method: "GET", signal: expect.any(AbortSignal) });
+    await expect(fetchWalletSponsorship(BACKEND, AA, fetchImpl as unknown as typeof fetch)).resolves.toEqual({
+      feesOn: true,
+      sponsored: false,
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/wallets/${AA}/sponsorship`, {
+      method: "GET",
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("refuses a reply without both booleans", async () => {
-    await expect(fetchWalletSponsorship(BACKEND, AA, answering({ feesOn: true }) as unknown as typeof fetch)).rejects.toThrow(/wallet sponsorship/);
+    await expect(
+      fetchWalletSponsorship(BACKEND, AA, answering({ feesOn: true }) as unknown as typeof fetch),
+    ).rejects.toThrow(/wallet sponsorship/);
   });
 });
 
 describe("setTestingSponsorship", () => {
   it("posts the switch to the testing route and reads the sponsorship it answers", async () => {
     const fetchImpl = answering({ feesOn: false, sponsored: true });
-    await expect(setTestingSponsorship(BACKEND, AA, true, fetchImpl as unknown as typeof fetch)).resolves.toEqual({ feesOn: false, sponsored: true });
+    await expect(setTestingSponsorship(BACKEND, AA, true, fetchImpl as unknown as typeof fetch)).resolves.toEqual({
+      feesOn: false,
+      sponsored: true,
+    });
     expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/wallets/${AA}/sponsorship`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -99,8 +143,15 @@ describe("setTestingSponsorship", () => {
   });
 
   it("refuses a reply without both booleans, and reports a refused write with its status", async () => {
-    await expect(setTestingSponsorship(BACKEND, AA, false, answering({ sponsored: false }) as unknown as typeof fetch)).rejects.toThrow(/wallet sponsorship/);
-    const refused = await setTestingSponsorship(BACKEND, AA, false, answering("not found", 404) as unknown as typeof fetch).catch((caught: unknown) => caught);
+    await expect(
+      setTestingSponsorship(BACKEND, AA, false, answering({ sponsored: false }) as unknown as typeof fetch),
+    ).rejects.toThrow(/wallet sponsorship/);
+    const refused = await setTestingSponsorship(
+      BACKEND,
+      AA,
+      false,
+      answering("not found", 404) as unknown as typeof fetch,
+    ).catch((caught: unknown) => caught);
     expect(refused).toBeInstanceOf(BackendRequestError);
     expect((refused as BackendRequestError).status).toBe(404);
   });
@@ -110,15 +161,26 @@ describe("fetchTestingRoutesEnabled", () => {
   it("reads GET /api/testing/enabled, and its 404 as routes that are off", async () => {
     const fetchImpl = answering({ enabled: true });
     await expect(fetchTestingRoutesEnabled(BACKEND, fetchImpl as unknown as typeof fetch)).resolves.toBe(true);
-    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/enabled`, { method: "GET", signal: expect.any(AbortSignal) });
-    await expect(fetchTestingRoutesEnabled(BACKEND, answering("not found", 404) as unknown as typeof fetch)).resolves.toBe(false);
+    expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/enabled`, {
+      method: "GET",
+      signal: expect.any(AbortSignal),
+    });
+    await expect(
+      fetchTestingRoutesEnabled(BACKEND, answering("not found", 404) as unknown as typeof fetch),
+    ).resolves.toBe(false);
   });
 
   it("refuses an answer that does not say enabled, and reports any other failure", async () => {
     for (const body of [{}, { enabled: false }, { enabled: "true" }]) {
-      await expect(fetchTestingRoutesEnabled(BACKEND, answering(body) as unknown as typeof fetch), JSON.stringify(body)).rejects.toThrow(/testing routes/);
+      await expect(
+        fetchTestingRoutesEnabled(BACKEND, answering(body) as unknown as typeof fetch),
+        JSON.stringify(body),
+      ).rejects.toThrow(/testing routes/);
     }
-    const failed = await fetchTestingRoutesEnabled(BACKEND, answering("engine unavailable", 503) as unknown as typeof fetch).catch((caught: unknown) => caught);
+    const failed = await fetchTestingRoutesEnabled(
+      BACKEND,
+      answering("engine unavailable", 503) as unknown as typeof fetch,
+    ).catch((caught: unknown) => caught);
     expect(failed).toBeInstanceOf(BackendRequestError);
     expect((failed as BackendRequestError).status).toBe(503);
   });

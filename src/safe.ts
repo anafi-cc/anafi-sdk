@@ -1,4 +1,16 @@
-import { concat, concatHex, encodeFunctionData, encodePacked, getCreate2Address, hashTypedData, keccak256, pad, size, toHex, zeroAddress } from "viem";
+import {
+  concat,
+  concatHex,
+  encodeFunctionData,
+  encodePacked,
+  getCreate2Address,
+  hashTypedData,
+  keccak256,
+  pad,
+  size,
+  toHex,
+  zeroAddress,
+} from "viem";
 import { ANAFI_DSL_REGISTRY_ABI, SAFE_ABI, SAFE_MULTI_SEND_ABI, SAFE_TO_L2_SETUP_ABI } from "./abi";
 import type { Hex } from "./types";
 
@@ -63,7 +75,11 @@ export interface SafeTransaction {
  * part of the Safe's address.
  */
 export function safeSetupInitializer(params: { owner: Hex; toL2Setup: Hex; singletonL2: Hex }): Hex {
-  const setupToL2 = encodeFunctionData({ abi: SAFE_TO_L2_SETUP_ABI, functionName: "setupToL2", args: [params.singletonL2] });
+  const setupToL2 = encodeFunctionData({
+    abi: SAFE_TO_L2_SETUP_ABI,
+    functionName: "setupToL2",
+    args: [params.singletonL2],
+  });
   return encodeFunctionData({
     abi: SAFE_ABI,
     functionName: "setup",
@@ -85,7 +101,11 @@ export function predictSafeAddress(params: {
   proxyCreationCode: Hex;
   owner: Hex;
 }): Hex {
-  const initializer = safeSetupInitializer({ owner: params.owner, toL2Setup: params.toL2Setup, singletonL2: params.singletonL2 });
+  const initializer = safeSetupInitializer({
+    owner: params.owner,
+    toL2Setup: params.toL2Setup,
+    singletonL2: params.singletonL2,
+  });
   const saltNonce = safeSaltNonce(params.owner);
   const salt = keccak256(concat([keccak256(initializer), pad(toHex(saltNonce), { size: 32 })]));
   const bytecodeHash = keccak256(concat([params.proxyCreationCode, pad(params.singleton, { size: 32 })]));
@@ -114,7 +134,11 @@ export function buildSafeCallTransaction(to: Hex, calldata: Hex, nonce: bigint):
 }
 
 /** Builds a zero-value Safe delegatecall to MultiSend from at least 2 call legs. Throws when fewer than 2 legs are supplied. */
-export function buildSafeBatchTransaction(multiSend: Hex, legs: readonly SafeBatchLeg[], nonce: bigint): SafeTransaction {
+export function buildSafeBatchTransaction(
+  multiSend: Hex,
+  legs: readonly SafeBatchLeg[],
+  nonce: bigint,
+): SafeTransaction {
   if (legs.length < 2) throw new Error("Safe MultiSend requires at least two calls");
   return buildUnrefundedSafeTransaction(multiSend, multiSendCalldata(legs), SAFE_OPERATION_DELEGATECALL, nonce);
 }
@@ -122,27 +146,48 @@ export function buildSafeBatchTransaction(multiSend: Hex, legs: readonly SafeBat
 /** Packs Safe MultiSend records without separators. */
 export function packMultiSendRecords(legs: readonly SafeBatchLeg[]): Hex {
   return concatHex(
-    legs.map((leg) => encodePacked(["uint8", "address", "uint256", "uint256", "bytes"], [SAFE_OPERATION_CALL, leg.target, 0n, BigInt(size(leg.calldata)), leg.calldata])),
+    legs.map((leg) =>
+      encodePacked(
+        ["uint8", "address", "uint256", "uint256", "bytes"],
+        [SAFE_OPERATION_CALL, leg.target, 0n, BigInt(size(leg.calldata)), leg.calldata],
+      ),
+    ),
   );
 }
 
 /** Wraps packed records in MultiSend.multiSend. */
 export function multiSendCalldata(legs: readonly SafeBatchLeg[]): Hex {
-  return encodeFunctionData({ abi: SAFE_MULTI_SEND_ABI, functionName: "multiSend", args: [packMultiSendRecords(legs)] });
+  return encodeFunctionData({
+    abi: SAFE_MULTI_SEND_ABI,
+    functionName: "multiSend",
+    args: [packMultiSendRecords(legs)],
+  });
 }
 
 /** Builds the one call that enables an adapter at a Safe's owner door. */
 export function buildSafeEnableModuleLeg(safe: Hex, adapter: Hex): SafeBatchLeg {
-  return { target: safe, calldata: encodeFunctionData({ abi: SAFE_ABI, functionName: "enableModule", args: [adapter] }) };
+  return {
+    target: safe,
+    calldata: encodeFunctionData({ abi: SAFE_ABI, functionName: "enableModule", args: [adapter] }),
+  };
 }
 
 /** Builds the one call that disables an adapter at its actual list position. */
 export function buildSafeDisableModuleLeg(safe: Hex, adapter: Hex, prevModule: Hex): SafeBatchLeg {
-  return { target: safe, calldata: encodeFunctionData({ abi: SAFE_ABI, functionName: "disableModule", args: [prevModule, adapter] }) };
+  return {
+    target: safe,
+    calldata: encodeFunctionData({ abi: SAFE_ABI, functionName: "disableModule", args: [prevModule, adapter] }),
+  };
 }
 
 /** Builds an adapter-bound DSL commit call as a Safe transaction leg. */
-export function buildSafeDslCommitLeg(params: { dslRegistry: Hex; adapter: Hex; commitment: Hex; validUntil: bigint; engineSig: Hex }): SafeBatchLeg {
+export function buildSafeDslCommitLeg(params: {
+  dslRegistry: Hex;
+  adapter: Hex;
+  commitment: Hex;
+  validUntil: bigint;
+  engineSig: Hex;
+}): SafeBatchLeg {
   return {
     target: params.dslRegistry,
     calldata: encodeFunctionData({
@@ -155,7 +200,12 @@ export function buildSafeDslCommitLeg(params: { dslRegistry: Hex; adapter: Hex; 
 
 /** Builds the typed data a Safe owner signs. */
 export function safeTxTypedData(safe: Hex, chainId: number, tx: SafeTransaction) {
-  return { domain: { chainId, verifyingContract: safe }, types: SAFE_TX_EIP712_TYPES, primaryType: "SafeTx" as const, message: tx };
+  return {
+    domain: { chainId, verifyingContract: safe },
+    types: SAFE_TX_EIP712_TYPES,
+    primaryType: "SafeTx" as const,
+    message: tx,
+  };
 }
 
 /** Computes the Safe transaction digest. */
@@ -179,7 +229,18 @@ export function execTransactionCalldata(tx: SafeTransaction, signatures: Hex): H
   return encodeFunctionData({
     abi: SAFE_ABI,
     functionName: "execTransaction",
-    args: [tx.to, tx.value, tx.data, tx.operation, tx.safeTxGas, tx.baseGas, tx.gasPrice, tx.gasToken, tx.refundReceiver, signatures],
+    args: [
+      tx.to,
+      tx.value,
+      tx.data,
+      tx.operation,
+      tx.safeTxGas,
+      tx.baseGas,
+      tx.gasPrice,
+      tx.gasToken,
+      tx.refundReceiver,
+      signatures,
+    ],
   });
 }
 

@@ -1,7 +1,12 @@
 import { keccak256, stringToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount, sign } from "viem/accounts";
-import { assertRecoveredTenantValid, assertRecoverResponseSignedByEngine, recoverResponseDigest, type RecoveredUserState } from "../src/recover";
+import {
+  assertRecoveredTenantValid,
+  assertRecoverResponseSignedByEngine,
+  recoverResponseDigest,
+  type RecoveredUserState,
+} from "../src/recover";
 import type { Hex } from "../src/types";
 import vectors from "./vectors.json";
 
@@ -42,7 +47,9 @@ describe("recoverResponseDigest", () => {
     // `core/engine/tests/unit/sign.rs::recover_digest_is_pinned_against_its_canonical_encoding`
     // asserts over the state fixture above. That Rust test also fixes the exact
     // JSON preimage from serde, so the tests pin one cross-language wire value.
-    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe("0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a");
+    expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe(
+      "0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a",
+    );
   });
 
   it("reproduces the preimage of an engine whose state carries the grant pair", () => {
@@ -69,7 +76,9 @@ describe("recoverResponseDigest", () => {
     const { grant_hash: _grantHash, ...jsonOnly } = PINNED_STATE_WITH_GRANT_PAIR;
     expect(() => recoverResponseDigest("nonce-a", hashOnly)).toThrow(/only one half of the grant pair/);
     expect(() => recoverResponseDigest("nonce-a", jsonOnly)).toThrow(/only one half of the grant pair/);
-    expect(() => recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).toThrow(/only one half of the grant pair/);
+    expect(() => recoverResponseDigest("nonce-a", { ...PINNED_STATE, grant_hash: null })).toThrow(
+      /only one half of the grant pair/,
+    );
   });
 
   it("binds the request's nonce, so an older reply cannot answer a newer prompt", () => {
@@ -78,22 +87,44 @@ describe("recoverResponseDigest", () => {
 
   it("changes when any part of the state changes", () => {
     const base = recoverResponseDigest("nonce-a", PINNED_STATE);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, yaml: "rules: {other: true}" } })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, version: 2 } })).not.toBe(base);
+    expect(
+      recoverResponseDigest("nonce-a", {
+        ...PINNED_STATE,
+        dsl: { ...PINNED_STATE.dsl!, yaml: "rules: {other: true}" },
+      }),
+    ).not.toBe(base);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, version: 2 } })).not.toBe(
+      base,
+    );
     // The status tag is under the signature too, and it is the field a caller
     // acts on hardest: a party who could flip `retired` to `active` without
     // breaking the digest could tell a wallet its rules were live when nothing
     // would fire. `core/engine/tests/unit/sign.rs` pins the same case.
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } })).not.toBe(base);
+    expect(
+      recoverResponseDigest("nonce-a", { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, status: "retired" } }),
+    ).not.toBe(base);
     const withGrantPair = recoverResponseDigest("nonce-a", PINNED_STATE_WITH_GRANT_PAIR);
     expect(withGrantPair).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_hash: null })).not.toBe(withGrantPair);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_json: { delegate: "0xdef" } })).not.toBe(withGrantPair);
+    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_hash: null })).not.toBe(
+      withGrantPair,
+    );
+    expect(
+      recoverResponseDigest("nonce-a", { ...PINNED_STATE_WITH_GRANT_PAIR, grant_json: { delegate: "0xdef" } }),
+    ).not.toBe(withGrantPair);
     // `parked` against `active` is the other half of "is my automation
     // running?", so the lifecycle is under the signature too.
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, state: "active", reason: null } })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, since_block: 778 } })).not.toBe(base);
-    expect(recoverResponseDigest("nonce-a", { ...PINNED_STATE, verified_notification_email: "other@example.com" })).not.toBe(base);
+    expect(
+      recoverResponseDigest("nonce-a", {
+        ...PINNED_STATE,
+        tenant: { ...PINNED_STATE.tenant!, state: "active", reason: null },
+      }),
+    ).not.toBe(base);
+    expect(
+      recoverResponseDigest("nonce-a", { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, since_block: 778 } }),
+    ).not.toBe(base);
+    expect(
+      recoverResponseDigest("nonce-a", { ...PINNED_STATE, verified_notification_email: "other@example.com" }),
+    ).not.toBe(base);
   });
 
   it("reproduces the preimage of an engine older than the email field", () => {
@@ -142,7 +173,12 @@ describe("assertRecoverResponseSignedByEngine", () => {
   it("accepts a reply signed by the registry's engineSigKey", async () => {
     const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
     await expect(
-      assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+      assertRecoverResponseSignedByEngine({
+        nonce: "nonce-a",
+        state: PINNED_STATE,
+        engineSig,
+        engineSigKey: ENGINE_ADDRESS,
+      }),
     ).resolves.toBeUndefined();
   });
 
@@ -154,16 +190,26 @@ describe("assertRecoverResponseSignedByEngine", () => {
     const impostor: Hex = `0x${"77".repeat(32)}`;
     const engineSig = await signDigest(impostor, recoverResponseDigest("nonce-a", PINNED_STATE));
     await expect(
-      assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+      assertRecoverResponseSignedByEngine({
+        nonce: "nonce-a",
+        state: PINNED_STATE,
+        engineSig,
+        engineSigKey: ENGINE_ADDRESS,
+      }),
     ).rejects.toThrow(/not the registry's engineSigKey/);
   });
 
   it("rejects a genuine signature over a different state", async () => {
     const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
     const tampered = { ...PINNED_STATE, dsl: { ...PINNED_STATE.dsl!, yaml: "rules: {evil: true}" } };
-    await expect(assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: tampered, engineSig, engineSigKey: ENGINE_ADDRESS })).rejects.toThrow(
-      /not the registry's engineSigKey/,
-    );
+    await expect(
+      assertRecoverResponseSignedByEngine({
+        nonce: "nonce-a",
+        state: tampered,
+        engineSig,
+        engineSigKey: ENGINE_ADDRESS,
+      }),
+    ).rejects.toThrow(/not the registry's engineSigKey/);
   });
 
   it("names a missing or malformed engine_sig as such, not as a decode failure", async () => {
@@ -172,7 +218,12 @@ describe("assertRecoverResponseSignedByEngine", () => {
     // sending it surfaced as a TypeError from inside viem.
     for (const bad of [undefined, null, "", "0xdead", `0x${"11".repeat(64)}`]) {
       await expect(
-        assertRecoverResponseSignedByEngine({ nonce: "nonce-a", state: PINNED_STATE, engineSig: bad as Hex, engineSigKey: ENGINE_ADDRESS }),
+        assertRecoverResponseSignedByEngine({
+          nonce: "nonce-a",
+          state: PINNED_STATE,
+          engineSig: bad as Hex,
+          engineSigKey: ENGINE_ADDRESS,
+        }),
         `${String(bad)} must be refused by shape`,
       ).rejects.toThrow(/engine_sig must be a 65-byte/);
     }
@@ -181,7 +232,12 @@ describe("assertRecoverResponseSignedByEngine", () => {
   it("rejects a genuine reply replayed against a different request", async () => {
     const engineSig = await signDigest(ENGINE_KEY, recoverResponseDigest("nonce-a", PINNED_STATE));
     await expect(
-      assertRecoverResponseSignedByEngine({ nonce: "nonce-b", state: PINNED_STATE, engineSig, engineSigKey: ENGINE_ADDRESS }),
+      assertRecoverResponseSignedByEngine({
+        nonce: "nonce-b",
+        state: PINNED_STATE,
+        engineSig,
+        engineSigKey: ENGINE_ADDRESS,
+      }),
     ).rejects.toThrow(/not the registry's engineSigKey/);
   });
 });
@@ -194,18 +250,30 @@ describe("assertRecoveredTenantValid", () => {
 
   it("rejects contradictory and malformed lifecycle fields", () => {
     expect(() =>
-      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "none", adapter: PINNED_STATE.tenant!.adapter, since_block: null, reason: null } }),
+      assertRecoveredTenantValid({
+        ...PINNED_STATE,
+        tenant: { state: "none", adapter: PINNED_STATE.tenant!.adapter, since_block: null, reason: null },
+      }),
     ).toThrow(/state `none`/);
     expect(() =>
-      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "active", adapter: "not-an-address", since_block: 1, reason: null } }),
+      assertRecoveredTenantValid({
+        ...PINNED_STATE,
+        tenant: { state: "active", adapter: "not-an-address", since_block: 1, reason: null },
+      }),
     ).toThrow(/tenant.adapter/);
     expect(() =>
-      assertRecoveredTenantValid({ ...PINNED_STATE, tenant: { state: "parked", adapter: PINNED_STATE.tenant!.adapter, since_block: 1, reason: null } }),
+      assertRecoveredTenantValid({
+        ...PINNED_STATE,
+        tenant: { state: "parked", adapter: PINNED_STATE.tenant!.adapter, since_block: 1, reason: null },
+      }),
     ).toThrow(/recognised reason/);
   });
 
   it("accepts a tenant the engine parked at boot", () => {
-    const state = { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, state: "parked" as const, reason: "dsl_unloadable_at_boot" as const } };
+    const state = {
+      ...PINNED_STATE,
+      tenant: { ...PINNED_STATE.tenant!, state: "parked" as const, reason: "dsl_unloadable_at_boot" as const },
+    };
     expect(() => assertRecoveredTenantValid(state)).not.toThrow();
   });
 });

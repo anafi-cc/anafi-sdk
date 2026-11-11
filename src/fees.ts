@@ -56,7 +56,9 @@ async function requestBackendJson(url: string, fetchImpl: typeof fetch, postBody
   try {
     response = await fetchImpl(
       url,
-      postBody === undefined ? { method, signal } : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(postBody), signal },
+      postBody === undefined
+        ? { method, signal }
+        : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(postBody), signal },
     );
   } catch (error) {
     throw new BackendRequestError({
@@ -67,12 +69,14 @@ async function requestBackendJson(url: string, fetchImpl: typeof fetch, postBody
       cause: error,
     });
   }
-  if (!response.ok) throw new BackendRequestError({ route, status: response.status, responseText: await response.text() });
+  if (!response.ok)
+    throw new BackendRequestError({ route, status: response.status, responseText: await response.text() });
   return response.json();
 }
 
 function readFeeAddress(value: unknown, label: string): Hex {
-  if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`${label}: expected an address`);
+  if (typeof value !== "string" || !isAddress(value, { strict: false }))
+    throw new Error(`${label}: expected an address`);
   return getAddress(value);
 }
 
@@ -109,8 +113,10 @@ function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
     const row = responseRecord(entry, label);
     if (typeof row.token !== "string") throw new Error(`${label}.token: expected a symbol`);
     const tokenAddress = readFeeAddress(row.tokenAddress, `${label}.tokenAddress`);
-    if (typeof row.amountRaw !== "string" || !DECIMAL_INTEGER.test(row.amountRaw)) throw new Error(`${label}.amountRaw: expected a decimal integer`);
-    if ((ROUTING_TOKENS as readonly string[]).includes(row.token)) floors.push({ token: row.token as RoutingToken, tokenAddress, amountRaw: row.amountRaw });
+    if (typeof row.amountRaw !== "string" || !DECIMAL_INTEGER.test(row.amountRaw))
+      throw new Error(`${label}.amountRaw: expected a decimal integer`);
+    if ((ROUTING_TOKENS as readonly string[]).includes(row.token))
+      floors.push({ token: row.token as RoutingToken, tokenAddress, amountRaw: row.amountRaw });
   });
   return floors;
 }
@@ -119,9 +125,13 @@ function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
 export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch): Promise<FeeTerms> {
   const body = responseRecord(await requestBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
   const feeTokens = readFeeTokens(body.feeTokens);
-  const observedAt = body.observedAt === null ? null : readFeeWholeNumber(body.observedAt, "fee terms observedAt", Number.MAX_SAFE_INTEGER);
+  const observedAt =
+    body.observedAt === null
+      ? null
+      : readFeeWholeNumber(body.observedAt, "fee terms observedAt", Number.MAX_SAFE_INTEGER);
   if (typeof body.feesOn !== "boolean") throw new Error("fee terms feesOn: expected a boolean");
-  if (!body.feesOn) return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], feeTokens, observedAt };
+  if (!body.feesOn)
+    return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], feeTokens, observedAt };
   return {
     feesOn: true,
     treasury: readFeeAddress(body.treasury, "fee terms treasury"),
@@ -136,12 +146,17 @@ export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch)
 /** Reads a `{ feesOn, sponsored }` answer rather than casting it. */
 function readWalletSponsorship(value: unknown): WalletSponsorship {
   const body = responseRecord(value, "wallet sponsorship");
-  if (typeof body.feesOn !== "boolean" || typeof body.sponsored !== "boolean") throw new Error("wallet sponsorship: expected boolean feesOn and sponsored");
+  if (typeof body.feesOn !== "boolean" || typeof body.sponsored !== "boolean")
+    throw new Error("wallet sponsorship: expected boolean feesOn and sponsored");
   return { feesOn: body.feesOn, sponsored: body.sponsored };
 }
 
 /** `GET /api/wallets/:aa/sponsorship`, read rather than cast. */
-export async function fetchWalletSponsorship(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
+export async function fetchWalletSponsorship(
+  backendUrl: string,
+  aa: Hex,
+  fetchImpl: typeof fetch,
+): Promise<WalletSponsorship> {
   return readWalletSponsorship(await requestBackendJson(`${backendUrl}/api/wallets/${aa}/sponsorship`, fetchImpl));
 }
 
@@ -151,8 +166,15 @@ export async function fetchWalletSponsorship(backendUrl: string, aa: Hex, fetchI
  * routes, and reads the sponsorship it then answers. A backend without them
  * answers `404`, a {@link BackendRequestError}.
  */
-export async function setTestingSponsorship(backendUrl: string, aa: Hex, sponsored: boolean, fetchImpl: typeof fetch): Promise<WalletSponsorship> {
-  return readWalletSponsorship(await requestBackendJson(`${backendUrl}/api/testing/wallets/${aa}/sponsorship`, fetchImpl, { sponsored }));
+export async function setTestingSponsorship(
+  backendUrl: string,
+  aa: Hex,
+  sponsored: boolean,
+  fetchImpl: typeof fetch,
+): Promise<WalletSponsorship> {
+  return readWalletSponsorship(
+    await requestBackendJson(`${backendUrl}/api/testing/wallets/${aa}/sponsorship`, fetchImpl, { sponsored }),
+  );
 }
 
 /**
@@ -168,6 +190,7 @@ export async function fetchTestingRoutesEnabled(backendUrl: string, fetchImpl: t
     if (error instanceof BackendRequestError && error.status === 404) return false;
     throw error;
   }
-  if (responseRecord(answer, "testing routes").enabled !== true) throw new Error("testing routes: expected enabled true");
+  if (responseRecord(answer, "testing routes").enabled !== true)
+    throw new Error("testing routes: expected enabled true");
   return true;
 }

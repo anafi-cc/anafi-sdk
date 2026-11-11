@@ -45,7 +45,8 @@ describe("buildReimburseDsl", () => {
 
   it("ends the actions with the Reimburse email and writes the fee method into global", () => {
     const yaml = buildReimburseDsl({ ...HALF_BACK, notifyByEmail: true }, USDC_FEES);
-    const tail = '        value: "trigger.value * 50%"\n      - type: notify\n        channel: email\n        message: "Your Reimburse automation fired."\n';
+    const tail =
+      '        value: "trigger.value * 50%"\n      - type: notify\n        channel: email\n        message: "Your Reimburse automation fired."\n';
     expect(yaml.slice(-tail.length)).toBe(tail);
     expect(readFeesMethod(yaml)).toEqual(USDC_FEES);
   });
@@ -80,13 +81,20 @@ describe("parseReimburseDsl", () => {
 
   it("refuses a second action that is not the email", () => {
     const yaml = buildReimburseDsl(HALF_BACK);
-    expect(parseReimburseDsl(`${yaml}      - type: send_one\n        to: "${STRANGER}"\n        value: "5 USDC"\n`, "ETH")).toBeNull();
-    expect(parseReimburseDsl(`${yaml}      - type: exchange\n        in: "trigger.value * 10%"\n        out: ETH\n`, "ETH")).toBeNull();
+    expect(
+      parseReimburseDsl(`${yaml}      - type: send_one\n        to: "${STRANGER}"\n        value: "5 USDC"\n`, "ETH"),
+    ).toBeNull();
+    expect(
+      parseReimburseDsl(`${yaml}      - type: exchange\n        in: "trigger.value * 10%"\n        out: ETH\n`, "ETH"),
+    ).toBeNull();
   });
 
   it("refuses a receiver filter on the trigger", () => {
     // The normal layout prints `to` after `account` and before `value`.
-    const yaml = buildReimburseDsl(HALF_BACK).replace('      value: "1..500 USDC"\n', `      to: "${STRANGER}"\n      value: "1..500 USDC"\n`);
+    const yaml = buildReimburseDsl(HALF_BACK).replace(
+      '      value: "1..500 USDC"\n',
+      `      to: "${STRANGER}"\n      value: "1..500 USDC"\n`,
+    );
     expect(yaml, "the premise: the filter was added").toContain(`      to: "${STRANGER}"\n`);
     expect(parseReimburseDsl(yaml, "ETH")).toBeNull();
   });
@@ -99,7 +107,10 @@ describe("parseReimburseDsl", () => {
   });
 
   it("refuses the Builder's email", () => {
-    const yaml = buildReimburseDsl({ ...HALF_BACK, notifyByEmail: true }).replace("Your Reimburse automation fired.", "Your Builder automation fired.");
+    const yaml = buildReimburseDsl({ ...HALF_BACK, notifyByEmail: true }).replace(
+      "Your Reimburse automation fired.",
+      "Your Builder automation fired.",
+    );
     expect(parseReimburseDsl(yaml, "ETH")).toBeNull();
   });
 });
@@ -111,9 +122,20 @@ describe("the Reimburse rule under the Builder reader", () => {
       ruleName: "dapp_reimburse_5afe06",
       trigger: {
         source: "transfer",
-        transfer: { condition: { kind: "between", min: "1", max: "500" }, token: "USDC", direction: "outgoing", account: PARTNER },
+        transfer: {
+          condition: { kind: "between", min: "1", max: "500" },
+          token: "USDC",
+          direction: "outgoing",
+          account: PARTNER,
+        },
         schedule: { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" },
-        price: { token: "ETH", direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+        price: {
+          token: "ETH",
+          direction: "above",
+          priceUsd: "",
+          holdSeconds: 0,
+          cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+        },
       },
       actions: [{ kind: "send", recipients: [{ destination: PARTNER, amount: "50", amountUnit: "percent" }] }],
       notifyByEmail: false,

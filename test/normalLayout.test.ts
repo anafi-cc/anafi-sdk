@@ -203,7 +203,9 @@ rules:
   });
 
   it("keeps an escaped NEL, line separator and paragraph separator escaped", () => {
-    expect(normalizeDocumentOrFail('a: "p\\u0085q\\Nr\\u2028s\\Lt\\u2029u\\Pv"\n')).toBe('a: "p\\u0085q\\u0085r\\u2028s\\u2028t\\u2029u\\u2029v"\n');
+    expect(normalizeDocumentOrFail('a: "p\\u0085q\\Nr\\u2028s\\Lt\\u2029u\\Pv"\n')).toBe(
+      'a: "p\\u0085q\\u0085r\\u2028s\\u2028t\\u2029u\\u2029v"\n',
+    );
   });
 
   // libyaml reads each empty line after an escaped line break as a line break
@@ -217,7 +219,9 @@ rules:
     ["in a CRLF document", 'a: "x\\\r\n\r\n  y"\r\n'],
     ["in a rule name", 'rules:\n  ? "r\\\n\n    s"\n  : {}\n'],
   ])("refuses an escaped line break in a double-quoted value %s", (_, text) => {
-    expect(readDocumentRefusalReason(text)).toBe("The document ends a line inside a double-quoted value with a backslash; write the value on one line.");
+    expect(readDocumentRefusalReason(text)).toBe(
+      "The document ends a line inside a double-quoted value with a backslash; write the value on one line.",
+    );
   });
 
   it("keeps folding a double-quoted value's unescaped line breaks, after an escaped backslash too", () => {
@@ -236,9 +240,14 @@ rules:
     [">+", "rules: {}\nx: >+\n  abc"],
     ["| ending in an indented blank line", "x: |\n  abc\n     "],
     ["|+ holding only blanks", "x: |+\n  "],
-    ["| in a rule's message", "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |\n          hello"],
+    [
+      "| in a rule's message",
+      "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |\n          hello",
+    ],
   ])("refuses a block value that ends the text with no line break: %s", (_, text) => {
-    expect(readDocumentRefusalReason(text)).toBe("The document ends inside a | or > block value with no line break after its last line; end the block with a line break.");
+    expect(readDocumentRefusalReason(text)).toBe(
+      "The document ends inside a | or > block value with no line break after its last line; end the block with a line break.",
+    );
   });
 
   it.each([
@@ -263,26 +272,43 @@ rules:
     ["|2- value over a line of spaces (engine: two spaces)", "rules: {}\nx: |2-\n    \n"],
     ["|2 value over a line of spaces (engine: two spaces and a line break)", "rules: {}\nx: |2\n    \n"],
     ["|2+ value over a line of spaces (engine: two spaces and a line break)", "rules: {}\nx: |2+\n    \n"],
-    ["|2+ rule name over a line of spaces (engine: two spaces and a line break)", `rules:\n  ? |2+\n      \n  :\n${RULE_BODY}`],
+    [
+      "|2+ rule name over a line of spaces (engine: two spaces and a line break)",
+      `rules:\n  ? |2+\n      \n  :\n${RULE_BODY}`,
+    ],
     ["|2- rule name over a line of spaces (engine: two spaces)", `rules:\n  ? |2-\n      \n  :\n${RULE_BODY}`],
-    ["|2 rule name over a line of spaces (engine: two spaces and a line break)", `rules:\n  ? |2\n      \n  :\n${RULE_BODY}`],
-    ["|2- notify message over a line of spaces (engine: two spaces)", "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |2-\n            \n"],
+    [
+      "|2 rule name over a line of spaces (engine: two spaces and a line break)",
+      `rules:\n  ? |2\n      \n  :\n${RULE_BODY}`,
+    ],
+    [
+      "|2- notify message over a line of spaces (engine: two spaces)",
+      "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - type: notify\n        channel: email\n        message: |2-\n            \n",
+    ],
     ["|2 value with text, which the two read alike", "rules: {}\nx: |2\n  abc\n"],
     [">-1, the digit after the chomping indicator", "rules: {}\nx: >-1\n abc\n"],
   ])("refuses a block value with an indentation digit: %s", (_, text) => {
-    expect(readDocumentRefusalReason(text)).toBe("The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.");
+    expect(readDocumentRefusalReason(text)).toBe(
+      "The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.",
+    );
   });
 
   it.each([
     ["| value whose header comment holds a digit", "rules: {}\nx: | # 2 spaces\n  abc\n", 'rules: {}\nx: "abc\\n"\n'],
-    ["|- rule name", `rules:\n  ? |-\n    abc\n  :\n${RULE_BODY}`, "rules:\n  abc:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n"],
+    [
+      "|- rule name",
+      `rules:\n  ? |-\n    abc\n  :\n${RULE_BODY}`,
+      "rules:\n  abc:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n",
+    ],
   ])("keeps a block value with no indentation digit: %s", (_, text, expected) => {
     expect(normalizeDocumentOrFail(text)).toBe(expected);
   });
 
   it("refuses a raw NEL in a rule name, which the engine reads as a folded line break", () => {
     const typed = `rules:\n  ? "a${String.fromCodePoint(0x85)}    b"\n  :\n    trigger: {type: incoming_tx}\n    actions: [{type: notify, channel: email, message: hello}]\n`;
-    expect(readDocumentRefusalReason(typed)).toBe("The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.");
+    expect(readDocumentRefusalReason(typed)).toBe(
+      "The document holds a raw U+0085 character, which the engine reads as a line break; remove it, or write it as \\u0085 inside double quotes.",
+    );
   });
 
   it.each(
@@ -304,19 +330,26 @@ rules:
   // Only a carriage return with no line feed after it is refused: before one
   // it is half of a CRLF line end, which normalizes.
   it("says which carriage return it refuses", () => {
-    expect(readDocumentRefusalReason('a: "x\ry"\r\n')).toBe("The document holds a raw U+000D character with no line feed after it, which the engine reads as a line break; remove it, or write it as \\u000D inside double quotes.");
+    expect(readDocumentRefusalReason('a: "x\ry"\r\n')).toBe(
+      "The document holds a raw U+000D character with no line feed after it, which the engine reads as a line break; remove it, or write it as \\u000D inside double quotes.",
+    );
   });
 
   // libyaml skips a U+FEFF at the start of any line, not only as the text's
   // first character, where the `yaml` library keeps it in the key; one
   // inside a line is refused along with them.
   it.each([
-    ["before a rule name", `{rules: {\n${BOM}foo: {trigger: {type: incoming_tx}, actions: [{type: notify, channel: email, message: hello}]}\n}}\n`],
+    [
+      "before a rule name",
+      `{rules: {\n${BOM}foo: {trigger: {type: incoming_tx}, actions: [{type: notify, channel: email, message: hello}]}\n}}\n`,
+    ],
     ["before the global key", `{rules: {},\n${BOM}global: {notification_email: a@b.c}}\n`],
     ["before the rules key", `{global: {},\n${BOM}rules: {}}\n`],
     ["inside a plain value", `a: x${BOM}y\n`],
   ])("refuses a raw U+FEFF %s", (_, text) => {
-    expect(readDocumentRefusalReason(text)).toBe("The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.");
+    expect(readDocumentRefusalReason(text)).toBe(
+      "The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.",
+    );
   });
 
   it("keeps a U+FEFF written as an escape, escaped", () => {
@@ -324,11 +357,13 @@ rules:
   });
 
   it("prints a rule key as the rule name the DSL reads", () => {
-    expect(normalizeDocumentOrFail("rules:\n  0x10: {}\n  my-rule: {}\n  2fa_forward: {}\n")).toBe('rules:\n  "16": {}\n  "my-rule": {}\n  2fa_forward: {}\n');
+    expect(normalizeDocumentOrFail("rules:\n  0x10: {}\n  my-rule: {}\n  2fa_forward: {}\n")).toBe(
+      'rules:\n  "16": {}\n  "my-rule": {}\n  2fa_forward: {}\n',
+    );
   });
 
   it("accepts %YAML 1.2, !!str, and the markers around one document", () => {
-    expect(normalizeDocumentOrFail('%YAML 1.2\n---\na: !!str 5\n...\n')).toBe('a: "5"\n');
+    expect(normalizeDocumentOrFail("%YAML 1.2\n---\na: !!str 5\n...\n")).toBe('a: "5"\n');
   });
 
   it("prints an empty rules map, and a document with no rules key", () => {
@@ -342,7 +377,9 @@ rules:
   });
 
   it("states a YAML error on one line, without the parser's trailing colon", () => {
-    expect(readDocumentRefusalReason("a: 1\na: 2\n")).toBe("The document is not valid YAML: Map keys must be unique at line 2, column 1");
+    expect(readDocumentRefusalReason("a: 1\na: 2\n")).toBe(
+      "The document is not valid YAML: Map keys must be unique at line 2, column 1",
+    );
   });
 
   it.each([
@@ -363,7 +400,7 @@ rules:
     ["a float rule name", "rules:\n  1.5: {}\n", "is not a string or a 64-bit integer"],
     ["a boolean rule name", "rules:\n  true: {}\n", "The rule name true is not a string or a 64-bit integer"],
     ["a null rule name", "rules:\n  ~: {}\n", "The rule name ~ is not a string or a 64-bit integer"],
-    ["the rule names 1 and \"1\"", 'rules:\n  1: {}\n  "1": {}\n', "not valid YAML"],
+    ['the rule names 1 and "1"', 'rules:\n  1: {}\n  "1": {}\n', "not valid YAML"],
     ["the rule names 0x10 and 16", "rules:\n  0x10: {}\n  16: {}\n", "Two rules are named 16"],
   ])("refuses %s", (_, text, reason) => {
     expect(readDocumentRefusalReason(text)).toContain(reason);
@@ -376,7 +413,13 @@ rules:
   });
 
   it("is idempotent", () => {
-    for (const text of [USER_DOCUMENT, "rules:\n    r: {trigger: {type: calendar, day_of_week: ['mon'], timezone: UTC}}\n", "a:\n  - 1\n  -\n  - x\n", "{}", "a: [~, True]\n"]) {
+    for (const text of [
+      USER_DOCUMENT,
+      "rules:\n    r: {trigger: {type: calendar, day_of_week: ['mon'], timezone: UTC}}\n",
+      "a:\n  - 1\n  -\n  - x\n",
+      "{}",
+      "a: [~, True]\n",
+    ]) {
       const once = normalizeDocumentOrFail(text);
       expect(normalizeDocumentOrFail(once)).toBe(once);
     }
@@ -412,14 +455,17 @@ describe("printRuleDocument", () => {
     expect(text).toBe("rules:\n  r:\n    trigger:\n      type: price_crossed\n      price_usd: 5000.5\n");
     expect(normalizeDocumentOrFail(text)).toBe(text);
     expect(printRuleDocument("r", rule("12"))).toContain("price_usd: 12\n");
-    for (const notNumber of ["", "05", "abc", "null", "1.2.3"]) expect(() => printRuleDocument("r", rule(notNumber))).toThrow();
+    for (const notNumber of ["", "05", "abc", "null", "1.2.3"])
+      expect(() => printRuleDocument("r", rule(notNumber))).toThrow();
   });
 });
 
 describe("normalTextWithGlobalString", () => {
   it("fills a null global, whatever its spelling", () => {
     for (const spelling of ["", " ~", " null", " Null"]) {
-      expect(normalTextWithGlobalString(`global:${spelling}\nrules: {}\n`, "notification_email", "a@b.c")).toBe('global:\n  notification_email: "a@b.c"\nrules: {}\n');
+      expect(normalTextWithGlobalString(`global:${spelling}\nrules: {}\n`, "notification_email", "a@b.c")).toBe(
+        'global:\n  notification_email: "a@b.c"\nrules: {}\n',
+      );
     }
   });
 });

@@ -64,7 +64,12 @@ export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Ne
  * The DSL also has an exact-value shape (`Exact`), which this form doesn't
  * surface.
  */
-export type RoutingCondition = { kind: "anyTx" } | { kind: "any" } | { kind: "above"; min: string } | { kind: "below"; max: string } | { kind: "between"; min: string; max: string };
+export type RoutingCondition =
+  | { kind: "anyTx" }
+  | { kind: "any" }
+  | { kind: "above"; min: string }
+  | { kind: "below"; max: string }
+  | { kind: "between"; min: string; max: string };
 
 /**
  * A token symbol that a Routing rule can name. This type is the on-chain
@@ -199,7 +204,9 @@ export type RoutingAmountUnit = RoutingToken | "percent";
 /** Whose bank account an off-ramp pays, the way the DSL's `off_ramp` `to:`
  * and Monerium's counterpart name it: a natural person by first and last name
  * apart, or a company by its registered name. */
-export type BankHolder = { kind: "person"; firstName: string; lastName: string } | { kind: "company"; companyName: string };
+export type BankHolder =
+  | { kind: "person"; firstName: string; lastName: string }
+  | { kind: "company"; companyName: string };
 
 /**
  * The bank account an off-ramp payee is paid into — the `to:` block of the
@@ -469,7 +476,13 @@ export const PRICE_TRIGGER_OFFERED_HOLD_SECONDS: readonly number[] = [0, 60, 300
 
 /** The cooldowns a price trigger offers, in seconds, in display order: the
  * one-shot cooldown first, then none, then the durations. */
-export const PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS: readonly number[] = [PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, 0, 3600, 86400, 604800];
+export const PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS: readonly number[] = [
+  PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+  0,
+  3600,
+  86400,
+  604800,
+];
 
 /**
  * Defines the values that the Routing form collects.

@@ -32,7 +32,8 @@ function buildScriptedNodeClient(answers: (Hex | { code: number; message: string
       { retryCount: 0 },
     ),
   });
-  const readNonce = (blockNumber: bigint | undefined) => client.readContract({ address: SAFE, abi: SAFE_NONCE_ABI, functionName: "nonce", blockNumber });
+  const readNonce = (blockNumber: bigint | undefined) =>
+    client.readContract({ address: SAFE, abi: SAFE_NONCE_ABI, functionName: "nonce", blockNumber });
   return { readNonce, calledBlocks };
 }
 
@@ -54,7 +55,8 @@ function buildHttpNodeClient(bodies: { status: number; text: string }[]) {
     return new Response(body.text, { status: body.status, headers: { "content-type": "application/json" } });
   });
   const client = createPublicClient({ transport: http("https://rpc.test", { fetchFn, retryCount: 0 }) });
-  const readNonce = (blockNumber: bigint | undefined) => client.readContract({ address: SAFE, abi: SAFE_NONCE_ABI, functionName: "nonce", blockNumber });
+  const readNonce = (blockNumber: bigint | undefined) =>
+    client.readContract({ address: SAFE, abi: SAFE_NONCE_ABI, functionName: "nonce", blockNumber });
   return { readNonce, requestCount: () => requests };
 }
 
@@ -104,7 +106,11 @@ describe("readAtBlock under the retry rule", () => {
     const reading = readAtBlock(pinnedAt(), node.readNonce);
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(reading).resolves.toBe(7n);
-    expect(node.calledBlocks).toEqual([numberToHex(PINNED_BLOCK), numberToHex(PINNED_BLOCK), numberToHex(PINNED_BLOCK)]);
+    expect(node.calledBlocks).toEqual([
+      numberToHex(PINNED_BLOCK),
+      numberToHex(PINNED_BLOCK),
+      numberToHex(PINNED_BLOCK),
+    ]);
   });
 
   it("asks again after an empty answer only where the account is known to have code", async () => {
@@ -133,7 +139,9 @@ describe("readAtBlock under the retry rule", () => {
 
   it("stops with the last error once the deadline passes", async () => {
     const node = buildScriptedNodeClient(Array.from({ length: 20 }, () => BEHIND_NODE_ERROR));
-    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 7_000 }), node.readNonce).catch((error: unknown) => error);
+    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 7_000 }), node.readNonce).catch(
+      (error: unknown) => error,
+    );
     await vi.advanceTimersByTimeAsync(30_000);
     const failure = await reading;
     expect(String(failure)).toMatch(/unsupported block number/);
@@ -149,14 +157,18 @@ describe("readAtBlock under the retry rule", () => {
 
   it("ends a read whose attempt is still pending at the deadline, or when the signal aborts", async () => {
     const pendingAtDeadline = buildPendingRead();
-    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 5_000 }), pendingAtDeadline.read).catch((error: unknown) => error);
+    const reading = readAtBlock(pinnedAt({ deadline: Date.now() + 5_000 }), pendingAtDeadline.read).catch(
+      (error: unknown) => error,
+    );
     await vi.advanceTimersByTimeAsync(5_000);
     expect(String(await reading)).toMatch(/deadline/);
     expect(pendingAtDeadline.startedAt).toHaveLength(1);
 
     const pendingAtAbort = buildPendingRead();
     const controller = new AbortController();
-    const aborted = readAtBlock(pinnedAt({ signal: controller.signal }), pendingAtAbort.read).catch((error: unknown) => error);
+    const aborted = readAtBlock(pinnedAt({ signal: controller.signal }), pendingAtAbort.read).catch(
+      (error: unknown) => error,
+    );
     await vi.advanceTimersByTimeAsync(100);
     controller.abort(new Error("the account switched"));
     expect(String(await aborted)).toMatch(/the account switched/);
@@ -171,7 +183,10 @@ describe("readAtBlock under the retry rule", () => {
 
   it("asks again after an HTTP 400 that carries a JSON-RPC error, and ends at once on a body that is not JSON", async () => {
     const behindOverHttp = buildHttpNodeClient([
-      { status: 400, text: JSON.stringify({ jsonrpc: "2.0", id: 0, error: { code: -32019, message: "block is out of range" } }) },
+      {
+        status: 400,
+        text: JSON.stringify({ jsonrpc: "2.0", id: 0, error: { code: -32019, message: "block is out of range" } }),
+      },
       { status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, result: NONCE_ANSWER }) },
     ]);
     const reading = readAtBlock(pinnedAt(), behindOverHttp.readNonce);
@@ -190,7 +205,9 @@ describe("readAtBlock under the retry rule", () => {
   it("stops with the last error as soon as the signal aborts", async () => {
     const node = buildScriptedNodeClient(Array.from({ length: 20 }, () => BEHIND_NODE_ERROR));
     const controller = new AbortController();
-    const reading = readAtBlock(pinnedAt({ signal: controller.signal }), node.readNonce).catch((error: unknown) => error);
+    const reading = readAtBlock(pinnedAt({ signal: controller.signal }), node.readNonce).catch(
+      (error: unknown) => error,
+    );
     await vi.advanceTimersByTimeAsync(1_500);
     controller.abort();
     const failure = await reading;
@@ -200,7 +217,11 @@ describe("readAtBlock under the retry rule", () => {
 
   it("ends at once on a revert that carries data", async () => {
     const node = buildScriptedNodeClient([
-      { code: 3, message: "execution reverted", data: encodeErrorResult({ abi: SAFE_NONCE_ABI, errorName: "NotOwner" }) },
+      {
+        code: 3,
+        message: "execution reverted",
+        data: encodeErrorResult({ abi: SAFE_NONCE_ABI, errorName: "NotOwner" }),
+      },
       NONCE_ANSWER,
     ]);
     await expect(readAtBlock(pinnedAt({ accountHasCode: true }), node.readNonce)).rejects.toThrow(/NotOwner/);

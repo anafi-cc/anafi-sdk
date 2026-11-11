@@ -10,7 +10,16 @@ import {
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
 import { parsePriceCrossedTrigger, priceCrossedTriggerMap } from "./priceTriggerDsl";
-import { ROUTING_TOKENS, type DcaCadence, type DcaForm, type DcaSchedule, type LimitForm, type RoutingToken, type SwapForm, type SwapTrigger } from "./types";
+import {
+  ROUTING_TOKENS,
+  type DcaCadence,
+  type DcaForm,
+  type DcaSchedule,
+  type LimitForm,
+  type RoutingToken,
+  type SwapForm,
+  type SwapTrigger,
+} from "./types";
 
 /**
  * The Swap, DCA and Limit order rules as DSL YAML — the forms built around
@@ -80,7 +89,10 @@ export function buildSwapDsl(form: SwapForm, feesMethod?: FeesMethod): string {
   const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
   return printRuleDocument(
     form.ruleName,
-    { trigger, actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify] },
+    {
+      trigger,
+      actions: [exchangeAction(tokenAmountOrShareText(form.amount, form.amountUnit), form.toToken), ...notify],
+    },
     global,
   );
 }
@@ -103,7 +115,9 @@ function parseSwapTrigger(triggerLines: string[]): { trigger: SwapTrigger; token
     return ts ? { trigger: { kind: "atTime", timestamp: ts[1] }, token: null } : null;
   }
   if (!triggerLines.some((l) => /^\s*type:\s*incoming_tx\s*$/.test(l))) return null;
-  const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  const ranges = triggerLines
+    .map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/))
+    .filter((m): m is RegExpMatchArray => m !== null);
   if (ranges.length === 0) return { trigger: { kind: "anyTx" }, token: null };
   if (ranges.length !== 1) return null;
   const parsed = parseValueRangeText(ranges[0][1]);
@@ -113,7 +127,9 @@ function parseSwapTrigger(triggerLines: string[]): { trigger: SwapTrigger; token
 /** Reads lines that hold exactly one action, an `exchange` whose `in` is an
  * amount {@link parseTokenAmountOrShareText} can read and whose `out` is a
  * known symbol. Returns `null` for anything else. */
-export function parseExchangeAction(actionLines: string[]): { amount: string; amountUnit: RoutingToken | "percent"; out: RoutingToken } | null {
+export function parseExchangeAction(
+  actionLines: string[],
+): { amount: string; amountUnit: RoutingToken | "percent"; out: RoutingToken } | null {
   if (actionLines.filter((l) => /^\s*-\s*type:\s*/.test(l)).length !== 1) return null;
   if (!actionLines.some((l) => /^\s*-\s*type:\s*exchange\s*$/.test(l))) return null;
   const inText = actionLines.map((l) => l.match(/^\s*in:\s*"([^"]*)"\s*$/)).find((m) => m);
@@ -179,7 +195,9 @@ const DCA_WEEKDAY_TAGS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as co
  * The returned parts use the form timezone and do not depend on the runtime
  * timezone.
  */
-export function dcaScheduleParts(form: Pick<DcaForm, "startAt" | "timezone">): { weekday: string; dayOfMonth: number; timeOfDay: string } | null {
+export function dcaScheduleParts(
+  form: Pick<DcaForm, "startAt" | "timezone">,
+): { weekday: string; dayOfMonth: number; timeOfDay: string } | null {
   const startMs = Date.parse(form.startAt);
   if (Number.isNaN(startMs)) return null;
   let parts: Intl.DateTimeFormatPart[];
@@ -267,7 +285,8 @@ function normalisedInstant(at: string): string {
  * with no such day: the engine's day filter matches, never clamps.
  */
 export function dcaScheduleRuleFields(schedule: DcaSchedule): DslMap {
-  if (schedule.cadence === "once") return { trigger: { type: "at_fixed_time", timestamps: [normalisedInstant(schedule.startAt)] } };
+  if (schedule.cadence === "once")
+    return { trigger: { type: "at_fixed_time", timestamps: [normalisedInstant(schedule.startAt)] } };
   return {
     trigger: dcaTrigger(schedule),
     start: normalisedInstant(schedule.startAt),
@@ -394,7 +413,14 @@ export function parseDcaDsl(yaml: string): DcaForm | null {
   const schedule = parseDcaSchedule(triggerLines, tailLines);
   if (schedule === null) return null;
 
-  const form: DcaForm = { ruleName, fromToken: action.amountUnit, toToken: action.out, amount: action.amount, ...schedule, notifyByEmail };
+  const form: DcaForm = {
+    ruleName,
+    fromToken: action.amountUnit,
+    toToken: action.out,
+    amount: action.amount,
+    ...schedule,
+    notifyByEmail,
+  };
   return buildDcaDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }
 

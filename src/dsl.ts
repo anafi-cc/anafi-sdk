@@ -20,7 +20,9 @@ import {
 /**
  * A regex alternation of the escaped symbols in {@link ROUTING_TOKENS}.
  */
-const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.map((symbol) => symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+const TOKEN_SYMBOL_ALTERNATION = ROUTING_TOKENS.map((symbol) => symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(
+  "|",
+);
 
 /** The email notification message for each form kind. */
 export const FORM_NOTIFY_MESSAGES = {
@@ -53,7 +55,8 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
   if (at === -1) return { lines: [...actionLines], notifyByEmail: false };
   const itemIndent = indentOf(actionLines[at]);
   let end = at + 1;
-  while (end < actionLines.length && actionLines[end].trim() !== "" && indentOf(actionLines[end]) > itemIndent) end += 1;
+  while (end < actionLines.length && actionLines[end].trim() !== "" && indentOf(actionLines[end]) > itemIndent)
+    end += 1;
   return { lines: [...actionLines.slice(0, at), ...actionLines.slice(end)], notifyByEmail: true };
 }
 
@@ -136,7 +139,10 @@ function sendAction(recipients: readonly RoutingRecipient[]): DslMap {
  * The value is a literal `"<n> EURe"` or `"trigger.value * <n>%"`.
  */
 function offRampAction(recipient: RoutingRecipient, bank: BankPayee): DslMap {
-  const holder: DslMap = bank.holder.kind === "person" ? { first_name: bank.holder.firstName, last_name: bank.holder.lastName } : { company_name: bank.holder.companyName };
+  const holder: DslMap =
+    bank.holder.kind === "person"
+      ? { first_name: bank.holder.firstName, last_name: bank.holder.lastName }
+      : { company_name: bank.holder.companyName };
   return {
     type: "off_ramp",
     provider: OFF_RAMP_PROVIDER,
@@ -214,7 +220,8 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
     return null;
   };
 
-  if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/)) return null;
+  if (!find(triggerLines, /^\s*type:\s*incoming_tx\s*$/) && !find(triggerLines, /^\s*type:\s*at_fixed_time\s*$/))
+    return null;
 
   const recipients = parsePayeeActions(actionLines);
   if (!recipients) return null;
@@ -345,7 +352,9 @@ function parseOffRamp(lines: string[]): RoutingForm["recipients"] | null {
   if (valueText === null || iban === null || country === null || person === (companyName !== null)) return null;
   const value = parseTokenAmountOrShareText(valueText);
   if (!value || (value.amountUnit !== OFF_RAMP_TOKEN && value.amountUnit !== "percent")) return null;
-  const holder: BankHolder = person ? { kind: "person", firstName, lastName } : { kind: "company", companyName: companyName as string };
+  const holder: BankHolder = person
+    ? { kind: "person", firstName, lastName }
+    : { kind: "company", companyName: companyName as string };
   const memo = pick("memo") ?? "";
   return [{ destination: "" as Hex, ...value, bank: { iban, holder, country, memo } }];
 }
@@ -395,7 +404,10 @@ function parseSendBatch(actionLines: string[]): RoutingForm["recipients"] | null
  * Value-less `anyTx` and `atTime` triggers return `native` as a form
  * placeholder. Neither trigger names a token.
  */
-export function parseRoutingTrigger(triggerLines: string[], native: RoutingToken): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
+export function parseRoutingTrigger(
+  triggerLines: string[],
+  native: RoutingToken,
+): { condition: RoutingForm["condition"]; token: RoutingToken } | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {
     // Exactly the one-element list the builder emits, the same strictness
     // `parseSwapTrigger` applies: a multi-instant rule is real DSL, but not one
@@ -405,7 +417,9 @@ export function parseRoutingTrigger(triggerLines: string[], native: RoutingToken
     const ts = triggerLines.map((l) => l.match(/^\s*timestamps:\s*\["([^"]*)"\]\s*$/)).find((m) => m);
     return ts ? { condition: { kind: "atTime", timestamp: ts[1] }, token: native } : null;
   }
-  const ranges = triggerLines.map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/)).filter((m): m is RegExpMatchArray => m !== null);
+  const ranges = triggerLines
+    .map((l) => l.match(/^\s*value:\s*"([^"]*)"\s*$/))
+    .filter((m): m is RegExpMatchArray => m !== null);
   if (ranges.length === 0) return { condition: { kind: "anyTx" }, token: native };
   if (ranges.length !== 1) return null;
   return parseValueRangeText(ranges[0][1]);
@@ -437,11 +451,15 @@ export function parseValueRangeText(text: string): { condition: RoutingCondition
   // `above` either, which needs a positive minimum.
   if (bounds === "0..") return { condition: { kind: "any" }, token: token as RoutingToken };
   const above = bounds.match(/^([\d.]+)\.\.$/);
-  if (above) return Number(above[1]) === 0 ? null : { condition: { kind: "above", min: above[1] }, token: token as RoutingToken };
+  if (above)
+    return Number(above[1]) === 0
+      ? null
+      : { condition: { kind: "above", min: above[1] }, token: token as RoutingToken };
   const below = bounds.match(/^\.\.([\d.]+)$/);
   if (below) return { condition: { kind: "below", max: below[1] }, token: token as RoutingToken };
   const between = bounds.match(/^([\d.]+)\.\.([\d.]+)$/);
-  if (between) return { condition: { kind: "between", min: between[1], max: between[2] }, token: token as RoutingToken };
+  if (between)
+    return { condition: { kind: "between", min: between[1], max: between[2] }, token: token as RoutingToken };
   return null;
 }
 
@@ -514,7 +532,8 @@ export function dslStagePayload(adapter: Hex, salt: Hex, yaml: string, parent: O
     throw new Error(`adapter must be a 20-byte address, got "${adapter}"`);
   }
   if (parent !== null) {
-    if (!Number.isSafeInteger(parent.version) || parent.version < 0) throw new Error(`parent version must be a non-negative integer, got ${parent.version}`);
+    if (!Number.isSafeInteger(parent.version) || parent.version < 0)
+      throw new Error(`parent version must be a non-negative integer, got ${parent.version}`);
     assertBytes32Hex(parent.hash, "parent hash");
   }
   const document = dslUploadPayload(salt, yaml);

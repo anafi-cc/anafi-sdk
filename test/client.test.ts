@@ -1,10 +1,29 @@
-import { bytesToHex, createPublicClient, custom, decodeFunctionData, getAddress, hexToBigInt, hexToNumber, InvalidInputRpcError, keccak256, size, slice, toEventSelector } from "viem";
+import {
+  bytesToHex,
+  createPublicClient,
+  custom,
+  decodeFunctionData,
+  getAddress,
+  hexToBigInt,
+  hexToNumber,
+  InvalidInputRpcError,
+  keccak256,
+  size,
+  slice,
+  toEventSelector,
+} from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiClient, type AnafiPublicClient } from "../src/client";
-import { buildSafeEnableModuleLeg, predictSafeAddress, SAFE_OPERATION_CALL, safeSaltNonce, safeSetupInitializer } from "../src/safe";
+import {
+  buildSafeEnableModuleLeg,
+  predictSafeAddress,
+  SAFE_OPERATION_CALL,
+  safeSaltNonce,
+  safeSetupInitializer,
+} from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
 import type { Hex } from "../src/types";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
@@ -35,7 +54,14 @@ const OWNER_TX_HASH = `0x${"77".repeat(32)}` as Hex;
 /** The block of every receipt the fake chains return, below their tip of 10. */
 const RECEIPT_BLOCK = 9n;
 /** The Safe that the fake factory's creation code predicts for {@link EOA}. */
-const PREDICTED_SAFE = predictSafeAddress({ proxyFactory: PROXY_FACTORY, singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP, proxyCreationCode: "0x60006000", owner: EOA });
+const PREDICTED_SAFE = predictSafeAddress({
+  proxyFactory: PROXY_FACTORY,
+  singleton: SINGLETON,
+  singletonL2: SINGLETON_L2,
+  toL2Setup: TO_L2_SETUP,
+  proxyCreationCode: "0x60006000",
+  owner: EOA,
+});
 /** The topic of Safe's `ExecutionFailure(bytes32 txHash, uint256 payment)`. */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
 /** What the sponsorship read answers when a test names no answer: fees off, so the backend pays for every owner operation. */
@@ -56,13 +82,19 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function makeSpyRoutedFetch(routes: Record<string, unknown | ((body: Record<string, unknown>) => unknown)>): typeof fetch {
-  const answers: Record<string, unknown | ((body: Record<string, unknown>) => unknown)> = { "/sponsorship": FEES_OFF_SPONSORSHIP, ...routes };
+function makeSpyRoutedFetch(
+  routes: Record<string, unknown | ((body: Record<string, unknown>) => unknown)>,
+): typeof fetch {
+  const answers: Record<string, unknown | ((body: Record<string, unknown>) => unknown)> = {
+    "/sponsorship": FEES_OFF_SPONSORSHIP,
+    ...routes,
+  };
   return vi.fn(async (url: string, init?: RequestInit) => {
     const route = Object.entries(answers).find(([suffix]) => url.endsWith(suffix));
     if (!route) throw new Error(`unrouted fetch ${url}`);
     const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
-    const answer = typeof route[1] === "function" ? (route[1] as (value: Record<string, unknown>) => unknown)(body) : route[1];
+    const answer =
+      typeof route[1] === "function" ? (route[1] as (value: Record<string, unknown>) => unknown)(body) : route[1];
     return jsonResponse(answer);
   }) as unknown as typeof fetch;
 }
@@ -140,18 +172,29 @@ function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPub
 
 /** A Safe public client whose receipt of each owner-sent transaction has `receiptStatus` and `receiptLogs`. */
 function buildOwnerSentPublicClient(
-  options: FakeSafeChainOptions & { receiptStatus?: "success" | "reverted"; receiptLogs?: { address: Hex; topics: Hex[] }[] } = {},
+  options: FakeSafeChainOptions & {
+    receiptStatus?: "success" | "reverted";
+    receiptLogs?: { address: Hex; topics: Hex[] }[];
+  } = {},
 ): AnafiPublicClient {
   return {
     ...buildFakeSafePublicClient(options),
-    waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: options.receiptStatus ?? "success", logs: options.receiptLogs ?? [], blockNumber: RECEIPT_BLOCK }),
+    waitForTransactionReceipt: vi.fn().mockResolvedValue({
+      status: options.receiptStatus ?? "success",
+      logs: options.receiptLogs ?? [],
+      blockNumber: RECEIPT_BLOCK,
+    }),
   };
 }
 
 function makeClient(
   publicClient: AnafiPublicClient,
   fetchImpl: typeof fetch,
-  wallet = { signTypedData: vi.fn().mockResolvedValue(OWNER_SIG), signMessage: vi.fn(), sendTransaction: vi.fn().mockResolvedValue(OWNER_TX_HASH) },
+  wallet = {
+    signTypedData: vi.fn().mockResolvedValue(OWNER_SIG),
+    signMessage: vi.fn(),
+    sendTransaction: vi.fn().mockResolvedValue(OWNER_TX_HASH),
+  },
 ) {
   return {
     client: createAnafiClient({
@@ -162,7 +205,13 @@ function makeClient(
       addresses: {
         anafiRegistry: REGISTRY,
         dslRegistry: DSL_REGISTRY,
-        safe: { singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP, proxyFactory: PROXY_FACTORY, multiSend: MULTI_SEND },
+        safe: {
+          singleton: SINGLETON,
+          singletonL2: SINGLETON_L2,
+          toL2Setup: TO_L2_SETUP,
+          proxyFactory: PROXY_FACTORY,
+          multiSend: MULTI_SEND,
+        },
       },
       delegationAdapters: { safe: SAFE_ADAPTER },
       publicClient,
@@ -177,7 +226,16 @@ describe("Safe sponsored orchestration", () => {
   it("rejects a wrong-adapter stage echo before requesting an owner signature", async () => {
     const fetchImpl = makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply(OTHER_ADAPTER) });
     const { client, wallet } = makeClient(buildFakeSafePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow(/echoed adapter/);
+    await expect(
+      client.commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).rejects.toThrow(/echoed adapter/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -202,7 +260,16 @@ describe("Safe sponsored orchestration", () => {
       "/safe/sponsor_exec": { txHash: "0xdead", success: false },
     });
     const { client } = makeClient(buildFakeSafePublicClient(), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).resolves.toEqual({
+    await expect(
+      client.commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).resolves.toEqual({
       txHash: "0xdead",
       kind: "inner_reverted",
       confirmedBlock: RECEIPT_BLOCK,
@@ -211,22 +278,45 @@ describe("Safe sponsored orchestration", () => {
 
   it("propagates a module-state RPC failure rather than treating it as disabled", async () => {
     const fetchImpl = makeSpyRoutedFetch({});
-    const { client, wallet } = makeClient(buildFakeSafePublicClient({ moduleError: new Error("rpc unavailable") }), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow("rpc unavailable");
+    const { client, wallet } = makeClient(
+      buildFakeSafePublicClient({ moduleError: new Error("rpc unavailable") }),
+      fetchImpl,
+    );
+    await expect(
+      client.commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).rejects.toThrow("rpc unavailable");
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
   it("sends standalone enable and disable as one plain Safe call each, on the Safe's own module list", async () => {
     const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
     const { client } = makeClient(buildFakeSafePublicClient({ moduleEnabled: false }), fetchImpl);
-    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true, confirmedBlock: RECEIPT_BLOCK });
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true, confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: "0xabc",
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: "0xabc",
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     const [enableExec, disableExec] = postedBodies(fetchImpl).map(
       (body) => decodeFunctionData({ abi: SAFE_ABI, data: body.execTransactionCalldata as Hex }).args,
     );
     // execTransaction(to, value, data, operation, ...): a call from the Safe to itself, with no value.
     expect(enableExec.slice(0, 4)).toEqual([getAddress(SAFE), 0n, expect.any(String), SAFE_OPERATION_CALL]);
-    expect(decodeFunctionData({ abi: SAFE_ABI, data: enableExec[2] as Hex })).toEqual({ functionName: "enableModule", args: [getAddress(SAFE_ADAPTER)] });
+    expect(decodeFunctionData({ abi: SAFE_ABI, data: enableExec[2] as Hex })).toEqual({
+      functionName: "enableModule",
+      args: [getAddress(SAFE_ADAPTER)],
+    });
     expect(disableExec.slice(0, 4)).toEqual([getAddress(SAFE), 0n, expect.any(String), SAFE_OPERATION_CALL]);
     // The adapter heads the Safe's module list, so its predecessor is the list's sentinel.
     expect(decodeFunctionData({ abi: SAFE_ABI, data: disableExec[2] as Hex })).toEqual({
@@ -243,17 +333,30 @@ describe("Safe sponsored orchestration", () => {
   /** Every client operation that ends in an owner-authorized Safe transaction. */
   const SAFE_OWNER_OPERATIONS = {
     stageDsl: (client: AnafiClient) =>
-      client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" }),
+      client.stageDsl({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+        write: "update",
+      }),
     enableSafeModule: (client: AnafiClient) => client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }),
-    disableSafeModule: (client: AnafiClient) => client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }),
-    executeSafeOwnerCalls: (client: AnafiClient) => client.executeSafeOwnerCalls({ safe: SAFE, eoa: EOA, legs: [buildSafeEnableModuleLeg(SAFE, SAFE_ADAPTER)] }),
+    disableSafeModule: (client: AnafiClient) =>
+      client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }),
+    executeSafeOwnerCalls: (client: AnafiClient) =>
+      client.executeSafeOwnerCalls({ safe: SAFE, eoa: EOA, legs: [buildSafeEnableModuleLeg(SAFE, SAFE_ADAPTER)] }),
   };
 
   describe.each(SAFE_OWNER_AUTHORITY_FAILURES)("for $safeShape", ({ chain, refusal }) => {
     it.each(Object.keys(SAFE_OWNER_OPERATIONS) as (keyof typeof SAFE_OWNER_OPERATIONS)[])(
       "refuses %s before any signature, relay request or owner transaction",
       async (operation) => {
-        const fetchImpl = makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply(), "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
+        const fetchImpl = makeSpyRoutedFetch({
+          "/dsl/commit/stage": makeStagedDslReply(),
+          "/safe/sponsor_exec": { txHash: "0xabc", success: true },
+        });
         const { client, wallet } = makeClient(buildFakeSafePublicClient(chain), fetchImpl);
         await expect(SAFE_OWNER_OPERATIONS[operation](client)).rejects.toThrow(refusal);
         expect(wallet.signTypedData).not.toHaveBeenCalled();
@@ -275,7 +378,11 @@ describe("Safe sponsored orchestration", () => {
       if (from === 0 && start !== SAFE_MODULE_SENTINEL) throw new Error("GS105");
       const page = modules.slice(from, from + Number(pageSize));
       const remaining = from + Number(pageSize) < modules.length;
-      const next = !remaining ? SAFE_MODULE_SENTINEL : release === "1.3.0" ? modules[from + Number(pageSize)] : page[page.length - 1];
+      const next = !remaining
+        ? SAFE_MODULE_SENTINEL
+        : release === "1.3.0"
+          ? modules[from + Number(pageSize)]
+          : page[page.length - 1];
       return [page, next];
     });
     return { ...base, readContract: readContract as unknown as AnafiPublicClient["readContract"] };
@@ -283,9 +390,9 @@ describe("Safe sponsored orchestration", () => {
 
   // Sixty modules, the adapter first on the second 50-module page: the one a walk resuming at
   // 1.3.0's `next` would skip.
-  const PAGED_MODULES = Array.from({ length: 60 }, (_, index) => (
-    index === 50 ? SAFE_ADAPTER : getAddress(`0x${"b0".repeat(18)}${index.toString(16).padStart(4, "0")}`)
-  ));
+  const PAGED_MODULES = Array.from({ length: 60 }, (_, index) =>
+    index === 50 ? SAFE_ADAPTER : getAddress(`0x${"b0".repeat(18)}${index.toString(16).padStart(4, "0")}`),
+  );
 
   function disabledPredecessor(fetchImpl: typeof fetch): Hex {
     const [relayed] = postedBodies(fetchImpl);
@@ -296,37 +403,65 @@ describe("Safe sponsored orchestration", () => {
     return disable.args[0] as Hex;
   }
 
-  it.each(["1.3.0", "1.4.1+"] as const)("disables an adapter on the second module page of a %s Safe", async (release) => {
-    const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
-    const { client } = makeClient(buildFakePagedModulesPublicClient(PAGED_MODULES, release), fetchImpl);
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true, confirmedBlock: RECEIPT_BLOCK });
-    expect(disabledPredecessor(fetchImpl)).toBe(PAGED_MODULES[49]);
-  });
+  it.each(["1.3.0", "1.4.1+"] as const)(
+    "disables an adapter on the second module page of a %s Safe",
+    async (release) => {
+      const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
+      const { client } = makeClient(buildFakePagedModulesPublicClient(PAGED_MODULES, release), fetchImpl);
+      await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+        txHash: "0xabc",
+        success: true,
+        confirmedBlock: RECEIPT_BLOCK,
+      });
+      expect(disabledPredecessor(fetchImpl)).toBe(PAGED_MODULES[49]);
+    },
+  );
 
   it("rejects a delisted Safe adapter before requesting an owner signature", async () => {
-    const { client, wallet } = makeClient(buildFakeSafePublicClient({ liveAdapters: [OTHER_ADAPTER] }), makeSpyRoutedFetch({}));
+    const { client, wallet } = makeClient(
+      buildFakeSafePublicClient({ liveAdapters: [OTHER_ADAPTER] }),
+      makeSpyRoutedFetch({}),
+    );
 
     await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
-      /deployment will not pay for the revoke.*Safe itself.*wallet UI/
+      /deployment will not pay for the revoke.*Safe itself.*wallet UI/,
     );
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
   it("predicts the Safe of the configured release, its L2 pair included", async () => {
     const { client } = makeClient(buildFakeSafePublicClient(), makeSpyRoutedFetch({}));
-    const release = { proxyFactory: PROXY_FACTORY, singleton: SINGLETON, singletonL2: SINGLETON_L2, toL2Setup: TO_L2_SETUP };
+    const release = {
+      proxyFactory: PROXY_FACTORY,
+      singleton: SINGLETON,
+      singletonL2: SINGLETON_L2,
+      toL2Setup: TO_L2_SETUP,
+    };
     const predicted = await client.predictSafe(EOA);
     expect(predicted).toBe(predictSafeAddress({ ...release, proxyCreationCode: "0x60006000", owner: EOA }));
-    expect(predicted).not.toBe(predictSafeAddress({ ...release, singletonL2: SINGLETON, proxyCreationCode: "0x60006000", owner: EOA }));
+    expect(predicted).not.toBe(
+      predictSafeAddress({ ...release, singletonL2: SINGLETON, proxyCreationCode: "0x60006000", owner: EOA }),
+    );
   });
 
   it("rejects a provisioning response for another account", async () => {
     const publicClient = buildFakeSafePublicClient({ deployed: false });
     const provisionedElsewhere = `0x${"99".repeat(20)}` as Hex;
-    const fetchImpl = makeSpyRoutedFetch({ "/api/wallets/provision": { aa: provisionedElsewhere, accountKind: "safe_module", kind: "deployed" } });
+    const fetchImpl = makeSpyRoutedFetch({
+      "/api/wallets/provision": { aa: provisionedElsewhere, accountKind: "safe_module", kind: "deployed" },
+    });
     const { client, wallet } = makeClient(publicClient, fetchImpl);
     const predicted = await client.predictSafe(EOA);
-    await expect(client.armSafe({ safe: predicted, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).rejects.toThrow(/provisioning returned/);
+    await expect(
+      client.armSafe({
+        safe: predicted,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).rejects.toThrow(/provisioning returned/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -348,8 +483,14 @@ describe("Safe sponsored orchestration", () => {
 
   it("resolves a relayed Safe write only after this client's RPC returns its receipt", async () => {
     const held = buildHeldReceiptWait();
-    const publicClient = { ...buildFakeSafePublicClient({ moduleEnabled: false }), waitForTransactionReceipt: held.waitForTransactionReceipt };
-    const { client } = makeClient(publicClient, makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } }));
+    const publicClient = {
+      ...buildFakeSafePublicClient({ moduleEnabled: false }),
+      waitForTransactionReceipt: held.waitForTransactionReceipt,
+    };
+    const { client } = makeClient(
+      publicClient,
+      makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } }),
+    );
     const enabling = client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }).then((result) => {
       held.events.push("write resolved");
       return result;
@@ -362,12 +503,27 @@ describe("Safe sponsored orchestration", () => {
   });
 
   it("keeps the relay's outcome, with no confirmed block, when this client's RPC never returns the receipt", async () => {
-    const publicClient = { ...buildFakeSafePublicClient(), waitForTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt wait timed out")) };
-    const fetchImpl = makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply(), "/safe/sponsor_exec": { txHash: "0xdead", success: true } });
+    const publicClient = {
+      ...buildFakeSafePublicClient(),
+      waitForTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt wait timed out")),
+    };
+    const fetchImpl = makeSpyRoutedFetch({
+      "/dsl/commit/stage": makeStagedDslReply(),
+      "/safe/sponsor_exec": { txHash: "0xdead", success: true },
+    });
     const { client } = makeClient(publicClient, fetchImpl);
     // Silences the expected warning; the contract is the resolved outcome below.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await expect(client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).resolves.toEqual({
+    await expect(
+      client.commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).resolves.toEqual({
       txHash: "0xdead",
       kind: "committed",
       confirmedBlock: null,
@@ -380,7 +536,14 @@ describe("Safe sponsored orchestration", () => {
     const held = buildHeldReceiptWait();
     const deploying = makeClient(
       { ...buildFakeSafePublicClient(), waitForTransactionReceipt: held.waitForTransactionReceipt },
-      makeSpyRoutedFetch({ "/api/wallets/provision": { aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "deployed", txHash: deployHash } }),
+      makeSpyRoutedFetch({
+        "/api/wallets/provision": {
+          aa: PREDICTED_SAFE,
+          accountKind: "safe_module",
+          kind: "deployed",
+          txHash: deployHash,
+        },
+      }),
     );
     const provisioning = deploying.client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA }).then((result) => {
       held.events.push("write resolved");
@@ -388,11 +551,20 @@ describe("Safe sponsored orchestration", () => {
     });
     await vi.waitFor(() => expect(held.waitForTransactionReceipt).toHaveBeenCalled());
     held.release();
-    await expect(provisioning).resolves.toMatchObject({ kind: "deployed", txHash: deployHash, confirmedBlock: RECEIPT_BLOCK });
+    await expect(provisioning).resolves.toMatchObject({
+      kind: "deployed",
+      txHash: deployHash,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     expect(held.events).toEqual([`receipt of ${deployHash} asked`, "receipt returned", "write resolved"]);
 
     const existing = buildFakeSafePublicClient();
-    await makeClient(existing, makeSpyRoutedFetch({ "/api/wallets/provision": { aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "already_deployed" } })).client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA });
+    await makeClient(
+      existing,
+      makeSpyRoutedFetch({
+        "/api/wallets/provision": { aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "already_deployed" },
+      }),
+    ).client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA });
     expect(existing.waitForTransactionReceipt).not.toHaveBeenCalled();
   });
 });
@@ -410,7 +582,12 @@ describe("staging before signing", () => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (url.endsWith("/dsl/commit/stage")) {
         const findings = new TextEncoder().encode(JSON.stringify({ messages: [WARNING] }));
-        const exchange = await openRequestAndSealReply(keyPair.privateKey, body.sealed as SealedEnvelope, dslSealInfo("anvil", SAFE), findings);
+        const exchange = await openRequestAndSealReply(
+          keyPair.privateKey,
+          body.sealed as SealedEnvelope,
+          dslSealInfo("anvil", SAFE),
+          findings,
+        );
         return jsonResponse({ ...makeStagedDslReply(), sealedWarnings: exchange.response });
       }
       if (url.endsWith("/safe/sponsor_exec")) {
@@ -460,10 +637,27 @@ describe("staging before signing", () => {
     };
     const { client } = makeClient(publicClient, makeSpyRoutedFetch({ "/dsl/commit/stage": makeStagedDslReply() }));
 
-    const stagedDocumentPromise = client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm" });
+    const stagedDocumentPromise = client.stageDsl({
+      safe: SAFE,
+      eoa: EOA,
+      adapter: SAFE_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      parent: null,
+      write: "arm",
+    });
 
     await vi.waitFor(() => {
-      expect(startedReads).toEqual(new Set(["delegationAdapters", "engineEncKey", "getThreshold", "isOwner", "isModuleEnabled", "accountMatchesSafeAdapter"]));
+      expect(startedReads).toEqual(
+        new Set([
+          "delegationAdapters",
+          "engineEncKey",
+          "getThreshold",
+          "isOwner",
+          "isModuleEnabled",
+          "accountMatchesSafeAdapter",
+        ]),
+      );
     });
     adapterClassificationBarrier.release(SAFE_RUNTIME);
     thresholdBarrier.release(1n);
@@ -477,14 +671,26 @@ describe("staging before signing", () => {
   it("returns the engine's findings without asking the wallet, and signs only when the staged document is committed", async () => {
     const { client, wallet, relayed } = await stagingClient(false);
 
-    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm" });
+    const stagedDocument = await client.stageDsl({
+      safe: SAFE,
+      eoa: EOA,
+      adapter: SAFE_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      parent: null,
+      write: "arm",
+    });
 
     expect(stagedDocument.warnings).toEqual([WARNING]);
     expect(stagedDocument.commitment).toBe(dslCommitment(SALT, EMPTY_RULES_YAML));
     expect(wallet.signTypedData).not.toHaveBeenCalled();
     expect(relayed).toHaveLength(0);
 
-    await expect(client.commitStagedDsl({ staged: stagedDocument })).resolves.toEqual({ txHash: "0xabc", kind: "committed", confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.commitStagedDsl({ staged: stagedDocument })).resolves.toEqual({
+      txHash: "0xabc",
+      kind: "committed",
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     expect(wallet.signTypedData).toHaveBeenCalledOnce();
     // An arm over a Safe that has not enabled the adapter batches the enable with the commit.
     expect(relayedSafeCallTarget(relayed)).toBe(MULTI_SEND);
@@ -493,7 +699,15 @@ describe("staging before signing", () => {
   it("commits an update as the commit alone, never enabling the adapter again", async () => {
     const { client, relayed } = await stagingClient(true);
 
-    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" });
+    const stagedDocument = await client.stageDsl({
+      safe: SAFE,
+      eoa: EOA,
+      adapter: SAFE_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      parent: null,
+      write: "update",
+    });
     await client.commitStagedDsl({ staged: stagedDocument });
 
     expect(stagedDocument.enableAdapter).toBe(false);
@@ -502,16 +716,36 @@ describe("staging before signing", () => {
 
   it("refuses to stage an update for a Safe that has not enabled the adapter", async () => {
     const { client } = await stagingClient(false);
-    await expect(client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" })).rejects.toThrow(
-      /has not enabled adapter/,
-    );
+    await expect(
+      client.stageDsl({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+        write: "update",
+      }),
+    ).rejects.toThrow(/has not enabled adapter/);
   });
 
   it("refuses to commit a staged document whose attestation lapsed, before any prompt", async () => {
     const { client, wallet } = await stagingClient(true);
-    const stagedDocument = await client.stageDsl({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "update" });
+    const stagedDocument = await client.stageDsl({
+      safe: SAFE,
+      eoa: EOA,
+      adapter: SAFE_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      parent: null,
+      write: "update",
+    });
 
-    await expect(client.commitStagedDsl({ staged: { ...stagedDocument, attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) - 1 } })).rejects.toThrow(/stage it again/);
+    await expect(
+      client.commitStagedDsl({
+        staged: { ...stagedDocument, attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) - 1 },
+      }),
+    ).rejects.toThrow(/stage it again/);
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
@@ -544,14 +778,32 @@ describe("staging before signing", () => {
     });
     const { client } = makeClient(publicClient, fetchImpl);
 
-    const staged = await client.stageDsl({ safe: PREDICTED_SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm" });
+    const staged = await client.stageDsl({
+      safe: PREDICTED_SAFE,
+      eoa: EOA,
+      adapter: SAFE_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      parent: null,
+      write: "arm",
+    });
     expect(staged.minReadBlock).toBe(provisionBlock);
     const readsBeforeCommit = reads.length;
     await client.commitStagedDsl({ staged });
 
-    const safeReadsAfterProvision = reads.filter(({ read }) => !["engineEncKey", "proxyCreationCode"].includes(read)).slice(1);
+    const safeReadsAfterProvision = reads
+      .filter(({ read }) => !["engineEncKey", "proxyCreationCode"].includes(read))
+      .slice(1);
     expect(safeReadsAfterProvision.map(({ read }) => read)).toEqual(
-      expect.arrayContaining(["getThreshold", "isOwner", "isModuleEnabled", "delegationAdapters", "getCode", "masterCopy", "nonce"]),
+      expect.arrayContaining([
+        "getThreshold",
+        "isOwner",
+        "isModuleEnabled",
+        "delegationAdapters",
+        "getCode",
+        "masterCopy",
+        "nonce",
+      ]),
     );
     expect(safeReadsAfterProvision.every(({ blockNumber }) => blockNumber === provisionBlock)).toBe(true);
     expect(reads.slice(readsBeforeCommit)).toEqual([{ read: "nonce", blockNumber: provisionBlock }]);
@@ -576,7 +828,16 @@ describe("staging before signing", () => {
     const onProvisioned = vi.fn();
 
     await expect(
-      client.stageDsl({ safe: PREDICTED_SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null, write: "arm", onProvisioned }),
+      client.stageDsl({
+        safe: PREDICTED_SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+        write: "arm",
+        onProvisioned,
+      }),
     ).rejects.toThrow(/echoed adapter/);
     expect(onProvisioned).toHaveBeenCalledOnce();
     expect(onProvisioned).toHaveBeenCalledWith(15n);
@@ -588,7 +849,10 @@ describe("staging before signing", () => {
       /** A real viem public client over a node that answers each `eth_getCode` with the next of `answers`. */
       const nodeAnswering = (answers: (Hex | null)[]) =>
         createPublicClient({
-          transport: custom({ request: async ({ method }: { method: string }) => (method === "eth_getCode" ? answers.shift() : null) }, { retryCount: 0 }),
+          transport: custom(
+            { request: async ({ method }: { method: string }) => (method === "eth_getCode" ? answers.shift() : null) },
+            { retryCount: 0 },
+          ),
         }) as unknown as AnafiPublicClient;
       const pinned = { block: 15n, deadline: Date.now() + 20_000 };
 
@@ -627,7 +891,10 @@ describe("backend failures", () => {
         parent: null,
         onSigned: () => progress.push("signed"),
       })
-      .then(() => null, (caught: unknown) => caught);
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
 
     expect(error).toBeInstanceOf(BackendRequestError);
     expect((error as BackendRequestError).status).toBe(502);
@@ -641,7 +908,10 @@ describe("backend failures", () => {
     }) as unknown as typeof fetch;
     const { client } = makeClient(buildFakeSafePublicClient(), fetchImpl);
 
-    const error = await client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA }).then(() => null, (caught: unknown) => caught);
+    const error = await client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
 
     expect(error).toBeInstanceOf(BackendRequestError);
     expect((error as BackendRequestError).status).toBeNull();
@@ -664,41 +934,69 @@ describe("recover", () => {
    * `nonceToSign` derives from the request's own SIWE nonce. The registry
    * names {@link ENGINE_SIGNING_KEY}'s address as the engine's signing key.
    */
-  async function buildClientWithFakeRecoverRelay(params: { signingKey: Hex; nonceToSign: (requestNonce: string) => string }) {
+  async function buildClientWithFakeRecoverRelay(params: {
+    signingKey: Hex;
+    nonceToSign: (requestNonce: string) => string;
+  }) {
     const engineKeyPair = await suite.kem.generateKeyPair();
     const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(engineKeyPair.publicKey)));
     const openedRequests: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (!url.endsWith(`/api/wallets/${SAFE}/recover`)) throw new Error(`unrouted fetch ${url}`);
       const { sealed } = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
-      const recipient = await suite.createRecipientContext({ recipientKey: engineKeyPair.privateKey, enc: new Uint8Array(sealed.kem_pk), info: CONFIDENTIAL_CALL_REQUEST_INFO });
-      const request = JSON.parse(new TextDecoder().decode(await recipient.open(new Uint8Array(sealed.ct)))) as { siwe_message: string };
+      const recipient = await suite.createRecipientContext({
+        recipientKey: engineKeyPair.privateKey,
+        enc: new Uint8Array(sealed.kem_pk),
+        info: CONFIDENTIAL_CALL_REQUEST_INFO,
+      });
+      const request = JSON.parse(new TextDecoder().decode(await recipient.open(new Uint8Array(sealed.ct)))) as {
+        siwe_message: string;
+      };
       openedRequests.push(request);
       const requestNonce = /^Nonce: (\S+)$/m.exec(request.siwe_message)?.[1];
       if (requestNonce === undefined) throw new Error("the recover request's SIWE message carries no nonce");
-      const engineSig = await sign({ hash: recoverResponseDigest(params.nonceToSign(requestNonce), RECOVERED_STATE), privateKey: params.signingKey, to: "hex" });
+      const engineSig = await sign({
+        hash: recoverResponseDigest(params.nonceToSign(requestNonce), RECOVERED_STATE),
+        privateKey: params.signingKey,
+        to: "hex",
+      });
       const reply = new TextEncoder().encode(JSON.stringify({ state: RECOVERED_STATE, engine_sig: engineSig }));
-      return jsonResponse((await openRequestAndSealReply(engineKeyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO, reply)).response);
+      return jsonResponse(
+        (await openRequestAndSealReply(engineKeyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO, reply))
+          .response,
+      );
     }) as unknown as typeof fetch;
-    const publicClient = buildFakeSafePublicClient({ engineEncKey, engineSigKey: privateKeyToAccount(ENGINE_SIGNING_KEY).address });
+    const publicClient = buildFakeSafePublicClient({
+      engineEncKey,
+      engineSigKey: privateKeyToAccount(ENGINE_SIGNING_KEY).address,
+    });
     const { client, wallet } = makeClient(publicClient, fetchImpl);
     wallet.signMessage.mockResolvedValue(OWNER_SIG);
     return { client, openedRequests };
   }
 
   it("seals the requested wallet into the request and returns the state the engine key signed for its nonce", async () => {
-    const { client, openedRequests } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, nonceToSign: (requestNonce) => requestNonce });
+    const { client, openedRequests } = await buildClientWithFakeRecoverRelay({
+      signingKey: ENGINE_SIGNING_KEY,
+      nonceToSign: (requestNonce) => requestNonce,
+    });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).resolves.toEqual(RECOVERED_STATE);
     expect(openedRequests).toEqual([expect.objectContaining({ aa: SAFE, signature: OWNER_SIG })]);
   });
 
   it("rejects a correctly sealed reply that another key signed", async () => {
-    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: IMPOSTOR_SIGNING_KEY, nonceToSign: (requestNonce) => requestNonce });
+    const { client } = await buildClientWithFakeRecoverRelay({
+      signingKey: IMPOSTOR_SIGNING_KEY,
+      nonceToSign: (requestNonce) => requestNonce,
+    });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
   });
 
   it("rejects a correctly sealed reply that the engine key signed for another request's nonce", async () => {
-    const { client } = await buildClientWithFakeRecoverRelay({ signingKey: ENGINE_SIGNING_KEY, nonceToSign: () => "an-earlier-request-nonce" });
+    const { client } = await buildClientWithFakeRecoverRelay({
+      signingKey: ENGINE_SIGNING_KEY,
+      nonceToSign: () => "an-earlier-request-nonce",
+    });
     await expect(client.recover({ aa: SAFE, eoa: EOA })).rejects.toThrow(/not the registry's engineSigKey/);
   });
 });
@@ -714,7 +1012,12 @@ describe("sealed staging refusals", () => {
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (!url.endsWith("/dsl/commit/stage")) throw new Error(`unrouted fetch ${url}`);
       const body = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
-      const exchange = await openRequestAndSealReply(keyPair.privateKey, body.sealed, dslSealInfo("anvil", SAFE), new TextEncoder().encode(refusal));
+      const exchange = await openRequestAndSealReply(
+        keyPair.privateKey,
+        body.sealed,
+        dslSealInfo("anvil", SAFE),
+        new TextEncoder().encode(refusal),
+      );
       stagedFrames.push(exchange.request);
       return jsonResponse({ error: "invalid_dsl", sealed_error: exchange.response }, status);
     }) as unknown as typeof fetch;
@@ -729,8 +1032,18 @@ describe("sealed staging refusals", () => {
   it("throws the exported email-verification error for the typed refusal reason, keeping the engine's reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal("notification_email_not_verified"), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
-      .then(() => null, (caught: unknown) => caught);
+      .commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      })
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
     expect(error).toBeInstanceOf(NotificationEmailNotVerifiedError);
     expect(error).toBeInstanceOf(DslStageRefusedError);
     expect((error as NotificationEmailNotVerifiedError).status).toBe(422);
@@ -740,8 +1053,18 @@ describe("sealed staging refusals", () => {
   it("throws every untyped staging refusal as a 422 carrying the engine's own reason", async () => {
     const { client } = await clientRefusedWith(emailRefusal(), 422);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
-      .then(() => null, (caught: unknown) => caught);
+      .commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      })
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
     expect(error).toBeInstanceOf(DslStageRefusedError);
     expect(error).not.toBeInstanceOf(NotificationEmailNotVerifiedError);
     expect(error).not.toBeInstanceOf(DslStaleParentError);
@@ -753,7 +1076,9 @@ describe("sealed staging refusals", () => {
   it("seals the parent the caller built on into the staged frame", async () => {
     const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
     const { client, stagedFrames } = await clientRefusedWith(emailRefusal(), 422);
-    await client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent }).catch(() => undefined);
+    await client
+      .commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent })
+      .catch(() => undefined);
     expect(bytesToHex(stagedFrames[0])).toBe(bytesToHex(dslStagePayload(SAFE_ADAPTER, SALT, EMPTY_RULES_YAML, parent)));
   });
 
@@ -761,8 +1086,18 @@ describe("sealed staging refusals", () => {
     const { json, currentHash, currentVersion } = vectors.dslStageRefusalStaleParent;
     const { client, wallet } = await clientRefusedWith(json, 409);
     const error = await client
-      .commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })
-      .then(() => null, (caught: unknown) => caught);
+      .commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      })
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
     expect(error).toBeInstanceOf(DslStaleParentError);
     expect((error as DslStaleParentError).current).toEqual({ hash: currentHash, version: Number(currentVersion) });
     expect((error as Error).message).toContain("the automation changed since this document was built");
@@ -774,7 +1109,10 @@ describe("sealed staging refusals", () => {
     const parent = { hash: `0x${"77".repeat(32)}` as Hex, version: 9 };
     const error = await client
       .armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent })
-      .then(() => null, (caught: unknown) => caught);
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
     expect(error).toBeInstanceOf(DslStaleParentError);
     expect((error as DslStaleParentError).current).toBeNull();
   });
@@ -795,7 +1133,9 @@ describe("readDslCommitmentAtBlock", () => {
     const { client } = makeClient(publicClient, makeSpyRoutedFetch({}));
     await expect(client.readDslCommitmentAtBlock(SAFE, 700n)).resolves.toEqual(commitment);
     await expect(client.readDslCommitmentAtBlock(EOA, 700n)).resolves.toBeNull();
-    await expect(client.readDslCommitmentAtBlock(SAFE, { block: 812n, deadline: Date.now() + 20_000 })).resolves.toEqual(commitment);
+    await expect(
+      client.readDslCommitmentAtBlock(SAFE, { block: 812n, deadline: Date.now() + 20_000 }),
+    ).resolves.toEqual(commitment);
     expect(readBlocks).toEqual([700n, 700n, 812n]);
   });
 });
@@ -807,13 +1147,18 @@ describe("readEngineSyncedHeight", () => {
       expect(url).toBe("http://backend/health/deep");
       expect(init?.method ?? "GET").toBe("GET");
       if ("failure" in answer) throw answer.failure;
-      return new Response(typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body), { status: answer.status });
+      return new Response(typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body), {
+        status: answer.status,
+      });
     }) as unknown as typeof fetch;
     return makeClient(buildFakeSafePublicClient(), fetchImpl).client;
   }
 
   it("reads the engine's fold cursor from the deep health body", async () => {
-    const client = clientAnsweringHealth({ status: 200, body: { status: "ok", engine: { reachable: true, synced_block_height: 4812 } } });
+    const client = clientAnsweringHealth({
+      status: 200,
+      body: { status: "ok", engine: { reachable: true, synced_block_height: 4812 } },
+    });
     await expect(client.readEngineSyncedHeight()).resolves.toBe(4812n);
   });
 
@@ -846,9 +1191,16 @@ function ownerSentExecTransaction(wallet: { sendTransaction: ReturnType<typeof v
 
 describe("who pays for an owner operation", () => {
   it("relays a sponsored account's operation while fees are on", async () => {
-    const fetchImpl = makeSpyRoutedFetch({ "/sponsorship": { feesOn: true, sponsored: true }, "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
+    const fetchImpl = makeSpyRoutedFetch({
+      "/sponsorship": { feesOn: true, sponsored: true },
+      "/safe/sponsor_exec": { txHash: "0xabc", success: true },
+    });
     const { client, wallet } = makeClient(buildFakeSafePublicClient(), fetchImpl);
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: "0xabc", success: true, confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: "0xabc",
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     expect(postedBodies(fetchImpl)).toHaveLength(1);
     expect(wallet.signTypedData).toHaveBeenCalledOnce();
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
@@ -857,7 +1209,11 @@ describe("who pays for an owner operation", () => {
   it("sends an unsponsored account's operation from the owner's EOA under the pre-validated signature, with no typed-data prompt and no relay", async () => {
     const fetchImpl = makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON);
     const { client, wallet } = makeClient(buildOwnerSentPublicClient(), fetchImpl);
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: OWNER_TX_HASH, success: true, confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: OWNER_TX_HASH,
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     const sent = ownerSentExecTransaction(wallet);
     expect([sent.account, sent.to]).toEqual([EOA, SAFE]);
     expect(decodeFunctionData({ abi: SAFE_ABI, data: sent.innerCalldata }).functionName).toBe("disableModule");
@@ -872,8 +1228,20 @@ describe("who pays for an owner operation", () => {
 
   it("reads an ExecutionFailure of the Safe in the owner's receipt as an inner revert", async () => {
     const fetchImpl = makeSpyRoutedFetch({ ...UNSPONSORED_WITH_FEES_ON, "/dsl/commit/stage": makeStagedDslReply() });
-    const { client } = makeClient(buildOwnerSentPublicClient({ receiptLogs: [{ address: SAFE, topics: [SAFE_EXECUTION_FAILURE_TOPIC] }] }), fetchImpl);
-    await expect(client.commitDslFromSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null })).resolves.toEqual({
+    const { client } = makeClient(
+      buildOwnerSentPublicClient({ receiptLogs: [{ address: SAFE, topics: [SAFE_EXECUTION_FAILURE_TOPIC] }] }),
+      fetchImpl,
+    );
+    await expect(
+      client.commitDslFromSafe({
+        safe: SAFE,
+        eoa: EOA,
+        adapter: SAFE_ADAPTER,
+        yaml: EMPTY_RULES_YAML,
+        salt: SALT,
+        parent: null,
+      }),
+    ).resolves.toEqual({
       txHash: OWNER_TX_HASH,
       kind: "inner_reverted",
       confirmedBlock: RECEIPT_BLOCK,
@@ -881,31 +1249,54 @@ describe("who pays for an owner operation", () => {
   });
 
   it("rejects an owner-sent transaction whose receipt reports a revert", async () => {
-    const { client } = makeClient(buildOwnerSentPublicClient({ moduleEnabled: false, receiptStatus: "reverted" }), makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON));
-    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(`owner transaction ${OWNER_TX_HASH} reverted`);
+    const { client } = makeClient(
+      buildOwnerSentPublicClient({ moduleEnabled: false, receiptStatus: "reverted" }),
+      makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON),
+    );
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      `owner transaction ${OWNER_TX_HASH} reverted`,
+    );
   });
 
   it("rejects an owner-sent receipt that carries no block", async () => {
-    const publicClient = { ...buildOwnerSentPublicClient({ moduleEnabled: false }), waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", logs: [] }) };
+    const publicClient = {
+      ...buildOwnerSentPublicClient({ moduleEnabled: false }),
+      waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", logs: [] }),
+    };
     const { client } = makeClient(publicClient, makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON));
-    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(/invalid blockNumber/);
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /invalid blockNumber/,
+    );
   });
 
   it("deploys an unsponsored owner's predicted Safe from the owner's EOA, with the factory arguments the prediction derives from", async () => {
     let deployed = false;
-    const publicClient = { ...buildOwnerSentPublicClient(), getCode: vi.fn(async () => (deployed ? SAFE_RUNTIME : undefined)) };
+    const publicClient = {
+      ...buildOwnerSentPublicClient(),
+      getCode: vi.fn(async () => (deployed ? SAFE_RUNTIME : undefined)),
+    };
     const fetchImpl = makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON);
     const { client, wallet } = makeClient(publicClient, fetchImpl);
     wallet.sendTransaction.mockImplementation(async () => {
       deployed = true;
       return OWNER_TX_HASH;
     });
-    await expect(client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA })).resolves.toEqual({ aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "deployed", txHash: OWNER_TX_HASH, confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.provisionPredictedSafe({ safe: PREDICTED_SAFE, eoa: EOA })).resolves.toEqual({
+      aa: PREDICTED_SAFE,
+      accountKind: "safe_module",
+      kind: "deployed",
+      txHash: OWNER_TX_HASH,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     const [{ account, to, data }] = wallet.sendTransaction.mock.calls[0] as [{ account: Hex; to: Hex; data: Hex }];
     expect([account, to]).toEqual([EOA, PROXY_FACTORY]);
     const created = decodeFunctionData({ abi: SAFE_PROXY_FACTORY_ABI, data });
     expect(created.functionName).toBe("createProxyWithNonce");
-    expect(created.args).toEqual([SINGLETON, safeSetupInitializer({ owner: EOA, toL2Setup: TO_L2_SETUP, singletonL2: SINGLETON_L2 }), safeSaltNonce(EOA)]);
+    expect(created.args).toEqual([
+      SINGLETON,
+      safeSetupInitializer({ owner: EOA, toL2Setup: TO_L2_SETUP, singletonL2: SINGLETON_L2 }),
+      safeSaltNonce(EOA),
+    ]);
     expect(postedBodies(fetchImpl)).toHaveLength(0);
   });
 
@@ -919,7 +1310,8 @@ describe("who pays for an owner operation", () => {
         codeReads.push(blockNumber);
         if (!deployed) return undefined;
         // The first read at the deploy's block reaches a node below it.
-        if (codeReads.filter((block) => block === deployBlock).length === 1) throw new InvalidInputRpcError(new Error("unsupported block number"));
+        if (codeReads.filter((block) => block === deployBlock).length === 1)
+          throw new InvalidInputRpcError(new Error("unsupported block number"));
         return SAFE_RUNTIME;
       });
       const publicClient = {
@@ -942,8 +1334,15 @@ describe("who pays for an owner operation", () => {
   });
 
   it("revokes an unsponsored account over a delisted adapter, which the relay refuses to pay for", async () => {
-    const { client, wallet } = makeClient(buildOwnerSentPublicClient({ liveAdapters: [OTHER_ADAPTER] }), makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON));
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: OWNER_TX_HASH, success: true, confirmedBlock: RECEIPT_BLOCK });
+    const { client, wallet } = makeClient(
+      buildOwnerSentPublicClient({ liveAdapters: [OTHER_ADAPTER] }),
+      makeSpyRoutedFetch(UNSPONSORED_WITH_FEES_ON),
+    );
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: OWNER_TX_HASH,
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     expect(wallet.sendTransaction).toHaveBeenCalledOnce();
   });
 
@@ -953,7 +1352,11 @@ describe("who pays for an owner operation", () => {
       throw new Error(`unrouted fetch ${url}`);
     }) as unknown as typeof fetch;
     const { client, wallet } = makeClient(buildOwnerSentPublicClient(), fetchImpl);
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({ txHash: OWNER_TX_HASH, success: true, confirmedBlock: RECEIPT_BLOCK });
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+      txHash: OWNER_TX_HASH,
+      success: true,
+      confirmedBlock: RECEIPT_BLOCK,
+    });
     const sent = ownerSentExecTransaction(wallet);
     expect([sent.account, sent.to]).toEqual([EOA, SAFE]);
     expect(decodeFunctionData({ abi: SAFE_ABI, data: sent.innerCalldata }).functionName).toBe("disableModule");
@@ -964,16 +1367,23 @@ describe("who pays for an owner operation", () => {
   it("names the self-funded path when the sponsorship read fails and the owner holds no gas", async () => {
     const fetchImpl = vi.fn(async () => new Response("engine unreachable", { status: 503 })) as unknown as typeof fetch;
     const { client, wallet } = makeClient(buildOwnerSentPublicClient({ ownerBalanceWei: 0n }), fetchImpl);
-    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(/holds no gas.*self-funded path.*Safe itself.*wallet UI/);
+    await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /holds no gas.*self-funded path.*Safe itself.*wallet UI/,
+    );
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
     expect(wallet.signTypedData).not.toHaveBeenCalled();
   });
 
   it("keeps the failed sponsorship read as the cause when the owner's balance cannot be read either", async () => {
     const fetchImpl = vi.fn(async () => new Response("engine unreachable", { status: 503 })) as unknown as typeof fetch;
-    const publicClient = { ...buildOwnerSentPublicClient(), getBalance: vi.fn().mockRejectedValue(new Error("RPC down")) };
+    const publicClient = {
+      ...buildOwnerSentPublicClient(),
+      getBalance: vi.fn().mockRejectedValue(new Error("RPC down")),
+    };
     const { client, wallet } = makeClient(publicClient, fetchImpl);
-    const refused = await client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }).catch((error: unknown) => error);
+    const refused = await client
+      .disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })
+      .catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(Error);
     expect((refused as Error).message).toMatch(/balance of owner .* could not be read: Error: RPC down/);
     expect(String((refused as Error).cause)).toMatch(/sponsorship failed: 503/);
@@ -983,7 +1393,9 @@ describe("who pays for an owner operation", () => {
   it("still fails an arming write when the sponsorship read fails", async () => {
     const fetchImpl = vi.fn(async () => new Response("engine unreachable", { status: 503 })) as unknown as typeof fetch;
     const { client, wallet } = makeClient(buildOwnerSentPublicClient({ moduleEnabled: false }), fetchImpl);
-    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(/sponsorship/);
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /sponsorship/,
+    );
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
   });
 });

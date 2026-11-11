@@ -1,5 +1,11 @@
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
-import { actionLinesWithoutNotify, emailNotifyAction, FORM_NOTIFY_MESSAGES, parsePayeeActions, payeeActions } from "./dsl";
+import {
+  actionLinesWithoutNotify,
+  emailNotifyAction,
+  FORM_NOTIFY_MESSAGES,
+  parsePayeeActions,
+  payeeActions,
+} from "./dsl";
 import { dcaScheduleRuleFields, parseDcaSchedule, parseSingleRuleName } from "./exchangeDsl";
 import { printRuleDocument } from "./normalLayout";
 import { STANDING_ORDER_CADENCES, type StandingOrderCadence, type StandingOrderForm } from "./types";
@@ -17,7 +23,11 @@ import { STANDING_ORDER_CADENCES, type StandingOrderCadence, type StandingOrderF
 export function buildStandingOrderDsl(form: StandingOrderForm, feesMethod?: FeesMethod): string {
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.standing_order)] : [];
   const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
-  return printRuleDocument(form.ruleName, { ...dcaScheduleRuleFields(form), actions: [...payeeActions(form.recipients), ...notify] }, global);
+  return printRuleDocument(
+    form.ruleName,
+    { ...dcaScheduleRuleFields(form), actions: [...payeeActions(form.recipients), ...notify] },
+    global,
+  );
 }
 
 /** Whether `cadence` is one a standing order repeats on. */

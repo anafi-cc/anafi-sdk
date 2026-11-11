@@ -1,6 +1,12 @@
 import { getAddress } from "viem";
 import { describe, expect, it } from "vitest";
-import { discoverAccounts, UNRECOGNIZED_COMPLETENESS, type AccountSuggestion, type DiscoverAccountsResponse, type DiscoveryCompleteness } from "../src/accounts";
+import {
+  discoverAccounts,
+  UNRECOGNIZED_COMPLETENESS,
+  type AccountSuggestion,
+  type DiscoverAccountsResponse,
+  type DiscoveryCompleteness,
+} from "../src/accounts";
 import type { Hex } from "../src/types";
 
 const EOA: Hex = `0x${"ee".repeat(20)}`;
@@ -18,7 +24,8 @@ const SUGGESTION: AccountSuggestion = {
  * The body accepts both well-formed and malformed responses.
  */
 function makeStubFetchAnswering(body: unknown): typeof fetch {
-  return (async () => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+  return (async () =>
+    new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
 }
 
 describe("discoverAccounts", () => {
@@ -44,9 +51,17 @@ describe("discoverAccounts", () => {
   });
 
   it("passes every completeness the backend actually serialises through untouched", async () => {
-    const serialised: DiscoveryCompleteness[] = ["every_source_consulted", "stopped_at_the_candidate_cap", "stopped_at_the_deadline"];
+    const serialised: DiscoveryCompleteness[] = [
+      "every_source_consulted",
+      "stopped_at_the_candidate_cap",
+      "stopped_at_the_deadline",
+    ];
     for (const completeness of serialised) {
-      const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering({ suggestions: [], completeness }));
+      const answer = await discoverAccounts(
+        "http://backend",
+        EOA,
+        makeStubFetchAnswering({ suggestions: [], completeness }),
+      );
       expect(answer.completeness).toBe(completeness);
     }
   });
@@ -58,7 +73,9 @@ describe("discoverAccounts", () => {
  * Anvil address is invalid.
  */
 function readAsConsumer(answer: DiscoverAccountsResponse): AccountSuggestion[] {
-  return answer.suggestions.filter((row) => row.network === "anvil").map((row) => ({ ...row, address: getAddress(row.address) }));
+  return answer.suggestions
+    .filter((row) => row.network === "anvil")
+    .map((row) => ({ ...row, address: getAddress(row.address) }));
 }
 
 describe("discoverAccounts — the rows are read, not cast", () => {
@@ -68,8 +85,14 @@ describe("discoverAccounts — the rows are read, not cast", () => {
     ["a literal null", null],
     ["a string where the list should be", "hello"],
     ["a list of one null row", [null]],
-    ["a row whose address is not hex at all", [{ network: "anvil", address: "hello", kind: "safe_module", source: "predicted_safe", deployed: false }]],
-    ["a row whose address is too short", [{ network: "anvil", address: "0x12", kind: "safe_module", source: "predicted_safe", deployed: false }]],
+    [
+      "a row whose address is not hex at all",
+      [{ network: "anvil", address: "hello", kind: "safe_module", source: "predicted_safe", deployed: false }],
+    ],
+    [
+      "a row whose address is too short",
+      [{ network: "anvil", address: "0x12", kind: "safe_module", source: "predicted_safe", deployed: false }],
+    ],
   ])("drops %s rather than handing it to a consumer", async (_case, suggestions) => {
     const body: Record<string, unknown> = { completeness: "every_source_consulted" };
     if (suggestions !== undefined) body.suggestions = suggestions;
@@ -86,15 +109,28 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   // account the user may own, and a list dropped over one bad row is the same
   // silence the completeness notice exists to break.
   it("keeps the rows beside a malformed one, and stops reporting the answer as exhaustive", async () => {
-    const body = { suggestions: [{ ...SUGGESTION, kind: "not_a_kind" }, SUGGESTION], completeness: "every_source_consulted" };
+    const body = {
+      suggestions: [{ ...SUGGESTION, kind: "not_a_kind" }, SUGGESTION],
+      completeness: "every_source_consulted",
+    };
     const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
     expect(answer.suggestions).toEqual([SUGGESTION]);
     expect(answer.completeness).toBe(UNRECOGNIZED_COMPLETENESS);
   });
 
   it("passes a well-formed answer through untouched", async () => {
-    const safe: AccountSuggestion = { network: "anvil", address: `0x${"22".repeat(20)}`, kind: "safe_module", source: "safe_transaction_service", deployed: false };
-    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering({ suggestions: [SUGGESTION, safe], completeness: "every_source_consulted" }));
+    const safe: AccountSuggestion = {
+      network: "anvil",
+      address: `0x${"22".repeat(20)}`,
+      kind: "safe_module",
+      source: "safe_transaction_service",
+      deployed: false,
+    };
+    const answer = await discoverAccounts(
+      "http://backend",
+      EOA,
+      makeStubFetchAnswering({ suggestions: [SUGGESTION, safe], completeness: "every_source_consulted" }),
+    );
     expect(answer.suggestions).toEqual([SUGGESTION, safe]);
     expect(readAsConsumer(answer)).toHaveLength(2);
     // Nothing was dropped, so the answer's own claim stands.
@@ -114,7 +150,10 @@ describe("discoverAccounts — the rows are read, not cast", () => {
 
 /** Returns `count` well-formed account suggestions with distinct addresses. */
 function distinctRows(count: number): AccountSuggestion[] {
-  return Array.from({ length: count }, (_, n) => ({ ...SUGGESTION, address: `0x${n.toString(16).padStart(40, "0")}` as Hex }));
+  return Array.from({ length: count }, (_, n) => ({
+    ...SUGGESTION,
+    address: `0x${n.toString(16).padStart(40, "0")}` as Hex,
+  }));
 }
 
 describe("discoverAccounts — the list is bounded", () => {

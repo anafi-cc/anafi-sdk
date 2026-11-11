@@ -1,5 +1,11 @@
 import { DslNumberText, type DslMap } from "./normalLayout";
-import { PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS, PRICE_TRIGGER_OFFERED_HOLD_SECONDS, ROUTING_TOKENS, type PriceTrigger, type RoutingToken } from "./types";
+import {
+  PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS,
+  PRICE_TRIGGER_OFFERED_HOLD_SECONDS,
+  ROUTING_TOKENS,
+  type PriceTrigger,
+  type RoutingToken,
+} from "./types";
 
 /**
  * The DSL's `price_crossed` trigger (`core/dsl/docs/dsl_spec.schema`) as a
@@ -85,7 +91,8 @@ export function parsePriceCrossedTrigger(triggerLines: readonly string[]): Price
     if (!field || fields.has(field[1])) return null;
     fields.set(field[1], field[2]);
   }
-  if ([...fields.keys()].join(",") !== PRICE_CROSSED_KEYS.join(",") || fields.get("type") !== "price_crossed") return null;
+  if ([...fields.keys()].join(",") !== PRICE_CROSSED_KEYS.join(",") || fields.get("type") !== "price_crossed")
+    return null;
   const tokenText = fields.get("token")!.match(/^(?:"([^"]*)"|([A-Za-z_]\w*))$/);
   const symbol = tokenText ? (tokenText[1] ?? tokenText[2]) : "";
   const token = (ROUTING_TOKENS as readonly string[]).includes(symbol) ? (symbol as RoutingToken) : null;
@@ -93,6 +100,13 @@ export function parsePriceCrossedTrigger(triggerLines: readonly string[]): Price
   const priceUsd = fields.get("price_usd")!;
   const holdSeconds = parseOfferedSeconds(fields.get("hold_seconds")!, PRICE_TRIGGER_OFFERED_HOLD_SECONDS);
   const cooldownSeconds = parseOfferedSeconds(fields.get("cooldown_seconds")!, PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS);
-  if (token === null || (direction !== "above" && direction !== "below") || !isPriceUsdText(priceUsd) || holdSeconds === null || cooldownSeconds === null) return null;
+  if (
+    token === null ||
+    (direction !== "above" && direction !== "below") ||
+    !isPriceUsdText(priceUsd) ||
+    holdSeconds === null ||
+    cooldownSeconds === null
+  )
+    return null;
   return { token, direction, priceUsd, holdSeconds, cooldownSeconds };
 }

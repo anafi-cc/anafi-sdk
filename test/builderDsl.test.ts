@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildBuilderDsl, parseBuilderDsl, type BuilderAction, type BuilderForm, type BuilderTransferDirection } from "../src/builderDsl";
+import {
+  buildBuilderDsl,
+  parseBuilderDsl,
+  type BuilderAction,
+  type BuilderForm,
+  type BuilderTransferDirection,
+} from "../src/builderDsl";
 import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
 import { buildDcaDsl, buildSwapDsl } from "../src/exchangeDsl";
 import { readFeesMethod } from "../src/document";
@@ -9,14 +15,36 @@ const PAYEE_A = "0x1111111111111111111111111111111111111111" as Hex;
 const PAYEE_B = "0x2222222222222222222222222222222222222222" as Hex;
 /** Another account that a transfer trigger watches, in mixed case, as a checksummed address is typed. */
 const WATCHED_ACCOUNT = "0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa";
-const LANDLORD = { iban: "DE89370400440532013000", holder: { kind: "person" as const, firstName: "Erika", lastName: "Mustermann" }, country: "DE", memo: "Rent" };
-const SAVINGS = { iban: "GB82WEST12345698765432", holder: { kind: "company" as const, companyName: "Musterhaus GmbH" }, country: "GB", memo: "" };
+const LANDLORD = {
+  iban: "DE89370400440532013000",
+  holder: { kind: "person" as const, firstName: "Erika", lastName: "Mustermann" },
+  country: "DE",
+  memo: "Rent",
+};
+const SAVINGS = {
+  iban: "GB82WEST12345698765432",
+  holder: { kind: "company" as const, companyName: "Musterhaus GmbH" },
+  country: "GB",
+  memo: "",
+};
 
-const SEND_60_TO_A: BuilderAction = { kind: "send", recipients: [{ destination: PAYEE_A, amount: "60", amountUnit: "percent" }] };
-const SEND_40_TO_B: BuilderAction = { kind: "send", recipients: [{ destination: PAYEE_B, amount: "40", amountUnit: "percent" }] };
+const SEND_60_TO_A: BuilderAction = {
+  kind: "send",
+  recipients: [{ destination: PAYEE_A, amount: "60", amountUnit: "percent" }],
+};
+const SEND_40_TO_B: BuilderAction = {
+  kind: "send",
+  recipients: [{ destination: PAYEE_B, amount: "40", amountUnit: "percent" }],
+};
 
 /** The price half the reader fills in for `ETH` when a price does not fire the rule. */
-const NO_PRICE_ON_ETH: PriceTrigger = { token: "ETH", direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
+const NO_PRICE_ON_ETH: PriceTrigger = {
+  token: "ETH",
+  direction: "above",
+  priceUsd: "",
+  holdSeconds: 0,
+  cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+};
 
 /** Any USDC fires the rule; the other halves are the placeholders the reader fills in. */
 const ON_USDC: BuilderForm["trigger"] = {
@@ -30,7 +58,12 @@ const ON_USDC: BuilderForm["trigger"] = {
 const DAILY: BuilderForm["trigger"] = {
   source: "schedule",
   transfer: { condition: { kind: "any" }, token: "ETH", direction: "incoming", account: null },
-  schedule: { cadence: "daily", timezone: "Europe/Berlin", startAt: "2026-12-01T08:00:00.000Z", expiresAt: "2027-01-01T08:00:00.000Z" },
+  schedule: {
+    cadence: "daily",
+    timezone: "Europe/Berlin",
+    startAt: "2026-12-01T08:00:00.000Z",
+    expiresAt: "2027-01-01T08:00:00.000Z",
+  },
   price: NO_PRICE_ON_ETH,
 };
 
@@ -39,10 +72,21 @@ const ETH_ABOVE_5000: BuilderForm["trigger"] = {
   source: "price",
   transfer: { condition: { kind: "any" }, token: "ETH", direction: "incoming", account: null },
   schedule: { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" },
-  price: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+  price: {
+    token: "ETH",
+    direction: "above",
+    priceUsd: "5000",
+    holdSeconds: 300,
+    cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+  },
 };
 
-const SPLIT: BuilderForm = { ruleName: "split", trigger: ON_USDC, actions: [SEND_60_TO_A, SEND_40_TO_B], notifyByEmail: false };
+const SPLIT: BuilderForm = {
+  ruleName: "split",
+  trigger: ON_USDC,
+  actions: [SEND_60_TO_A, SEND_40_TO_B],
+  notifyByEmail: false,
+};
 
 describe("buildBuilderDsl", () => {
   it("emits one send per Send block, in block order, under the incoming_tx trigger", () => {
@@ -67,13 +111,26 @@ describe("buildBuilderDsl", () => {
 
   it.each([
     { label: "this account", direction: "incoming", account: null, typeLines: ["      type: incoming_tx"] },
-    { label: "another account", direction: "incoming", account: WATCHED_ACCOUNT, typeLines: ["      type: incoming_tx", `      account: "${WATCHED_ACCOUNT}"`] },
+    {
+      label: "another account",
+      direction: "incoming",
+      account: WATCHED_ACCOUNT,
+      typeLines: ["      type: incoming_tx", `      account: "${WATCHED_ACCOUNT}"`],
+    },
     { label: "this account", direction: "outgoing", account: null, typeLines: ["      type: outgoing_tx"] },
-    { label: "another account", direction: "outgoing", account: WATCHED_ACCOUNT, typeLines: ["      type: outgoing_tx", `      account: "${WATCHED_ACCOUNT}"`] },
+    {
+      label: "another account",
+      direction: "outgoing",
+      account: WATCHED_ACCOUNT,
+      typeLines: ["      type: outgoing_tx", `      account: "${WATCHED_ACCOUNT}"`],
+    },
   ] satisfies { label: string; direction: BuilderTransferDirection; account: string | null; typeLines: string[] }[])(
     "prints an $direction transfer on $label, and reads it back with and without a fee method",
     ({ direction, account, typeLines }) => {
-      const form: BuilderForm = { ...SPLIT, trigger: { ...ON_USDC, transfer: { ...ON_USDC.transfer, direction, account } } };
+      const form: BuilderForm = {
+        ...SPLIT,
+        trigger: { ...ON_USDC, transfer: { ...ON_USDC.transfer, direction, account } },
+      };
       const yaml = buildBuilderDsl(form);
       expect(yaml).toContain(["    trigger:", ...typeLines, '      value: "0.. USDC"', "    actions:", ""].join("\n"));
       expect(parseBuilderDsl(yaml, "ETH")).toEqual(form);
@@ -88,36 +145,75 @@ describe("buildBuilderDsl", () => {
       { destination: "" as Hex, amount: "20", amountUnit: "EURe" as const, bank: LANDLORD },
     ];
     const builder = buildBuilderDsl({ ...SPLIT, actions: [{ kind: "send", recipients }] });
-    expect(builder).toBe(buildRoutingDsl({ ruleName: "split", token: "USDC", condition: { kind: "any" }, recipients, notifyByEmail: false }));
+    expect(builder).toBe(
+      buildRoutingDsl({
+        ruleName: "split",
+        token: "USDC",
+        condition: { kind: "any" },
+        recipients,
+        notifyByEmail: false,
+      }),
+    );
   });
 
   it("emits a schedule and one Swap block as the bytes the DCA builder emits", () => {
     const swap: BuilderAction = { kind: "swap", amount: "100", amountUnit: "USDC", toToken: "WBTC" };
     for (const schedule of [DAILY.schedule, { ...DAILY.schedule, cadence: "once" as const, expiresAt: "" }]) {
-      const builder = buildBuilderDsl({ ruleName: "dca", trigger: { ...DAILY, schedule }, actions: [swap], notifyByEmail: false });
-      expect(builder).toBe(buildDcaDsl({ ruleName: "dca", fromToken: "USDC", toToken: "WBTC", amount: "100", ...schedule, notifyByEmail: false }));
+      const builder = buildBuilderDsl({
+        ruleName: "dca",
+        trigger: { ...DAILY, schedule },
+        actions: [swap],
+        notifyByEmail: false,
+      });
+      expect(builder).toBe(
+        buildDcaDsl({
+          ruleName: "dca",
+          fromToken: "USDC",
+          toToken: "WBTC",
+          amount: "100",
+          ...schedule,
+          notifyByEmail: false,
+        }),
+      );
     }
   });
 
   it("emits a share Swap block under anyTx as the bytes the Swap builder emits", () => {
     const builder = buildBuilderDsl({
       ...SPLIT,
-      trigger: { ...ON_USDC, transfer: { condition: { kind: "anyTx" }, token: "USDC", direction: "incoming", account: null } },
+      trigger: {
+        ...ON_USDC,
+        transfer: { condition: { kind: "anyTx" }, token: "USDC", direction: "incoming", account: null },
+      },
       actions: [{ kind: "swap", amount: "50", amountUnit: "percent", toToken: "ETH" }],
     });
     expect(builder).toBe(
-      buildSwapDsl({ ruleName: "split", trigger: { kind: "anyTx" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "ETH", notifyByEmail: false }),
+      buildSwapDsl({
+        ruleName: "split",
+        trigger: { kind: "anyTx" },
+        watchedToken: "USDC",
+        amount: "50",
+        amountUnit: "percent",
+        toToken: "ETH",
+        notifyByEmail: false,
+      }),
     );
   });
 
   it("ends the actions with the Builder email and writes the fee method into global", () => {
     const yaml = buildBuilderDsl({ ...SPLIT, notifyByEmail: true }, { type: "fixed_token", token: "USDC" });
-    expect(yaml).toMatch(/value: "trigger\.value \* 40%"\n {6}- type: notify\n {8}channel: email\n {8}message: "Your Builder automation fired\."\n$/);
+    expect(yaml).toMatch(
+      /value: "trigger\.value \* 40%"\n {6}- type: notify\n {8}channel: email\n {8}message: "Your Builder automation fired\."\n$/,
+    );
     expect(readFeesMethod(yaml)).toEqual({ type: "fixed_token", token: "USDC" });
   });
 
   it("emits the price_crossed trigger under the price source, and no bounds", () => {
-    const yaml = buildBuilderDsl({ ...SPLIT, trigger: ETH_ABOVE_5000, actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }] });
+    const yaml = buildBuilderDsl({
+      ...SPLIT,
+      trigger: ETH_ABOVE_5000,
+      actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }],
+    });
     expect(yaml).toBe(`rules:
   split:
     trigger:
@@ -140,9 +236,32 @@ describe("parseBuilderDsl", () => {
     const forms: BuilderForm[] = [
       SPLIT,
       { ...SPLIT, notifyByEmail: true },
-      { ...SPLIT, trigger: { ...ON_USDC, transfer: { condition: { kind: "anyTx" }, token: "ETH", direction: "incoming", account: null } } },
-      { ...SPLIT, trigger: { ...ON_USDC, transfer: { condition: { kind: "anyTx" }, token: "ETH", direction: "outgoing", account: WATCHED_ACCOUNT } } },
-      { ...SPLIT, trigger: { ...ON_USDC, transfer: { condition: { kind: "between", min: "100", max: "500" }, token: "USDC", direction: "incoming", account: null } } },
+      {
+        ...SPLIT,
+        trigger: {
+          ...ON_USDC,
+          transfer: { condition: { kind: "anyTx" }, token: "ETH", direction: "incoming", account: null },
+        },
+      },
+      {
+        ...SPLIT,
+        trigger: {
+          ...ON_USDC,
+          transfer: { condition: { kind: "anyTx" }, token: "ETH", direction: "outgoing", account: WATCHED_ACCOUNT },
+        },
+      },
+      {
+        ...SPLIT,
+        trigger: {
+          ...ON_USDC,
+          transfer: {
+            condition: { kind: "between", min: "100", max: "500" },
+            token: "USDC",
+            direction: "incoming",
+            account: null,
+          },
+        },
+      },
       { ...SPLIT, actions: [SEND_60_TO_A, { kind: "swap", amount: "40", amountUnit: "percent", toToken: "WBTC" }] },
       {
         ...SPLIT,
@@ -158,11 +277,41 @@ describe("parseBuilderDsl", () => {
           },
         ],
       },
-      { ...SPLIT, trigger: DAILY, actions: [{ kind: "swap", amount: "100", amountUnit: "USDC", toToken: "WBTC" }, { kind: "send", recipients: [{ destination: PAYEE_A, amount: "5", amountUnit: "USDC" }] }] },
-      { ...SPLIT, trigger: { ...DAILY, schedule: { ...DAILY.schedule, cadence: "weekly", expiresAt: "" } }, actions: [SEND_60_TO_A] },
-      { ...SPLIT, trigger: { ...DAILY, schedule: { cadence: "once", timezone: "UTC", startAt: "2026-12-01T08:00:00.000Z", expiresAt: "" } }, actions: [SEND_60_TO_A] },
-      { ...SPLIT, trigger: ETH_ABOVE_5000, actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }], notifyByEmail: true },
-      { ...SPLIT, trigger: { ...ETH_ABOVE_5000, price: { token: "USDC.e", direction: "below", priceUsd: "0.9995", holdSeconds: 0, cooldownSeconds: 86400 } }, actions: [SEND_60_TO_A] },
+      {
+        ...SPLIT,
+        trigger: DAILY,
+        actions: [
+          { kind: "swap", amount: "100", amountUnit: "USDC", toToken: "WBTC" },
+          { kind: "send", recipients: [{ destination: PAYEE_A, amount: "5", amountUnit: "USDC" }] },
+        ],
+      },
+      {
+        ...SPLIT,
+        trigger: { ...DAILY, schedule: { ...DAILY.schedule, cadence: "weekly", expiresAt: "" } },
+        actions: [SEND_60_TO_A],
+      },
+      {
+        ...SPLIT,
+        trigger: {
+          ...DAILY,
+          schedule: { cadence: "once", timezone: "UTC", startAt: "2026-12-01T08:00:00.000Z", expiresAt: "" },
+        },
+        actions: [SEND_60_TO_A],
+      },
+      {
+        ...SPLIT,
+        trigger: ETH_ABOVE_5000,
+        actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }],
+        notifyByEmail: true,
+      },
+      {
+        ...SPLIT,
+        trigger: {
+          ...ETH_ABOVE_5000,
+          price: { token: "USDC.e", direction: "below", priceUsd: "0.9995", holdSeconds: 0, cooldownSeconds: 86400 },
+        },
+        actions: [SEND_60_TO_A],
+      },
     ];
     for (const form of forms) {
       expect(parseBuilderDsl(buildBuilderDsl(form), "ETH")).toEqual(form);
@@ -171,8 +320,14 @@ describe("parseBuilderDsl", () => {
   });
 
   it("reads two adjacent bank-only Send blocks back as one block with the same bytes", () => {
-    const bankA: BuilderAction = { kind: "send", recipients: [{ destination: "" as Hex, amount: "10", amountUnit: "EURe", bank: LANDLORD }] };
-    const bankB: BuilderAction = { kind: "send", recipients: [{ destination: "" as Hex, amount: "20", amountUnit: "EURe", bank: SAVINGS }] };
+    const bankA: BuilderAction = {
+      kind: "send",
+      recipients: [{ destination: "" as Hex, amount: "10", amountUnit: "EURe", bank: LANDLORD }],
+    };
+    const bankB: BuilderAction = {
+      kind: "send",
+      recipients: [{ destination: "" as Hex, amount: "20", amountUnit: "EURe", bank: SAVINGS }],
+    };
     const yaml = buildBuilderDsl({ ...SPLIT, actions: [bankA, bankB] });
     const read = parseBuilderDsl(yaml, "ETH");
     expect(read?.actions).toEqual([{ kind: "send", recipients: [...bankA.recipients, ...bankB.recipients] }]);
@@ -189,16 +344,34 @@ describe("parseBuilderDsl", () => {
 
   it("refuses an action no block emits, a field no control holds, and a periodic trigger", () => {
     const yaml = buildBuilderDsl(SPLIT);
-    expect(parseBuilderDsl(`${yaml}      - type: notify\n        channel: telegram\n        message: "hi"\n`, "ETH")).toBeNull();
-    expect(parseBuilderDsl(yaml.replace("      type: incoming_tx\n", `      type: incoming_tx\n      from: "${PAYEE_B}"\n`), "ETH")).toBeNull();
-    expect(parseBuilderDsl(yaml.replace('      type: incoming_tx\n      value: "0.. USDC"\n', "      type: periodic\n      interval_secs: 3600\n"), "ETH")).toBeNull();
+    expect(
+      parseBuilderDsl(`${yaml}      - type: notify\n        channel: telegram\n        message: "hi"\n`, "ETH"),
+    ).toBeNull();
+    expect(
+      parseBuilderDsl(
+        yaml.replace("      type: incoming_tx\n", `      type: incoming_tx\n      from: "${PAYEE_B}"\n`),
+        "ETH",
+      ),
+    ).toBeNull();
+    expect(
+      parseBuilderDsl(
+        yaml.replace(
+          '      type: incoming_tx\n      value: "0.. USDC"\n',
+          "      type: periodic\n      interval_secs: 3600\n",
+        ),
+        "ETH",
+      ),
+    ).toBeNull();
   });
 
   it("refuses a sender filter on an incoming transfer, on this account or on another", () => {
     for (const account of [null, WATCHED_ACCOUNT]) {
       const yaml = buildBuilderDsl({ ...SPLIT, trigger: { ...ON_USDC, transfer: { ...ON_USDC.transfer, account } } });
       // The normal layout prints `from`, which is not in its key order, after `value`.
-      const withSender = yaml.replace('      value: "0.. USDC"\n', `      value: "0.. USDC"\n      from: "${PAYEE_B}"\n`);
+      const withSender = yaml.replace(
+        '      value: "0.. USDC"\n',
+        `      value: "0.. USDC"\n      from: "${PAYEE_B}"\n`,
+      );
       expect(withSender, "the premise: the sender filter was added").not.toBe(yaml);
       expect(parseBuilderDsl(withSender, "ETH")).toBeNull();
     }
@@ -206,10 +379,16 @@ describe("parseBuilderDsl", () => {
 
   it("refuses a receiver filter on an outgoing transfer, on this account or on another", () => {
     for (const account of [null, WATCHED_ACCOUNT]) {
-      const yaml = buildBuilderDsl({ ...SPLIT, trigger: { ...ON_USDC, transfer: { ...ON_USDC.transfer, direction: "outgoing", account } } });
+      const yaml = buildBuilderDsl({
+        ...SPLIT,
+        trigger: { ...ON_USDC, transfer: { ...ON_USDC.transfer, direction: "outgoing", account } },
+      });
       expect(yaml, "the premise: the builder prints an outgoing transfer").toContain("      type: outgoing_tx\n");
       // The normal layout prints `to` after `account` and before `value`.
-      const withReceiver = yaml.replace('      value: "0.. USDC"\n', `      to: "${PAYEE_B}"\n      value: "0.. USDC"\n`);
+      const withReceiver = yaml.replace(
+        '      value: "0.. USDC"\n',
+        `      to: "${PAYEE_B}"\n      value: "0.. USDC"\n`,
+      );
       expect(parseBuilderDsl(withReceiver, "ETH")).toBeNull();
     }
   });
@@ -218,6 +397,11 @@ describe("parseBuilderDsl", () => {
     const yaml = buildBuilderDsl({ ...SPLIT, trigger: ETH_ABOVE_5000 });
     expect(parseBuilderDsl(`${yaml}    expiry: "2027-01-01T00:00:00Z"\n`, "ETH")).toBeNull();
     expect(parseBuilderDsl(yaml.replace("price_usd: 5000", "price_usd: 5000.50"), "ETH")).toBeNull();
-    expect(parseBuilderDsl(buildBuilderDsl({ ...SPLIT, trigger: { ...ETH_ABOVE_5000, price: { ...ETH_ABOVE_5000.price, priceUsd: "" } } }), "ETH")).toBeNull();
+    expect(
+      parseBuilderDsl(
+        buildBuilderDsl({ ...SPLIT, trigger: { ...ETH_ABOVE_5000, price: { ...ETH_ABOVE_5000.price, priceUsd: "" } } }),
+        "ETH",
+      ),
+    ).toBeNull();
   });
 });

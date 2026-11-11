@@ -114,7 +114,10 @@ type SettledWithinBounds<Answer> = { inTime: true; value: Answer } | { inTime: f
  * pending. A rejection before them rejects; anything `work` does later is
  * ignored.
  */
-function settleWithinBounds<Answer>(work: Promise<Answer>, bounds: Pick<BlockReadOptions, "deadline" | "signal">): Promise<SettledWithinBounds<Answer>> {
+function settleWithinBounds<Answer>(
+  work: Promise<Answer>,
+  bounds: Pick<BlockReadOptions, "deadline" | "signal">,
+): Promise<SettledWithinBounds<Answer>> {
   return new Promise((resolve, reject) => {
     const stop = () => {
       cleanUp();

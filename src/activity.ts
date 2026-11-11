@@ -5,7 +5,14 @@ import type { Hex, RoutingToken } from "./types";
 /**
  * `core/common/src/outbox_task.rs::OutboxTaskStatus`'s wire spellings.
  */
-export type OutboxTaskStatus = "queued" | "in_progress" | "delivered" | "landed" | "failed" | "withdrawn" | "superseded";
+export type OutboxTaskStatus =
+  | "queued"
+  | "in_progress"
+  | "delivered"
+  | "landed"
+  | "failed"
+  | "withdrawn"
+  | "superseded";
 
 /**
  * `core/common/src/outbox_task.rs::OutboxTaskWaitReason`'s wire spellings.
@@ -136,7 +143,9 @@ export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
  * a malformed one to `null`, and keeps the row.
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
-  const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, { signal: AbortSignal.timeout(ACTIVITY_REQUEST_TIMEOUT_MS) });
+  const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, {
+    signal: AbortSignal.timeout(ACTIVITY_REQUEST_TIMEOUT_MS),
+  });
   if (!res.ok) {
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }

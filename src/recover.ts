@@ -48,7 +48,12 @@ export type TenantLifecycle = "none" | "active" | "parked";
  * that an executor found off and the engine's own read confirmed off, or a
  * committed document that an engine update can no longer load at boot.
  */
-export type ParkedReason = "commit_refused" | "adapter_removed" | "module_disabled" | "reported_disable" | "dsl_unloadable_at_boot";
+export type ParkedReason =
+  | "commit_refused"
+  | "adapter_removed"
+  | "module_disabled"
+  | "reported_disable"
+  | "dsl_unloadable_at_boot";
 
 /**
  * One account's tenant lifecycle as the engine reports it
@@ -156,7 +161,10 @@ function byCodePoint(a: string, b: string): number {
 function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "number") {
-    if (!Number.isInteger(value)) throw new Error(`recover response carries a non-integer number (${value}); the digest encoding cannot reproduce it`);
+    if (!Number.isInteger(value))
+      throw new Error(
+        `recover response carries a non-integer number (${value}); the digest encoding cannot reproduce it`,
+      );
     return JSON.stringify(value);
   }
   if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
@@ -177,7 +185,9 @@ function canonicalJson(value: unknown): string {
  */
 function canonicalStateJson(state: RecoveredUserState): string {
   if ((state.grant_hash === undefined) !== (state.grant_json === undefined)) {
-    throw new Error("recover response carries only one half of the grant pair (grant_hash, grant_json); the digest encoding cannot reproduce it");
+    throw new Error(
+      "recover response carries only one half of the grant pair (grant_hash, grant_json); the digest encoding cannot reproduce it",
+    );
   }
   const tenant = state.tenant === undefined ? "" : `,"tenant":${canonicalTenantJson(state.tenant)}`;
   const verifiedNotificationEmailField =
@@ -247,7 +257,12 @@ const RECOVERABLE_SIGNATURE_HEX = /^0x[0-9a-fA-F]{130}$/;
  * confidential rule text the user is then shown and edits, so it is worth the
  * one extra chain read.
  */
-export async function assertRecoverResponseSignedByEngine(params: { nonce: string; state: RecoveredUserState; engineSig: Hex; engineSigKey: Hex }): Promise<void> {
+export async function assertRecoverResponseSignedByEngine(params: {
+  nonce: string;
+  state: RecoveredUserState;
+  engineSig: Hex;
+  engineSigKey: Hex;
+}): Promise<void> {
   // Shape-checked on the raw string before viem decodes it — the same
   // pre-decode discipline `dsl.ts`'s `assertBytes32Hex` applies to every hex
   // input this package accepts. The reply is parsed JSON cast to a type, and a
@@ -268,7 +283,13 @@ export async function assertRecoverResponseSignedByEngine(params: { nonce: strin
 }
 
 const TENANT_LIFECYCLES: readonly TenantLifecycle[] = ["none", "active", "parked"];
-const PARKED_REASONS: readonly ParkedReason[] = ["commit_refused", "adapter_removed", "module_disabled", "reported_disable", "dsl_unloadable_at_boot"];
+const PARKED_REASONS: readonly ParkedReason[] = [
+  "commit_refused",
+  "adapter_removed",
+  "module_disabled",
+  "reported_disable",
+  "dsl_unloadable_at_boot",
+];
 
 /**
  * Validates lifecycle fields only after their enclosing recovery reply's

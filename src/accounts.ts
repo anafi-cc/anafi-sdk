@@ -27,7 +27,10 @@ export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_servi
  * The values `core/client/src/api.rs` serialises, and only those: what a
  * consumer holds is {@link DiscoveryCompletenessRead}, because the wire can
  * carry things this union cannot. */
-export type DiscoveryCompleteness = "every_source_consulted" | "stopped_at_the_candidate_cap" | "stopped_at_the_deadline";
+export type DiscoveryCompleteness =
+  | "every_source_consulted"
+  | "stopped_at_the_candidate_cap"
+  | "stopped_at_the_deadline";
 
 /**
  * The response cannot establish completeness for the returned list. This
@@ -94,13 +97,20 @@ interface DiscoverAccountsBody {
 }
 
 /** The completeness values that the backend serialises. */
-const SERIALISED_COMPLETENESS_VALUES: readonly DiscoveryCompleteness[] = ["every_source_consulted", "stopped_at_the_candidate_cap", "stopped_at_the_deadline"];
+const SERIALISED_COMPLETENESS_VALUES: readonly DiscoveryCompleteness[] = [
+  "every_source_consulted",
+  "stopped_at_the_candidate_cap",
+  "stopped_at_the_deadline",
+];
 
 /** The account kinds that the backend serialises. */
 const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["safe_module"];
 
 /** The suggestion sources that the backend serialises. */
-const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = ["predicted_safe", "safe_transaction_service"];
+const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = [
+  "predicted_safe",
+  "safe_transaction_service",
+];
 
 /**
  * The most rows of a discovery body this package will read.
@@ -199,9 +209,17 @@ function readAccountSuggestion(row: unknown): AccountSuggestion | null {
  * backend's own pass and not this one.
  *
  */
-export async function discoverAccounts(backendUrl: string, eoa: Hex, fetchImpl: typeof fetch): Promise<DiscoverAccountsResponse> {
-  const body = await fetchAccountsJson<DiscoverAccountsBody>(fetchImpl, `${backendUrl}/api/accounts/discover?eoa=${eoa}`);
+export async function discoverAccounts(
+  backendUrl: string,
+  eoa: Hex,
+  fetchImpl: typeof fetch,
+): Promise<DiscoverAccountsResponse> {
+  const body = await fetchAccountsJson<DiscoverAccountsBody>(
+    fetchImpl,
+    `${backendUrl}/api/accounts/discover?eoa=${eoa}`,
+  );
   const { suggestions, everyRowRead } = readAccountSuggestions(body.suggestions);
-  const reported = SERIALISED_COMPLETENESS_VALUES.find((serialised) => serialised === body.completeness) ?? UNRECOGNIZED_COMPLETENESS;
+  const reported =
+    SERIALISED_COMPLETENESS_VALUES.find((serialised) => serialised === body.completeness) ?? UNRECOGNIZED_COMPLETENESS;
   return { suggestions, completeness: everyRowRead ? reported : UNRECOGNIZED_COMPLETENESS };
 }

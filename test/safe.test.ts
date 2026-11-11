@@ -39,7 +39,8 @@ const SAFE_ADDRESS_VECTOR = {
   safe: "0xbDa65Ab6Fd64Fb93de30C958Bd927b86150fD342" as Hex,
   proxyCreationCodeHash: "0x73450f9ac038983ab3e4b4700e0704236250b9ef37436579e9def927b830e3c1" as Hex,
   /** The vendored Safe 1.5.0 `SafeProxy` creation code, as the repo compiles it. */
-  proxyCreationCode: "0x608060405234801561000f575f80fd5b5060405161016538038061016583398101604081905261002e916100b7565b6001600160a01b0381166100935760405162461bcd60e51b815260206004820152602260248201527f496e76616c69642073696e676c65746f6e20616464726573732070726f766964604482015261195960f21b606482015260840160405180910390fd5b5f80546001600160a01b0319166001600160a01b03929092169190911790556100e4565b5f602082840312156100c7575f80fd5b81516001600160a01b03811681146100dd575f80fd5b9392505050565b6075806100f05f395ff3fe60806040525f5463a619486e5f3560e01c036021578060601b606c5260206060f35b365f80375f80365f845af490503d5f803e80603a573d5ffd5b503d5ff3fea2646970667358221220a8b9057e318412892f07a209caab0e8b966dabc0d6dcb120914b423e136e5f5e64736f6c63430008170033" as Hex,
+  proxyCreationCode:
+    "0x608060405234801561000f575f80fd5b5060405161016538038061016583398101604081905261002e916100b7565b6001600160a01b0381166100935760405162461bcd60e51b815260206004820152602260248201527f496e76616c69642073696e676c65746f6e20616464726573732070726f766964604482015261195960f21b606482015260840160405180910390fd5b5f80546001600160a01b0319166001600160a01b03929092169190911790556100e4565b5f602082840312156100c7575f80fd5b81516001600160a01b03811681146100dd575f80fd5b9392505050565b6075806100f05f395ff3fe60806040525f5463a619486e5f3560e01c036021578060601b606c5260206060f35b365f80375f80365f845af490503d5f803e80603a573d5ffd5b503d5ff3fea2646970667358221220a8b9057e318412892f07a209caab0e8b966dabc0d6dcb120914b423e136e5f5e64736f6c63430008170033" as Hex,
 };
 
 function buildSafeEnableAndCommitTransaction() {
@@ -50,7 +51,11 @@ function buildSafeEnableAndCommitTransaction() {
     validUntil: BigInt(batchVector.validUntil),
     engineSig: batchVector.engineSig as Hex,
   });
-  return buildSafeBatchTransaction(MULTI_SEND, [buildSafeEnableModuleLeg(SAFE, ADAPTER), commit], BigInt(vectors.safeTxDigest.nonce));
+  return buildSafeBatchTransaction(
+    MULTI_SEND,
+    [buildSafeEnableModuleLeg(SAFE, ADAPTER), commit],
+    BigInt(vectors.safeTxDigest.nonce),
+  );
 }
 
 describe("Safe adapter calls", () => {
@@ -58,14 +63,20 @@ describe("Safe adapter calls", () => {
     const vector = vectors.safeEnableModuleCall;
     const leg = buildSafeEnableModuleLeg(vector.safe as Hex, vector.adapter as Hex);
     expect(leg.calldata).toBe(vector.expected);
-    expect(decodeFunctionData({ abi: SAFE_ABI, data: leg.calldata })).toMatchObject({ functionName: "enableModule", args: [vector.adapter] });
+    expect(decodeFunctionData({ abi: SAFE_ABI, data: leg.calldata })).toMatchObject({
+      functionName: "enableModule",
+      args: [vector.adapter],
+    });
   });
 
   it("matches the generated standalone disable vector", () => {
     const vector = vectors.safeDisableModuleCall;
     const leg = buildSafeDisableModuleLeg(vector.safe as Hex, vector.adapter as Hex, vector.prevModule as Hex);
     expect(leg.calldata).toBe(vector.expected);
-    expect(decodeFunctionData({ abi: SAFE_ABI, data: leg.calldata })).toMatchObject({ functionName: "disableModule", args: [vector.prevModule, vector.adapter] });
+    expect(decodeFunctionData({ abi: SAFE_ABI, data: leg.calldata })).toMatchObject({
+      functionName: "disableModule",
+      args: [vector.prevModule, vector.adapter],
+    });
   });
 
   it("matches the generated adapter-bound commit vector", () => {
@@ -95,7 +106,9 @@ describe("Safe enable plus commit", () => {
   });
 
   it("rejects one-call MultiSend construction", () => {
-    expect(() => buildSafeBatchTransaction(MULTI_SEND, [buildSafeEnableModuleLeg(SAFE, ADAPTER)], 0n)).toThrow(/at least two/);
+    expect(() => buildSafeBatchTransaction(MULTI_SEND, [buildSafeEnableModuleLeg(SAFE, ADAPTER)], 0n)).toThrow(
+      /at least two/,
+    );
   });
 });
 
@@ -162,6 +175,9 @@ describe("Safe address prediction", () => {
     expect(threshold).toBe(1n);
     expect(to).toBe(getAddress(SAFE_ADDRESS_VECTOR.toL2Setup));
     expect(fallbackHandler).toBe("0x0000000000000000000000000000000000000000");
-    expect(decodeFunctionData({ abi: SAFE_TO_L2_SETUP_ABI, data })).toEqual({ functionName: "setupToL2", args: [getAddress(SAFE_ADDRESS_VECTOR.singletonL2)] });
+    expect(decodeFunctionData({ abi: SAFE_TO_L2_SETUP_ABI, data })).toEqual({
+      functionName: "setupToL2",
+      args: [getAddress(SAFE_ADDRESS_VECTOR.singletonL2)],
+    });
   });
 });

@@ -55,7 +55,11 @@ export interface ResponseSecret {
  * produce different envelopes. The export leaves the request state unchanged.
  * The retained response key permits the caller to open the reply.
  */
-export async function sealRequest(enginePubkey: Uint8Array, info: Uint8Array, payload: Uint8Array): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
+export async function sealRequest(
+  enginePubkey: Uint8Array,
+  info: Uint8Array,
+  payload: Uint8Array,
+): Promise<{ sealed: SealedEnvelope; secret: ResponseSecret }> {
   const recipientPublicKey = await suite.kem.deserializePublicKey(enginePubkey as unknown as ArrayBuffer);
   const sender = await suite.createSenderContext({ recipientPublicKey, info });
   const ct = await sender.seal(payload as unknown as ArrayBuffer);

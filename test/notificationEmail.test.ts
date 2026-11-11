@@ -58,8 +58,12 @@ describe("notification-email cross-language encodings", () => {
   it("matches the Rust resource and both purpose-bound seal-info vectors", () => {
     const canonical = "alice.example@mail.test";
     expect(notificationEmailCodeResourceUri(VECTOR_ACCOUNT, canonical)).toBe(VECTOR_RESOURCE_URI);
-    expect(bytesToHex(notificationEmailSealInfo("request_code", "anvil", VECTOR_ACCOUNT))).toBe(VECTOR_REQUEST_CODE_SEAL_INFO);
-    expect(bytesToHex(notificationEmailSealInfo("verify_code", "anvil", VECTOR_ACCOUNT))).toBe(VECTOR_VERIFY_CODE_SEAL_INFO);
+    expect(bytesToHex(notificationEmailSealInfo("request_code", "anvil", VECTOR_ACCOUNT))).toBe(
+      VECTOR_REQUEST_CODE_SEAL_INFO,
+    );
+    expect(bytesToHex(notificationEmailSealInfo("verify_code", "anvil", VECTOR_ACCOUNT))).toBe(
+      VECTOR_VERIFY_CODE_SEAL_INFO,
+    );
   });
 
   it("renders the same EIP-4361 field order, statement and sole resource as NotificationEmailCodeSignIn", () => {
@@ -125,11 +129,34 @@ describe("notification-email reply readers", () => {
     ["a non-object body", null],
     ["an account that is not an address", { aa: "0x1234", email: EMAIL, outcome: { kind: "already_verified" } }],
     ["an outcome the wire does not define", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "sent" } }],
-    ["an issued code with no canonical email", { aa: VECTOR_ACCOUNT, email: null, outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "sent" } }],
-    ["an invalid email that claims a canonical email", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "invalid_email" } }],
-    ["an uppercase code token", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_issued", code_token: CODE_TOKEN.toUpperCase(), delivery: "sent" } }],
-    ["a short code token", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_issued", code_token: "0x1212", delivery: "sent" } }],
-    ["an unknown delivery", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "queued" } }],
+    [
+      "an issued code with no canonical email",
+      { aa: VECTOR_ACCOUNT, email: null, outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "sent" } },
+    ],
+    [
+      "an invalid email that claims a canonical email",
+      { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "invalid_email" } },
+    ],
+    [
+      "an uppercase code token",
+      {
+        aa: VECTOR_ACCOUNT,
+        email: EMAIL,
+        outcome: { kind: "code_issued", code_token: CODE_TOKEN.toUpperCase(), delivery: "sent" },
+      },
+    ],
+    [
+      "a short code token",
+      { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_issued", code_token: "0x1212", delivery: "sent" } },
+    ],
+    [
+      "an unknown delivery",
+      {
+        aa: VECTOR_ACCOUNT,
+        email: EMAIL,
+        outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "queued" },
+      },
+    ],
     ["a negative retry delay", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "retry_after", seconds: -1 } }],
     ["a fractional retry delay", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "retry_after", seconds: 1.5 } }],
   ])("refuses a request reply with %s", (_, reply) => {
@@ -140,9 +167,18 @@ describe("notification-email reply readers", () => {
     ["a non-object outcome", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: "verified" }],
     ["an outcome the wire does not define", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_issued" } }],
     ["a verification with no canonical email", { aa: VECTOR_ACCOUNT, email: null, outcome: { kind: "verified" } }],
-    ["an invalid token that claims an email", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_token_invalid" } }],
-    ["a negative attempt count", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: -1 } }],
-    ["a string attempt count", { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: "2" } }],
+    [
+      "an invalid token that claims an email",
+      { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "code_token_invalid" } },
+    ],
+    [
+      "a negative attempt count",
+      { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: -1 } },
+    ],
+    [
+      "a string attempt count",
+      { aa: VECTOR_ACCOUNT, email: EMAIL, outcome: { kind: "wrong_code", attempts_left: "2" } },
+    ],
   ])("refuses a verify reply with %s", (_, reply) => {
     expect(() => readNotificationEmailCodeVerifyReply(reply)).toThrow();
   });
@@ -157,9 +193,16 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
   const openedRequests: unknown[] = [];
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { sealed: SealedEnvelope };
-    const route = (["request_code", "verify_code"] as const).find((candidate) => url.endsWith(`/notification_email/${candidate}`));
+    const route = (["request_code", "verify_code"] as const).find((candidate) =>
+      url.endsWith(`/notification_email/${candidate}`),
+    );
     if (route === undefined) throw new Error(`unrouted fetch ${url}`);
-    const exchange = await openRequestAndSealJsonReply(keyPair.privateKey, body.sealed, notificationEmailSealInfo(route, "anvil", AA), replies[route]);
+    const exchange = await openRequestAndSealJsonReply(
+      keyPair.privateKey,
+      body.sealed,
+      notificationEmailSealInfo(route, "anvil", AA),
+      replies[route],
+    );
     openedRequests.push(exchange.request);
     return jsonResponse(exchange.response);
   });
@@ -190,24 +233,36 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
 describe("notification-email client methods", () => {
   it("signs, seals and opens request-code and verify-code replies", async () => {
     const { client, fetchImpl, signedMessages, openedRequests } = await clientAnswering({
-      request_code: { aa: AA, email: "alice@example.test", outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "sent" } },
+      request_code: {
+        aa: AA,
+        email: "alice@example.test",
+        outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "sent" },
+      },
       verify_code: { aa: AA, email: "alice@example.test", outcome: { kind: "verified" } },
     });
 
-    await expect(client.requestNotificationEmailCode({ aa: AA, adapter: ADAPTER, email: " Alice@Example.Test ", eoa: EOA })).resolves.toEqual({
+    await expect(
+      client.requestNotificationEmailCode({ aa: AA, adapter: ADAPTER, email: " Alice@Example.Test ", eoa: EOA }),
+    ).resolves.toEqual({
       aa: AA,
       email: "alice@example.test",
       outcome: { kind: "code_issued", code_token: CODE_TOKEN, delivery: "sent" },
     });
-    await expect(client.verifyNotificationEmailCode({ aa: AA, codeToken: CODE_TOKEN, code: "004201" })).resolves.toEqual({
+    await expect(
+      client.verifyNotificationEmailCode({ aa: AA, codeToken: CODE_TOKEN, code: "004201" }),
+    ).resolves.toEqual({
       aa: AA,
       email: "alice@example.test",
       outcome: { kind: "verified" },
     });
 
     expect(signedMessages).toHaveLength(1);
-    expect(signedMessages[0]).toContain(`Verify alice@example.test to receive notifications from wallet ${AA.toLowerCase()}.`);
-    expect(signedMessages[0]).toContain(`\nResources:\n- ${notificationEmailCodeResourceUri(AA, "alice@example.test")}`);
+    expect(signedMessages[0]).toContain(
+      `Verify alice@example.test to receive notifications from wallet ${AA.toLowerCase()}.`,
+    );
+    expect(signedMessages[0]).toContain(
+      `\nResources:\n- ${notificationEmailCodeResourceUri(AA, "alice@example.test")}`,
+    );
     expect(openedRequests).toEqual([
       { adapter: ADAPTER, email: " Alice@Example.Test ", siwe_message: signedMessages[0], signature: SIGNATURE },
       { code_token: CODE_TOKEN, code: "004201" },
@@ -224,8 +279,12 @@ describe("notification-email client methods", () => {
       verify_code: { aa: VECTOR_ACCOUNT, email: "alice@example.test", outcome: { kind: "verified" } },
     });
 
-    await expect(client.requestNotificationEmailCode({ aa: AA, adapter: ADAPTER, email: "alice@example.test", eoa: EOA })).rejects.toThrow();
-    await expect(client.verifyNotificationEmailCode({ aa: AA, codeToken: CODE_TOKEN, code: "004201" })).rejects.toThrow();
+    await expect(
+      client.requestNotificationEmailCode({ aa: AA, adapter: ADAPTER, email: "alice@example.test", eoa: EOA }),
+    ).rejects.toThrow();
+    await expect(
+      client.verifyNotificationEmailCode({ aa: AA, codeToken: CODE_TOKEN, code: "004201" }),
+    ).rejects.toThrow();
     // Both requests reached the engine stand-in, so the refusal is the client's own reply check.
     expect(openedRequests).toHaveLength(2);
   });

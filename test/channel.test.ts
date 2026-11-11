@@ -59,7 +59,11 @@ describe("sealRequest", () => {
   it("separates the two request tags — a recover context does not open a DSL push", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
+    const { sealed } = await sealRequest(
+      enginePubkey,
+      dslSealInfo(NETWORK, AA),
+      new TextEncoder().encode("a document"),
+    );
     await expect(
       openRequestAndSealReply(keyPair.privateKey, sealed, CONFIDENTIAL_CALL_REQUEST_INFO, new Uint8Array()),
     ).rejects.toThrow();
@@ -68,7 +72,11 @@ describe("sealRequest", () => {
   it("binds the account — a push sealed for one account does not open as another's", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
+    const { sealed } = await sealRequest(
+      enginePubkey,
+      dslSealInfo(NETWORK, AA),
+      new TextEncoder().encode("a document"),
+    );
     const other = dslSealInfo(NETWORK, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     await expect(openRequestAndSealReply(keyPair.privateKey, sealed, other, new Uint8Array())).rejects.toThrow();
   });
@@ -76,7 +84,11 @@ describe("sealRequest", () => {
   it("binds the chain — a push sealed for one network does not open at another's engine", async () => {
     const keyPair = await suite.kem.generateKeyPair();
     const enginePubkey = new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey));
-    const { sealed } = await sealRequest(enginePubkey, dslSealInfo(NETWORK, AA), new TextEncoder().encode("a document"));
+    const { sealed } = await sealRequest(
+      enginePubkey,
+      dslSealInfo(NETWORK, AA),
+      new TextEncoder().encode("a document"),
+    );
     const elsewhere = dslSealInfo("xlayer", AA);
     await expect(openRequestAndSealReply(keyPair.privateKey, sealed, elsewhere, new Uint8Array())).rejects.toThrow();
   });

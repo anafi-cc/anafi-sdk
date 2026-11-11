@@ -26,7 +26,10 @@ export async function openRequestAndSealReply(
     info,
   });
   const request = new Uint8Array(await recipient.open(new Uint8Array(envelope.ct)));
-  const responseKey = await recipient.export(RESPONSE_EXPORT_CONTEXT as unknown as ArrayBuffer, RESPONSE_KEY_LENGTH_BYTES);
+  const responseKey = await recipient.export(
+    RESPONSE_EXPORT_CONTEXT as unknown as ArrayBuffer,
+    RESPONSE_KEY_LENGTH_BYTES,
+  );
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const aead = suite.aead.createEncryptionContext(responseKey);
   const ciphertext = new Uint8Array(await aead.seal(nonce, response, new Uint8Array()));

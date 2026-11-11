@@ -17,7 +17,9 @@ describe("live configured adapter intersection", () => {
       getCode: vi.fn(),
       getBlockNumber: vi.fn(),
     };
-    await expect(readLiveConfiguredAdapters(client, REGISTRY, { safe: SAFE_ADAPTER })).resolves.toEqual({ safe: SAFE_ADAPTER });
+    await expect(readLiveConfiguredAdapters(client, REGISTRY, { safe: SAFE_ADAPTER })).resolves.toEqual({
+      safe: SAFE_ADAPTER,
+    });
   });
 
   it("drops a configured row the registry does not list", async () => {

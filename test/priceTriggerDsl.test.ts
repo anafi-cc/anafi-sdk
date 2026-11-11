@@ -3,11 +3,20 @@ import { normalizeDocument, printRuleDocument } from "../src";
 import { isPriceUsdText, parsePriceCrossedTrigger, priceCrossedTriggerMap } from "../src/priceTriggerDsl";
 import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type PriceTrigger } from "../src/types";
 
-const ETH_ABOVE_5000: PriceTrigger = { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
+const ETH_ABOVE_5000: PriceTrigger = {
+  token: "ETH",
+  direction: "above",
+  priceUsd: "5000",
+  holdSeconds: 300,
+  cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+};
 
 /** The lines of a one-rule document up to its `actions:` line, as the Builder reader hands them over. */
 function triggerLinesOf(trigger: PriceTrigger): string[] {
-  const text = printRuleDocument("r", { trigger: priceCrossedTriggerMap(trigger), actions: [{ type: "notify", channel: "email", message: "m" }] });
+  const text = printRuleDocument("r", {
+    trigger: priceCrossedTriggerMap(trigger),
+    actions: [{ type: "notify", channel: "email", message: "m" }],
+  });
   const lines = text.split("\n");
   return lines.slice(0, lines.indexOf("    actions:"));
 }
@@ -23,7 +32,9 @@ describe("priceCrossedTriggerMap", () => {
 
   it("prints a level outside the grammar as 0, which the engine refuses, and never throws", () => {
     for (const unfinished of ["", "5000.", "1e3", "-5"]) {
-      expect(printRuleDocument("r", { trigger: priceCrossedTriggerMap({ ...ETH_ABOVE_5000, priceUsd: unfinished }) })).toContain("      price_usd: 0\n");
+      expect(
+        printRuleDocument("r", { trigger: priceCrossedTriggerMap({ ...ETH_ABOVE_5000, priceUsd: unfinished }) }),
+      ).toContain("      price_usd: 0\n");
     }
   });
 
@@ -47,9 +58,15 @@ describe("parsePriceCrossedTrigger", () => {
     const lines = triggerLinesOf(ETH_ABOVE_5000);
     const replaced = (from: string, to: string) => lines.map((line) => (line === from ? to : line));
     expect(parsePriceCrossedTrigger(replaced("      hold_seconds: 300", "      hold_seconds: 37"))).toBeNull();
-    expect(parsePriceCrossedTrigger(replaced("      cooldown_seconds: 3153600000", "      cooldown_seconds: 37"))).toBeNull();
+    expect(
+      parsePriceCrossedTrigger(replaced("      cooldown_seconds: 3153600000", "      cooldown_seconds: 37")),
+    ).toBeNull();
     const levels = ['"5000"', "1e3", "5000.50", "05", "0.00001", "1000000000000", "1234567.123456789", "0"];
-    for (const level of levels) expect(parsePriceCrossedTrigger(replaced("      price_usd: 5000", `      price_usd: ${level}`)), level).toBeNull();
+    for (const level of levels)
+      expect(
+        parsePriceCrossedTrigger(replaced("      price_usd: 5000", `      price_usd: ${level}`)),
+        level,
+      ).toBeNull();
   });
 
   it("refuses a key out of order, an extra key, an unknown token, and another trigger", () => {
@@ -65,7 +82,19 @@ describe("parsePriceCrossedTrigger", () => {
 
 describe("isPriceUsdText", () => {
   it("accepts the bounds and 15 significant digits, and refuses just past each", () => {
-    for (const accepted of ["0.0001", "999999999999.999", "123456789012.345", "5000", "0.25"]) expect(isPriceUsdText(accepted), accepted).toBe(true);
-    for (const refused of ["0.00009999", "1000000000000", "999999999999.9999", "12345678901.2345678", "0", "", ".5", "5.", "+5"]) expect(isPriceUsdText(refused), refused).toBe(false);
+    for (const accepted of ["0.0001", "999999999999.999", "123456789012.345", "5000", "0.25"])
+      expect(isPriceUsdText(accepted), accepted).toBe(true);
+    for (const refused of [
+      "0.00009999",
+      "1000000000000",
+      "999999999999.9999",
+      "12345678901.2345678",
+      "0",
+      "",
+      ".5",
+      "5.",
+      "+5",
+    ])
+      expect(isPriceUsdText(refused), refused).toBe(false);
   });
 });

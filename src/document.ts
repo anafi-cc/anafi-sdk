@@ -79,7 +79,10 @@ export function splitDocument(yaml: string): SplitDocument | null {
     throw err;
   }
   if (tree.rules === null) return { preamble: printTopLevel(tree.before), rules: [], trailer: "", hasRulesKey: false };
-  const rules = tree.rules.map((rule) => ({ name: rule.name, body: printTopLevel([rulesKeyPair([rule])]).slice(RULES_HEADER.length) }));
+  const rules = tree.rules.map((rule) => ({
+    name: rule.name,
+    body: printTopLevel([rulesKeyPair([rule])]).slice(RULES_HEADER.length),
+  }));
   return { preamble: printTopLevel(tree.before), rules, trailer: printTopLevel(tree.after), hasRulesKey: true };
 }
 
@@ -92,7 +95,12 @@ export function splitDocument(yaml: string): SplitDocument | null {
  * empty mapping's, gives `{}\n`, that mapping's normal text.
  */
 export function assembleDocument(doc: SplitDocument): string {
-  const rulesBlock = doc.rules.length > 0 ? `${RULES_HEADER}${doc.rules.map((r) => r.body).join("")}` : doc.hasRulesKey ? "rules: {}\n" : "";
+  const rulesBlock =
+    doc.rules.length > 0
+      ? `${RULES_HEADER}${doc.rules.map((r) => r.body).join("")}`
+      : doc.hasRulesKey
+        ? "rules: {}\n"
+        : "";
   const text = `${doc.preamble}${rulesBlock}${doc.trailer}`;
   return text === "" ? "{}\n" : text;
 }
@@ -154,16 +162,23 @@ function parseNormalTextValue(normalText: string): unknown {
 export function readFeesMethod(yaml: string): FeesMethod | null {
   const normal = normalizeDocument(yaml);
   if (!normal.ok) return null;
-  const value = (parseNormalTextValue(normal.text) as { global?: { fees_method?: unknown } } | null)?.global?.fees_method;
+  const value = (parseNormalTextValue(normal.text) as { global?: { fees_method?: unknown } } | null)?.global
+    ?.fees_method;
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (Object.keys(row).length !== 2 || row.type !== "fixed_token" || typeof row.token !== "string") return null;
-  return (ROUTING_TOKENS as readonly string[]).includes(row.token) ? { type: "fixed_token", token: row.token as RoutingToken } : null;
+  return (ROUTING_TOKENS as readonly string[]).includes(row.token)
+    ? { type: "fixed_token", token: row.token as RoutingToken }
+    : null;
 }
 
 /** Returns the normal document text with `method` set or removed. */
 export function documentWithFeesMethod(yaml: string, method: FeesMethod | null): string {
-  return normalTextWithGlobalMap(yaml, "fees_method", method === null ? null : { type: method.type, token: method.token });
+  return normalTextWithGlobalMap(
+    yaml,
+    "fees_method",
+    method === null ? null : { type: method.type, token: method.token },
+  );
 }
 
 /**
@@ -188,7 +203,8 @@ export function documentDestinations(yaml: string): string[] | null {
       // Normal text quotes every address, so a number here is a `to` the
       // engine reads as a number and then refuses. It is listed as its
       // decimal, so a check of each destination refuses it, not misses it.
-      if (key === "to" && (typeof item === "string" || typeof item === "bigint" || typeof item === "number")) found.push(String(item));
+      if (key === "to" && (typeof item === "string" || typeof item === "bigint" || typeof item === "number"))
+        found.push(String(item));
       walk(item);
     }
   };
@@ -239,14 +255,16 @@ export function documentTransferFilterAddresses(yaml: string): TransferFilterAdd
     if (rule === null || typeof rule !== "object" || !("trigger" in rule)) continue;
     const trigger = rule.trigger;
     if (trigger === null || typeof trigger !== "object" || !("type" in trigger)) continue;
-    const filterKeys = typeof trigger.type === "string" ? TRANSFER_FILTER_KEYS_BY_TRIGGER_TYPE.get(trigger.type) : undefined;
+    const filterKeys =
+      typeof trigger.type === "string" ? TRANSFER_FILTER_KEYS_BY_TRIGGER_TYPE.get(trigger.type) : undefined;
     if (filterKeys === undefined) continue;
     for (const [key, item] of Object.entries(trigger)) {
       const filterKey = filterKeys.find((candidate) => candidate === key);
       if (filterKey === undefined) continue;
       // A number is a filter the engine reads as a number and then refuses,
       // listed as its decimal for the reason {@link documentDestinations} gives.
-      if (typeof item === "string" || typeof item === "bigint" || typeof item === "number") found.push({ key: filterKey, address: String(item) });
+      if (typeof item === "string" || typeof item === "bigint" || typeof item === "number")
+        found.push({ key: filterKey, address: String(item) });
     }
   }
   return found;
@@ -265,7 +283,10 @@ export function documentHasOffRampAction(yaml: string): boolean {
   if (rules === null || typeof rules !== "object") return false;
   return Object.values(rules).some((rule: unknown) => {
     const actions = (rule as { actions?: unknown } | null)?.actions;
-    return Array.isArray(actions) && actions.some((action: unknown) => (action as { type?: unknown } | null)?.type === "off_ramp");
+    return (
+      Array.isArray(actions) &&
+      actions.some((action: unknown) => (action as { type?: unknown } | null)?.type === "off_ramp")
+    );
   });
 }
 
@@ -277,7 +298,8 @@ export function documentHasOffRampAction(yaml: string): boolean {
 export function documentNotificationEmail(yaml: string): string | null {
   const normal = normalizeDocument(yaml);
   if (!normal.ok) return null;
-  const email = (parseNormalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)?.global?.notification_email;
+  const email = (parseNormalTextValue(normal.text) as { global?: { notification_email?: unknown } | null } | null)
+    ?.global?.notification_email;
   return typeof email === "string" ? email : null;
 }
 

@@ -2,13 +2,30 @@ import { bytesToHex } from "viem";
 import { describe, expect, it } from "vitest";
 import vectors from "./vectors.json";
 import { documentWithNotificationEmail, readFeesMethod, singleRuleDocument, splitDocument } from "../src/document";
-import { buildRoutingDsl, dslCommitment, dslStagePayload, dslUploadPayload, FORM_NOTIFY_MESSAGES, parseRoutingDsl, watchedTokenOf } from "../src/dsl";
+import {
+  buildRoutingDsl,
+  dslCommitment,
+  dslStagePayload,
+  dslUploadPayload,
+  FORM_NOTIFY_MESSAGES,
+  parseRoutingDsl,
+  watchedTokenOf,
+} from "../src/dsl";
 import { buildDcaDsl, buildLimitDsl, buildSwapDsl, parseDcaDsl, parseLimitDsl, parseSwapDsl } from "../src/exchangeDsl";
 import { normalizeDocument } from "../src/normalLayout";
 import { buildReimburseDsl, parseReimburseDsl, type ReimburseForm } from "../src/reimburseDsl";
 import { buildStandingOrderDsl, parseStandingOrderDsl } from "../src/standingOrderDsl";
 import { ANY_WATCHED_TOKEN, PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS } from "../src/types";
-import type { DcaForm, Hex, LimitForm, OnChainDsl, RoutingForm, RoutingToken, StandingOrderForm, SwapForm } from "../src/types";
+import type {
+  DcaForm,
+  Hex,
+  LimitForm,
+  OnChainDsl,
+  RoutingForm,
+  RoutingToken,
+  StandingOrderForm,
+  SwapForm,
+} from "../src/types";
 
 const ROUTING: RoutingForm = {
   ruleName: "route_incoming",
@@ -50,7 +67,9 @@ describe("buildRoutingDsl", () => {
         notifyByEmail: false,
         token: "USDC",
         condition: { kind: "any" },
-        recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
+        recipients: [
+          { destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const },
+        ],
       }),
     ).toBe(
       `rules:\n  route_incoming:\n    trigger:\n      type: incoming_tx\n      value: "0.. USDC"\n    actions:\n      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "50 USDC"\n`,
@@ -63,7 +82,9 @@ describe("buildRoutingDsl", () => {
       notifyByEmail: false,
       token: "USDC",
       condition: { kind: "between", min: "100", max: "500" },
-      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
+      recipients: [
+        { destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const },
+      ],
     });
     expect(yaml).toContain(`      value: "100..500 USDC"`);
   });
@@ -74,7 +95,9 @@ describe("buildRoutingDsl", () => {
       notifyByEmail: false,
       token: "USDC",
       condition: { kind: "below", max: "500" },
-      recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const }],
+      recipients: [
+        { destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" as const },
+      ],
     });
     expect(yaml).toContain(`      value: "..500 USDC"`);
   });
@@ -114,13 +137,17 @@ describe("dslStagePayload", () => {
 
   it("matches the generated bare-frame vector built on a parent", () => {
     const entry = vectors.dslStagePayload;
-    expect(bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, vectorParent(entry)))).toBe(entry.expected);
+    expect(
+      bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, vectorParent(entry))),
+    ).toBe(entry.expected);
   });
 
   it("encodes no parent as version 0 and the zero hash, matching the generated vector", () => {
     const entry = vectors.dslStagePayloadNoParent;
     expect(vectorParent(entry)).toBeNull();
-    expect(bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, null))).toBe(entry.expected);
+    expect(bytesToHex(dslStagePayload(entry.adapter as Hex, entry.saltHex as Hex, entry.yaml, null))).toBe(
+      entry.expected,
+    );
   });
 
   it("frames adapter, parent, salt and YAML without changing the commitment preimage", () => {
@@ -139,13 +166,19 @@ describe("dslStagePayload", () => {
     const { adapter, saltHex } = vectors.dslStagePayload;
     expect(() => dslStagePayload("0x1111", saltHex as Hex, "yaml", null)).toThrow(/adapter/);
     expect(() => dslStagePayload(adapter as Hex, "0x1111", "yaml", null)).toThrow(/salt/);
-    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: "0x22", version: 1 })).toThrow(/parent hash/);
+    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: "0x22", version: 1 })).toThrow(
+      /parent hash/,
+    );
   });
 
   it("refuses a parent version the frame's u64 cannot carry", () => {
     const { adapter, saltHex, parentHash } = vectors.dslStagePayload;
-    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: -1 })).toThrow(/parent version/);
-    expect(() => dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: 1.5 })).toThrow(/parent version/);
+    expect(() =>
+      dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: -1 }),
+    ).toThrow(/parent version/);
+    expect(() =>
+      dslStagePayload(adapter as Hex, saltHex as Hex, "yaml", { hash: parentHash as Hex, version: 1.5 }),
+    ).toThrow(/parent version/);
   });
 });
 
@@ -179,7 +212,7 @@ describe("buildRoutingDsl — token and value-less triggers", () => {
     // token and take the registry path.
     const yaml = buildRoutingDsl(rule("ETH", { kind: "anyTx" }));
     expect(yaml).toContain("type: incoming_tx");
-    expect(yaml).not.toContain("value: \"0..");
+    expect(yaml).not.toContain('value: "0..');
     // The action still names its amount and token — only the trigger is bare.
     expect(yaml).toContain('value: "10 ETH"');
   });
@@ -201,7 +234,13 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
   const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
 
   it("emits send_one for a single payee, not a one-row batch", () => {
-    const yaml = buildRoutingDsl({ ruleName: "r", notifyByEmail: false, token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] });
+    const yaml = buildRoutingDsl({
+      ruleName: "r",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }],
+    });
     expect(yaml).toContain("- type: send_one");
     expect(yaml).not.toContain("send_batch");
   });
@@ -221,7 +260,9 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
       ],
     });
     expect(yaml).toContain("- type: send_batch");
-    expect(yaml).toContain(`          - to: "${DEST}"\n            value: "30 USDC"\n          - to: "${DEST2}"\n            value: "20 USDC"\n`);
+    expect(yaml).toContain(
+      `          - to: "${DEST}"\n            value: "30 USDC"\n          - to: "${DEST2}"\n            value: "20 USDC"\n`,
+    );
     expect(yaml).not.toContain("send_one");
   });
 });
@@ -260,7 +301,9 @@ describe("buildRoutingDsl — a percent payee is a trigger.value expression", ()
         { destination: DEST2, amount: "12.5", amountUnit: "percent" },
       ],
     });
-    expect(yaml).toContain(`          - to: "${DEST}"\n            value: "20 USDC"\n          - to: "${DEST2}"\n            value: "trigger.value * 12.5%"\n`);
+    expect(yaml).toContain(
+      `          - to: "${DEST}"\n            value: "20 USDC"\n          - to: "${DEST2}"\n            value: "trigger.value * 12.5%"\n`,
+    );
   });
 
   // A value-less `incoming_tx` supplies `trigger.value` with the matched
@@ -290,11 +333,41 @@ describe("parseRoutingDsl", () => {
   // shown a rule that differs from the one their wallet runs — and can then
   // "edit" it into something else in one signature.
   it.each<RoutingForm>([
-    { ruleName: "route_incoming", notifyByEmail: false, token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] },
-    { ruleName: "route_incoming", notifyByEmail: false, token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "5", amountUnit: "ETH" }] },
-    { ruleName: "large_inflows", notifyByEmail: false, token: "USDC", condition: { kind: "above", min: "1000" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }] },
-    { ruleName: "savings", notifyByEmail: false, token: "USDC", condition: { kind: "below", max: "100" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }] },
-    { ruleName: "route_incoming", notifyByEmail: false, token: "ETH", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "0.5", amountUnit: "ETH" }] },
+    {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }],
+    },
+    {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "ETH",
+      condition: { kind: "anyTx" },
+      recipients: [{ destination: DEST, amount: "5", amountUnit: "ETH" }],
+    },
+    {
+      ruleName: "large_inflows",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "above", min: "1000" },
+      recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }],
+    },
+    {
+      ruleName: "savings",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "below", max: "100" },
+      recipients: [{ destination: DEST, amount: "10", amountUnit: "USDC" }],
+    },
+    {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "ETH",
+      condition: { kind: "between", min: "1", max: "5" },
+      recipients: [{ destination: DEST, amount: "0.5", amountUnit: "ETH" }],
+    },
     // Several payees — `send_batch`, which the engine redeems atomically.
     {
       ruleName: "split_incoming",
@@ -323,10 +396,22 @@ describe("parseRoutingDsl", () => {
     // A share of the incoming transfer rather than a literal amount — a
     // `send_one` whose value is a `trigger.value` expression, which has to read
     // back as `"percent"` and not as some token amount.
-    { ruleName: "route_half", notifyByEmail: false, token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "percent" }] },
+    {
+      ruleName: "route_half",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "50", amountUnit: "percent" }],
+    },
     // A fractional percentage, since the DSL's lexer admits one
     // (`[0-9]{1,19}\.[0-9]{1,18}%`) and truncating it would move money.
-    { ruleName: "route_sliver", notifyByEmail: false, token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "12.5", amountUnit: "percent" }] },
+    {
+      ruleName: "route_sliver",
+      notifyByEmail: false,
+      token: "ETH",
+      condition: { kind: "anyTx" },
+      recipients: [{ destination: DEST, amount: "12.5", amountUnit: "percent" }],
+    },
     // This batch combines literal amounts in different tokens with a
     // percentage of the transfer. Each row must retain its own amount and unit.
     {
@@ -395,7 +480,12 @@ describe("parseRoutingDsl", () => {
   // outside the form.
   it("returns null for a zero minimum spelled other than `0..`", () => {
     for (const range of ["0.0.. USDC", "00.. USDC", "0.000.. USDC"]) {
-      expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "${range}"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`, "ETH")).toBeNull();
+      expect(
+        parseRoutingDsl(
+          `rules:\n  r:\n    trigger:\n      type: incoming_tx\n      value: "${range}"\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`,
+          "ETH",
+        ),
+      ).toBeNull();
     }
   });
 
@@ -405,24 +495,38 @@ describe("parseRoutingDsl", () => {
   it("returns null for a document the form cannot represent", () => {
     // Two rules — the form edits exactly one.
     expect(
-      parseRoutingDsl(`rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`, "ETH"),
+      parseRoutingDsl(
+        `rules:\n  a:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n  b:\n    trigger:\n      type: incoming_tx\n`,
+        "ETH",
+      ),
     ).toBeNull();
     // An `at_fixed_time` trigger without its required timestamps.
     expect(
-      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`, "ETH"),
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: at_fixed_time\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`,
+        "ETH",
+      ),
     ).toBeNull();
     // An action that is not a single-recipient send.
-    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        to: "a@b.c"\n`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        to: "a@b.c"\n`,
+        "ETH",
+      ),
+    ).toBeNull();
     // Two actions, even though the first is the right shape.
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n      - type: notify\n        to: "a@b.c"\n`,
-      "ETH",
+        "ETH",
       ),
     ).toBeNull();
     // A token outside `RoutingToken` — the form has no control that selects it.
     expect(
-      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`, "ETH"),
+      parseRoutingDsl(
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`,
+        "ETH",
+      ),
     ).toBeNull();
     // A `trigger.value` expression the unit picker cannot express: this form
     // offers a percentage of the trigger, not an arbitrary multiple of it, and
@@ -431,13 +535,13 @@ describe("parseRoutingDsl", () => {
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value * 2"\n`,
-      "ETH",
+        "ETH",
       ),
     ).toBeNull();
     expect(
       parseRoutingDsl(
         `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "trigger.value"\n`,
-      "ETH",
+        "ETH",
       ),
     ).toBeNull();
     expect(parseRoutingDsl("", "ETH")).toBeNull();
@@ -450,18 +554,34 @@ describe("parseRoutingDsl", () => {
     // `from:` — a legal `incoming_tx` field (`core/dsl/src/build.rs`'s
     // `incoming_tx` arm admits `["type", "from", "value"]`). The rule fires
     // only for that payer; a form with no sender control cannot say so.
-    expect(parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`, "ETH"),
+    ).toBeNull();
     // `enabled: false` — a legal rule field (`build_rule` admits
     // `["trigger", "actions", "enabled", "start", "expiry"]`), and the one
     // whose loss is worst: the form would re-commit the rule as enabled.
-    expect(parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(`rules:\n  r:\n    enabled: false\n    trigger:\n      type: incoming_tx\n${body}`, "ETH"),
+    ).toBeNull();
     // `expiry:` — likewise legal, and likewise silently dropped.
-    expect(parseRoutingDsl(`rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    expiry: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`,
+        "ETH",
+      ),
+    ).toBeNull();
     // `start:` is the same lifecycle pair's lower bound. Its omission can
     // re-commit a deferred rule as live now.
-    expect(parseRoutingDsl(`rules:\n  r:\n    start: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(
+        `rules:\n  r:\n    start: "2030-01-01T00:00:00Z"\n    trigger:\n      type: incoming_tx\n${body}`,
+        "ETH",
+      ),
+    ).toBeNull();
     // A document-level field, which this reader never looked at at all.
-    expect(parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`, "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(`version: 1\nrules:\n  r:\n    trigger:\n      type: incoming_tx\n${body}`, "ETH"),
+    ).toBeNull();
   });
 
   // One unreadable row condemns the whole batch rather than vanishing from it:
@@ -496,7 +616,9 @@ describe("parseRoutingDsl", () => {
     // A row missing its `value:`.
     expect(parseRoutingDsl(yaml.replace(firstRow, `          - to: "${DEST}"\n`), "ETH")).toBeNull();
     // A row with its keys the other way round.
-    expect(parseRoutingDsl(yaml.replace(firstRow, `          - value: "30 USDC"\n            to: "${DEST}"\n`), "ETH")).toBeNull();
+    expect(
+      parseRoutingDsl(yaml.replace(firstRow, `          - value: "30 USDC"\n            to: "${DEST}"\n`), "ETH"),
+    ).toBeNull();
     // A trailing `- to:` with nothing after it, with and without its newline.
     const trailingTo = yaml.slice(0, -lastValue.length);
     expect(parseRoutingDsl(trailingTo, "ETH")).toBeNull();
@@ -534,8 +656,18 @@ describe("parseRoutingDsl", () => {
 
 describe("buildRoutingDsl / parseRoutingDsl — bank payees", () => {
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
-  const LANDLORD = { iban: "DE89370400440532013000", holder: { kind: "person" as const, firstName: "Erika", lastName: "Mustermann" }, country: "DE", memo: "Rent" };
-  const SAVINGS = { iban: "GB82WEST12345698765432", holder: { kind: "company" as const, companyName: "Musterhaus GmbH" }, country: "GB", memo: "" };
+  const LANDLORD = {
+    iban: "DE89370400440532013000",
+    holder: { kind: "person" as const, firstName: "Erika", lastName: "Mustermann" },
+    country: "DE",
+    memo: "Rent",
+  };
+  const SAVINGS = {
+    iban: "GB82WEST12345698765432",
+    holder: { kind: "company" as const, companyName: "Musterhaus GmbH" },
+    country: "GB",
+    memo: "",
+  };
 
   it("emits each bank payee as an off_ramp after the send and before the notify", () => {
     const form: RoutingForm = {
@@ -650,7 +782,13 @@ describe("watchedTokenOf", () => {
   it("agrees with `parseRoutingDsl` on every document that names one token", () => {
     for (const condition of [{ kind: "any" } as const, { kind: "below", max: "5" } as const]) {
       for (const token of ["USDC", "ETH"] as RoutingToken[]) {
-        const yaml = buildRoutingDsl({ ruleName: "r", notifyByEmail: false, token, condition, recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }] });
+        const yaml = buildRoutingDsl({
+          ruleName: "r",
+          notifyByEmail: false,
+          token,
+          condition,
+          recipients: [{ destination: DEST, amount: "1", amountUnit: "USDC" }],
+        });
         expect(watchedTokenOf(yaml, "ETH"), yaml).toBe(parseRoutingDsl(yaml, "ETH")?.token);
       }
     }
@@ -712,7 +850,7 @@ describe("buildRoutingDsl, scheduled trigger", () => {
     expect(yaml).toContain("      type: at_fixed_time");
     expect(yaml).toContain('      timestamps: ["2026-10-01T09:00:00Z"]');
     expect(yaml).not.toContain("incoming_tx");
-    expect(yaml).not.toContain("value: \"0..");
+    expect(yaml).not.toContain('value: "0..');
   });
 
   // The parsed form must emit the identical YAML text, but its token field can
@@ -733,7 +871,10 @@ describe("buildRoutingDsl, scheduled trigger", () => {
   // A multi-instant list is real DSL and not a form this card can show, so it
   // must be refused rather than read as its first instant.
   it("refuses a multi-instant list rather than showing one of them", () => {
-    const twoInstants = buildRoutingDsl(scheduled).replace('["2026-10-01T09:00:00Z"]', '["2026-10-01T09:00:00Z", "2026-10-02T09:00:00Z"]');
+    const twoInstants = buildRoutingDsl(scheduled).replace(
+      '["2026-10-01T09:00:00Z"]',
+      '["2026-10-01T09:00:00Z", "2026-10-02T09:00:00Z"]',
+    );
     expect(parseRoutingDsl(twoInstants, "ETH")).toBeNull();
   });
 });
@@ -742,10 +883,34 @@ describe("the Routing pair and the normal layout", () => {
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
   const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
   const FORMS: RoutingForm[] = [
-    { ruleName: "one", notifyByEmail: false, token: "USDC", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }] },
-    { ruleName: "share", notifyByEmail: false, token: "ETH", condition: { kind: "anyTx" }, recipients: [{ destination: DEST, amount: "25", amountUnit: "percent" }] },
-    { ruleName: "range", notifyByEmail: false, token: "USDC", condition: { kind: "between", min: "100", max: "500" }, recipients: [{ destination: DEST, amount: "1", amountUnit: "ETH" }] },
-    { ruleName: "at", notifyByEmail: false, token: "ETH", condition: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, recipients: [{ destination: DEST, amount: "5", amountUnit: "USDC" }] },
+    {
+      ruleName: "one",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "50", amountUnit: "USDC" }],
+    },
+    {
+      ruleName: "share",
+      notifyByEmail: false,
+      token: "ETH",
+      condition: { kind: "anyTx" },
+      recipients: [{ destination: DEST, amount: "25", amountUnit: "percent" }],
+    },
+    {
+      ruleName: "range",
+      notifyByEmail: false,
+      token: "USDC",
+      condition: { kind: "between", min: "100", max: "500" },
+      recipients: [{ destination: DEST, amount: "1", amountUnit: "ETH" }],
+    },
+    {
+      ruleName: "at",
+      notifyByEmail: false,
+      token: "ETH",
+      condition: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" },
+      recipients: [{ destination: DEST, amount: "5", amountUnit: "USDC" }],
+    },
     {
       ruleName: "split",
       notifyByEmail: false,
@@ -821,7 +986,12 @@ describe("the Routing rule's email notify", () => {
 
   it.each<RoutingForm>([
     NOTIFYING,
-    { ...NOTIFYING, condition: { kind: "anyTx" }, token: "ETH", recipients: [{ destination: DEST, amount: "25", amountUnit: "percent" }] },
+    {
+      ...NOTIFYING,
+      condition: { kind: "anyTx" },
+      token: "ETH",
+      recipients: [{ destination: DEST, amount: "25", amountUnit: "percent" }],
+    },
     {
       ...NOTIFYING,
       recipients: [
@@ -836,7 +1006,10 @@ describe("the Routing rule's email notify", () => {
   });
 
   it("reads a notify typed with its keys out of order once it is normalized", () => {
-    const typed = buildRoutingDsl(NOTIFYING).replace(NOTIFY_LINES, `      - message: "${FORM_NOTIFY_MESSAGES.routing}"\n        type: notify\n        channel: email\n`);
+    const typed = buildRoutingDsl(NOTIFYING).replace(
+      NOTIFY_LINES,
+      `      - message: "${FORM_NOTIFY_MESSAGES.routing}"\n        type: notify\n        channel: email\n`,
+    );
     expect(parseRoutingDsl(typed, "ETH")).toBeNull();
     const normal = normalizeDocument(typed);
     expect(normal.ok && parseRoutingDsl(normal.text, "ETH")).toEqual(NOTIFYING);
@@ -850,7 +1023,11 @@ describe("the Routing rule's email notify", () => {
     ["another message", (yaml: string) => yaml.replace(FORM_NOTIFY_MESSAGES.routing, "An incoming payment was routed")],
     ["another form's message", (yaml: string) => yaml.replace(FORM_NOTIFY_MESSAGES.routing, FORM_NOTIFY_MESSAGES.swap)],
     ["the push channel", (yaml: string) => yaml.replace("channel: email", "channel: push")],
-    ["the notify before the send", (yaml: string) => yaml.replace(`    actions:\n`, `    actions:\n${NOTIFY_LINES}`).replace(new RegExp(`${NOTIFY_LINES}$`), "")],
+    [
+      "the notify before the send",
+      (yaml: string) =>
+        yaml.replace(`    actions:\n`, `    actions:\n${NOTIFY_LINES}`).replace(new RegExp(`${NOTIFY_LINES}$`), ""),
+    ],
     ["two notifies", (yaml: string) => `${yaml}${NOTIFY_LINES}`],
   ])("declines a rule with %s", (_, edit) => {
     const yaml = edit(buildRoutingDsl(NOTIFYING));
@@ -873,7 +1050,15 @@ describe("the form rules with an email notify, against the Rust vector", () => {
       recipients: [{ destination: "0x1111111111111111111111111111111111111111", amount: "50", amountUnit: "USDC" }],
       notifyByEmail: true,
     };
-    const swap: SwapForm = { ruleName: "dapp_swap_5afe02", trigger: { kind: "any" }, watchedToken: "USDT", amount: "50", amountUnit: "percent", toToken: "WBTC", notifyByEmail: true };
+    const swap: SwapForm = {
+      ruleName: "dapp_swap_5afe02",
+      trigger: { kind: "any" },
+      watchedToken: "USDT",
+      amount: "50",
+      amountUnit: "percent",
+      toToken: "WBTC",
+      notifyByEmail: true,
+    };
     const dca: DcaForm = {
       ruleName: "dapp_dca_5afe03",
       fromToken: "USDT",
@@ -887,7 +1072,13 @@ describe("the form rules with an email notify, against the Rust vector", () => {
     };
     const limit: LimitForm = {
       ruleName: "dapp_limit_5afe04",
-      trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+      trigger: {
+        token: "ETH",
+        direction: "above",
+        priceUsd: "5000",
+        holdSeconds: 300,
+        cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+      },
       watchedTokenFollows: false,
       amount: "1",
       fromToken: "ETH",
@@ -916,7 +1107,9 @@ describe("the form rules with an email notify, against the Rust vector", () => {
     expect(documentWithNotificationEmail(buildSwapDsl(swap), vector.inbox)).toBe(vector.swap);
     expect(documentWithNotificationEmail(buildDcaDsl(dca), vector.inbox)).toBe(vector.dca);
     expect(documentWithNotificationEmail(buildLimitDsl(limit), vector.inbox)).toBe(vector.limit);
-    expect(documentWithNotificationEmail(buildStandingOrderDsl(standingOrder), vector.inbox)).toBe(vector.standing_order);
+    expect(documentWithNotificationEmail(buildStandingOrderDsl(standingOrder), vector.inbox)).toBe(
+      vector.standing_order,
+    );
     expect(documentWithNotificationEmail(buildReimburseDsl(reimburse), vector.inbox)).toBe(vector.reimburse);
   });
 
@@ -935,18 +1128,36 @@ describe("the case-kept symbols in a Routing rule", () => {
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
 
   it("round-trips a range and an amount in a dotted symbol", () => {
-    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDC.e", condition: { kind: "between", min: "1", max: "5" }, recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }] };
+    const form: RoutingForm = {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "USDC.e",
+      condition: { kind: "between", min: "1", max: "5" },
+      recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }],
+    };
     expect(parseRoutingDsl(buildRoutingDsl(form), "POL")).toEqual(form);
   });
 
   it("does not read the dot as any character", () => {
-    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDC.e", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }] };
+    const form: RoutingForm = {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "USDC.e",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "2", amountUnit: "USDC.e" }],
+    };
     const yaml = buildRoutingDsl(form).replaceAll("USDC.e", "USDCxe");
     expect(parseRoutingDsl(yaml, "POL")).toBeNull();
   });
 
   it("reads USDT0 as USDT0, not as USDT followed by a digit", () => {
-    const form: RoutingForm = { ruleName: "route_incoming", notifyByEmail: false, token: "USDT0", condition: { kind: "any" }, recipients: [{ destination: DEST, amount: "10", amountUnit: "USDT0" }] };
+    const form: RoutingForm = {
+      ruleName: "route_incoming",
+      notifyByEmail: false,
+      token: "USDT0",
+      condition: { kind: "any" },
+      recipients: [{ destination: DEST, amount: "10", amountUnit: "USDT0" }],
+    };
     expect(parseRoutingDsl(buildRoutingDsl(form), "OKB")).toEqual(form);
   });
 });
@@ -962,7 +1173,10 @@ describe("the form readers on a trigger that names an account", () => {
   function addTriggerAccount(yaml: string, type: string): string {
     const typed = yaml.replace(`      type: ${type}\n`, `      type: ${type}\n      account: "${WATCHED_ACCOUNT}"\n`);
     expect(typed, "the premise: the account line was added").not.toBe(yaml);
-    expect(normalizeDocument(typed), "the premise: the account sits where the normal layout puts it").toEqual({ ok: true, text: typed });
+    expect(normalizeDocument(typed), "the premise: the account sits where the normal layout puts it").toEqual({
+      ok: true,
+      text: typed,
+    });
     return typed;
   }
 
@@ -974,7 +1188,15 @@ describe("the form readers on a trigger that names an account", () => {
   });
 
   it("refuses a Swap rule on another account, and a Swap rule on an outgoing transfer", () => {
-    const swap: SwapForm = { ruleName: "swap_incoming", trigger: { kind: "any" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "WBTC", notifyByEmail: false };
+    const swap: SwapForm = {
+      ruleName: "swap_incoming",
+      trigger: { kind: "any" },
+      watchedToken: "USDC",
+      amount: "50",
+      amountUnit: "percent",
+      toToken: "WBTC",
+      notifyByEmail: false,
+    };
     const yaml = buildSwapDsl(swap);
     expect(parseSwapDsl(yaml, "ETH"), "the premise: the rule reads without the account").toEqual(swap);
     expect(parseSwapDsl(addTriggerAccount(yaml, "incoming_tx"), "ETH")).toBeNull();
@@ -982,7 +1204,17 @@ describe("the form readers on a trigger that names an account", () => {
   });
 
   it("refuses a DCA rule whose trigger names an account", () => {
-    const dca: DcaForm = { ruleName: "dca_weekly", fromToken: "USDT", toToken: "ETH", amount: "25", cadence: "weekly", startAt: "2027-01-04T09:00:00.000Z", timezone: "UTC", expiresAt: "", notifyByEmail: false };
+    const dca: DcaForm = {
+      ruleName: "dca_weekly",
+      fromToken: "USDT",
+      toToken: "ETH",
+      amount: "25",
+      cadence: "weekly",
+      startAt: "2027-01-04T09:00:00.000Z",
+      timezone: "UTC",
+      expiresAt: "",
+      notifyByEmail: false,
+    };
     const yaml = buildDcaDsl(dca);
     expect(parseDcaDsl(yaml), "the premise: the rule reads without the account").toEqual(dca);
     expect(parseDcaDsl(addTriggerAccount(yaml, "calendar"))).toBeNull();
@@ -991,7 +1223,13 @@ describe("the form readers on a trigger that names an account", () => {
   it("refuses a Limit order rule whose trigger names an account", () => {
     const limit: LimitForm = {
       ruleName: "limit_eth",
-      trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+      trigger: {
+        token: "ETH",
+        direction: "above",
+        priceUsd: "5000",
+        holdSeconds: 300,
+        cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+      },
       watchedTokenFollows: false,
       amount: "1",
       fromToken: "ETH",

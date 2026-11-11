@@ -11,10 +11,24 @@ import {
   valueRangeText,
 } from "./dsl";
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
-import { dcaScheduleRuleFields, exchangeAction, parseDcaSchedule, parseExchangeAction, parseSingleRuleName } from "./exchangeDsl";
+import {
+  dcaScheduleRuleFields,
+  exchangeAction,
+  parseDcaSchedule,
+  parseExchangeAction,
+  parseSingleRuleName,
+} from "./exchangeDsl";
 import { printRuleDocument, type DslMap } from "./normalLayout";
 import { parsePriceCrossedTrigger, priceCrossedTriggerMap } from "./priceTriggerDsl";
-import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type DcaSchedule, type PriceTrigger, type RoutingCondition, type RoutingRecipient, type RoutingToken, type SwapForm } from "./types";
+import {
+  PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+  type DcaSchedule,
+  type PriceTrigger,
+  type RoutingCondition,
+  type RoutingRecipient,
+  type RoutingToken,
+  type SwapForm,
+} from "./types";
 
 /**
  * The Builder rule as DSL YAML: one trigger, then any number of action
@@ -142,7 +156,13 @@ const PLACEHOLDER_SCHEDULE: DcaSchedule = { cadence: "once", timezone: "UTC", st
 /** The placeholder price trigger of a Builder rule that a price does not
  * fire: no level, on `native`. */
 function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
-  return { token: native, direction: "above", priceUsd: "", holdSeconds: 0, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS };
+  return {
+    token: native,
+    direction: "above",
+    priceUsd: "",
+    holdSeconds: 0,
+    cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+  };
 }
 
 /** Reads the trigger of a Builder rule, or returns `null`. Each part that the
@@ -152,10 +172,17 @@ function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
  * `account` and its range; a `from` or a `to` filter has no control, so the
  * byte-for-byte check of {@link parseBuilderDsl} refuses it. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
-  const transferPlaceholder: BuilderTrigger["transfer"] = { condition: { kind: "any" }, token: native, direction: "incoming", account: null };
+  const transferPlaceholder: BuilderTrigger["transfer"] = {
+    condition: { kind: "any" },
+    token: native,
+    direction: "incoming",
+    account: null,
+  };
   if (triggerLines.some((l) => /^\s*type:\s*price_crossed\s*$/.test(l))) {
     const price = parsePriceCrossedTrigger(triggerLines);
-    return price === null ? null : { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
+    return price === null
+      ? null
+      : { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
   }
   const transferType = triggerLines.map((l) => l.match(/^\s*type:\s*(incoming_tx|outgoing_tx)\s*$/)).find((m) => m);
   if (transferType) {
@@ -167,10 +194,17 @@ function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native
       direction: transferType[1] === "incoming_tx" ? "incoming" : "outgoing",
       account: parseTransferTriggerAccount(triggerLines),
     };
-    return { source: "transfer", transfer, schedule: PLACEHOLDER_SCHEDULE, price: buildPlaceholderPriceTrigger(native) };
+    return {
+      source: "transfer",
+      transfer,
+      schedule: PLACEHOLDER_SCHEDULE,
+      price: buildPlaceholderPriceTrigger(native),
+    };
   }
   const schedule = parseDcaSchedule(triggerLines, tailLines);
-  return schedule === null ? null : { source: "schedule", transfer: transferPlaceholder, schedule, price: buildPlaceholderPriceTrigger(native) };
+  return schedule === null
+    ? null
+    : { source: "schedule", transfer: transferPlaceholder, schedule, price: buildPlaceholderPriceTrigger(native) };
 }
 
 /**

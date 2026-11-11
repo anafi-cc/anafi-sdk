@@ -77,14 +77,25 @@ describe("splitDocument / assembleDocument", () => {
     expect(singleRuleDocument(doc!.rules[0])).toBe(buildRoutingDsl(ROUTING));
     expect(singleRuleDocument(doc!.rules[1])).toBe(buildSwapDsl(SWAP));
     expect(singleRuleDocument(doc!.rules[2])).toBe(buildDcaDsl(DCA));
-    expect(singleRuleDocumentOfBuilt(buildRoutingDsl(ROUTING, { type: "fixed_token", token: "USDC" }))).toBe(buildRoutingDsl(ROUTING));
+    expect(singleRuleDocumentOfBuilt(buildRoutingDsl(ROUTING, { type: "fixed_token", token: "USDC" }))).toBe(
+      buildRoutingDsl(ROUTING),
+    );
     expect(parseRoutingDsl(singleRuleDocument(doc!.rules[0]), "ETH")).not.toBeNull();
     expect(parseSwapDsl(singleRuleDocument(doc!.rules[1]), "USDC")).not.toBeNull();
     expect(parseDcaDsl(singleRuleDocument(doc!.rules[2]))).not.toBeNull();
   });
 
   it("carries the preamble and the trailer as normal text", () => {
-    const yaml = ["# a hand-written preamble", "variables:", '  savings: "0x2222222222222222222222222222222222222222"', "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), "agent_envelope:", "  key: value", ""].join("\n");
+    const yaml = [
+      "# a hand-written preamble",
+      "variables:",
+      '  savings: "0x2222222222222222222222222222222222222222"',
+      "rules:",
+      ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1),
+      "agent_envelope:",
+      "  key: value",
+      "",
+    ].join("\n");
     const doc = splitDocument(yaml);
     expect(doc).not.toBeNull();
     expect(doc!.preamble).toBe('variables:\n  savings: "0x2222222222222222222222222222222222222222"\n');
@@ -101,7 +112,13 @@ describe("splitDocument / assembleDocument", () => {
   it("a two-space key inside a preamble block does not open a rule", () => {
     // `global:`'s nested keys sit at two spaces — above `rules:` they are
     // preamble, and the split must not claim them as rules.
-    const yaml = ["global:", "  token_allowlist: [USDC]", "rules:", ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1), ""].join("\n");
+    const yaml = [
+      "global:",
+      "  token_allowlist: [USDC]",
+      "rules:",
+      ...ruleBodyOfBuilt(buildRoutingDsl(ROUTING)).split("\n").slice(0, -1),
+      "",
+    ].join("\n");
     const doc = splitDocument(yaml);
     expect(doc).not.toBeNull();
     expect(doc!.rules.map((r) => r.name)).toEqual([ROUTING.ruleName]);
@@ -134,7 +151,10 @@ describe("splitDocument / assembleDocument", () => {
     const doc = splitDocument(envelope);
     expect(doc).toEqual({ preamble: envelope, rules: [], trailer: "", hasRulesKey: false });
     expect(assembleDocument(doc!)).toBe(envelope);
-    const withRule = assembleDocument({ ...doc!, rules: [{ name: ROUTING.ruleName, body: ruleBodyOfBuilt(buildRoutingDsl(ROUTING)) }] });
+    const withRule = assembleDocument({
+      ...doc!,
+      rules: [{ name: ROUTING.ruleName, body: ruleBodyOfBuilt(buildRoutingDsl(ROUTING)) }],
+    });
     expect(withRule).toBe(`${envelope}${buildRoutingDsl(ROUTING)}`);
   });
 
@@ -247,11 +267,16 @@ describe("documentDestinations", () => {
       '            value: "3 USDC"',
       "",
     ].join("\n");
-    expect(documentDestinations(yaml)).toEqual(["0x1111111111111111111111111111111111111111", "0x3333333333333333333333333333333333333333", "$savings"]);
+    expect(documentDestinations(yaml)).toEqual([
+      "0x1111111111111111111111111111111111111111",
+      "0x3333333333333333333333333333333333333333",
+      "$savings",
+    ]);
   });
 
   it("lists an unquoted address as its text, and answers null for a refused text", () => {
-    const unquoted = "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: 0x1111111111111111111111111111111111111111, value: 1 USDC}\n";
+    const unquoted =
+      "rules:\n  r:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: 0x1111111111111111111111111111111111111111, value: 1 USDC}\n";
     expect(documentDestinations(unquoted)).toEqual(["0x1111111111111111111111111111111111111111"]);
     expect(documentDestinations("rules: [unclosed")).toBeNull();
   });
@@ -331,8 +356,11 @@ describe("documentTransferFilterAddresses", () => {
   });
 
   it("lists an unquoted address as its text, and answers null for a refused text", () => {
-    const unquoted = "rules:\n  r:\n    trigger: {type: outgoing_tx, to: 0x1111111111111111111111111111111111111111}\n    actions: []\n";
-    expect(documentTransferFilterAddresses(unquoted)).toEqual([{ key: "to", address: "0x1111111111111111111111111111111111111111" }]);
+    const unquoted =
+      "rules:\n  r:\n    trigger: {type: outgoing_tx, to: 0x1111111111111111111111111111111111111111}\n    actions: []\n";
+    expect(documentTransferFilterAddresses(unquoted)).toEqual([
+      { key: "to", address: "0x1111111111111111111111111111111111111111" },
+    ]);
     expect(documentTransferFilterAddresses("rules: [unclosed")).toBeNull();
   });
 });
@@ -341,7 +369,7 @@ describe("documentHasOffRampAction", () => {
   const OFF_RAMP = [
     "rules:",
     "  pay_rent:",
-    "    trigger: {type: incoming_tx, value: \"100.. EURe\"}",
+    '    trigger: {type: incoming_tx, value: "100.. EURe"}',
     "    actions:",
     "      - type: send_one",
     '        to: "0x1111111111111111111111111111111111111111"',
@@ -361,7 +389,7 @@ describe("documentHasOffRampAction", () => {
   it("does not take the word off_ramp outside an action's type for one", () => {
     const mentions = [
       "variables:",
-      "  off_ramp: \"DE89370400440532013000\"",
+      '  off_ramp: "DE89370400440532013000"',
       "rules:",
       "  off_ramp:",
       "    trigger: {type: incoming_tx}",
@@ -392,7 +420,10 @@ describe("documentWithNotificationEmail", () => {
     "",
   ].join("\n");
   /** {@link RULES} in the normal layout: `email` and `hello` are identifiers, so they print plain. */
-  const NORMAL_RULES = RULES.replace('channel: "email"', "channel: email").replace('message: "hello"', "message: hello");
+  const NORMAL_RULES = RULES.replace('channel: "email"', "channel: email").replace(
+    'message: "hello"',
+    "message: hello",
+  );
 
   it("replaces the email in a block global map, and returns normal text", () => {
     const yaml = `global:\n  notification_email: "old@example.test"\n  token_allowlist:\n    - USDC\n${RULES}`;
@@ -413,15 +444,25 @@ describe("documentWithNotificationEmail", () => {
 
   it("adds the email to a global map, an empty global, and a document with none", () => {
     const expected = (email: string, rest = "") => `global:\n${rest}  notification_email: "${email}"\n${NORMAL_RULES}`;
-    expect(documentWithNotificationEmail(`global:\n  token_allowlist: [USDC] # kept\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test", "  token_allowlist: [USDC]\n"));
-    expect(documentWithNotificationEmail(`global:\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
-    expect(documentWithNotificationEmail(`# document note\n${RULES}`, "alice+alerts@example.test")).toBe(expected("alice+alerts@example.test"));
-    expect(documentWithNotificationEmail(`global:\n  notification_email: # set me\n${RULES}`, "new@example.test")).toBe(expected("new@example.test"));
+    expect(
+      documentWithNotificationEmail(`global:\n  token_allowlist: [USDC] # kept\n${RULES}`, "alice+alerts@example.test"),
+    ).toBe(expected("alice+alerts@example.test", "  token_allowlist: [USDC]\n"));
+    expect(documentWithNotificationEmail(`global:\n${RULES}`, "alice+alerts@example.test")).toBe(
+      expected("alice+alerts@example.test"),
+    );
+    expect(documentWithNotificationEmail(`# document note\n${RULES}`, "alice+alerts@example.test")).toBe(
+      expected("alice+alerts@example.test"),
+    );
+    expect(documentWithNotificationEmail(`global:\n  notification_email: # set me\n${RULES}`, "new@example.test")).toBe(
+      expected("new@example.test"),
+    );
   });
 
   it("reads a flow-style top level and prints it in block style", () => {
     expect(normalizeDocument("{rules: {}}\n")).toEqual({ ok: true, text: "rules: {}\n" });
-    expect(documentWithNotificationEmail("{rules: {}}\n", "a@b.c")).toBe('global:\n  notification_email: "a@b.c"\nrules: {}\n');
+    expect(documentWithNotificationEmail("{rules: {}}\n", "a@b.c")).toBe(
+      'global:\n  notification_email: "a@b.c"\nrules: {}\n',
+    );
   });
 
   it("never reprints an unrelated integer beyond JavaScript's safe range", () => {
@@ -436,7 +477,9 @@ describe("documentWithNotificationEmail", () => {
       [`global:\n  notification_email: " New@Example.Test "\n${RULES}`, '" New@Example.Test "'],
       [`global:\n  notification_email: |\n    New@Example.Test\n${RULES}`, '"New@Example.Test\\n"'],
     ]) {
-      expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(`global:\n  notification_email: ${kept}\n${NORMAL_RULES}`);
+      expect(documentWithNotificationEmail(yaml, "new@example.test")).toBe(
+        `global:\n  notification_email: ${kept}\n${NORMAL_RULES}`,
+      );
     }
   });
 
@@ -448,11 +491,16 @@ describe("documentWithNotificationEmail", () => {
 });
 
 describe("documentNotificationEmail", () => {
-  const RULES = "rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n";
+  const RULES =
+    "rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: notify\n        channel: email\n        message: hello\n";
 
   it("reads the inbox a document names, in any layout, spelled as written", () => {
-    expect(documentNotificationEmail(`global:\n  notification_email: "ana@example.org"\n${RULES}`)).toBe("ana@example.org");
-    expect(documentNotificationEmail(`global: {notification_email: Ana@Example.org} # inbox\n${RULES}`)).toBe("Ana@Example.org");
+    expect(documentNotificationEmail(`global:\n  notification_email: "ana@example.org"\n${RULES}`)).toBe(
+      "ana@example.org",
+    );
+    expect(documentNotificationEmail(`global: {notification_email: Ana@Example.org} # inbox\n${RULES}`)).toBe(
+      "Ana@Example.org",
+    );
   });
 
   it("answers null for no inbox, a value that is not a string, and a text the normalizer refuses", () => {

@@ -106,7 +106,13 @@ export interface GenerateDslRequest {
  * host of the page that asks for the signature. `chainId` identifies the
  * chain that the backend serves.
  */
-export function siweSessionMessage(args: { domain: string; eoa: Hex; chainId: number; nonce: string; issuedAt: string }): string {
+export function siweSessionMessage(args: {
+  domain: string;
+  eoa: Hex;
+  chainId: number;
+  nonce: string;
+  issuedAt: string;
+}): string {
   return renderSiweMessage({
     domain: args.domain,
     address: args.eoa,

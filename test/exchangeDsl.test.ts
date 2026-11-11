@@ -36,7 +36,9 @@ describe("buildSwapDsl", () => {
 
   it("emits a percent amount under any transaction as a share of whatever arrived, with no token filter", () => {
     const yaml = buildSwapDsl({ ...AT_TIME_SWAP, amountUnit: "percent", amount: "100", trigger: { kind: "anyTx" } });
-    expect(yaml).toContain(`    trigger:\n      type: incoming_tx\n    actions:\n      - type: exchange\n        in: "trigger.value * 100%"\n        out: ETH\n`);
+    expect(yaml).toContain(
+      `    trigger:\n      type: incoming_tx\n    actions:\n      - type: exchange\n        in: "trigger.value * 100%"\n        out: ETH\n`,
+    );
   });
 
   it("emits a literal amount in its own token, whichever token the trigger watches", () => {
@@ -79,7 +81,14 @@ describe("parseSwapDsl", () => {
   });
 
   it("reads the watched token off the trigger's range, and takes the placeholder where the trigger names none", () => {
-    const watching = buildSwapDsl({ ...AT_TIME_SWAP, watchedToken: "WBTC", toToken: "USDT", amountUnit: "percent", amount: "25", trigger: { kind: "any" } });
+    const watching = buildSwapDsl({
+      ...AT_TIME_SWAP,
+      watchedToken: "WBTC",
+      toToken: "USDT",
+      amountUnit: "percent",
+      amount: "25",
+      trigger: { kind: "any" },
+    });
     expect(parseSwapDsl(watching, "USDC")?.watchedToken).toBe("WBTC");
     const anyTx = buildSwapDsl({ ...AT_TIME_SWAP, trigger: { kind: "anyTx" } });
     expect(parseSwapDsl(anyTx, "USDC")?.watchedToken).toBe("USDC");
@@ -114,7 +123,10 @@ describe("parseSwapDsl", () => {
   });
 
   it("declines a multi-instant at_fixed_time — the form has one 'at' input", () => {
-    const yaml = buildSwapDsl(AT_TIME_SWAP).replace(`["2026-08-12T14:30:00Z"]`, `["2026-08-12T14:30:00Z", "2026-08-13T14:30:00Z"]`);
+    const yaml = buildSwapDsl(AT_TIME_SWAP).replace(
+      `["2026-08-12T14:30:00Z"]`,
+      `["2026-08-12T14:30:00Z", "2026-08-13T14:30:00Z"]`,
+    );
     expect(parseSwapDsl(yaml, "USDT")).toBeNull();
   });
 });
@@ -164,8 +176,12 @@ describe("buildDcaDsl", () => {
   });
 
   it("anchors weekly on the start's weekday and monthly on its day of month", () => {
-    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" })).toContain(`      day_of_week: [tue]\n      time_of_day: "09:00"`);
-    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "monthly" })).toContain(`      day_of_month: [1]\n      time_of_day: "09:00"`);
+    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" })).toContain(
+      `      day_of_week: [tue]\n      time_of_day: "09:00"`,
+    );
+    expect(buildDcaDsl({ ...DAILY_DCA, cadence: "monthly" })).toContain(
+      `      day_of_month: [1]\n      time_of_day: "09:00"`,
+    );
   });
 
   it("emits hourly as a calendar rule on the wildcard hour, at the start's own minute", () => {
@@ -183,7 +199,9 @@ describe("buildDcaDsl", () => {
   });
 
   it("carries a chosen end as the rule-level expiry, and no end as no line at all", () => {
-    expect(buildDcaDsl({ ...DAILY_DCA, expiresAt: "2026-12-31T22:59:59.000Z" })).toContain(`    start: "2026-09-01T09:00:00.000Z"\n    expiry: "2026-12-31T22:59:59.000Z"\n`);
+    expect(buildDcaDsl({ ...DAILY_DCA, expiresAt: "2026-12-31T22:59:59.000Z" })).toContain(
+      `    start: "2026-09-01T09:00:00.000Z"\n    expiry: "2026-12-31T22:59:59.000Z"\n`,
+    );
     expect(buildDcaDsl(DAILY_DCA)).not.toContain("expiry");
   });
 
@@ -230,7 +248,12 @@ describe("parseDcaDsl", () => {
   });
 
   it("round-trips a foreign timezone and a chosen end", () => {
-    const form: DcaForm = { ...DAILY_DCA, cadence: "weekly", timezone: "Europe/Berlin", expiresAt: "2026-12-31T22:59:59.000Z" };
+    const form: DcaForm = {
+      ...DAILY_DCA,
+      cadence: "weekly",
+      timezone: "Europe/Berlin",
+      expiresAt: "2026-12-31T22:59:59.000Z",
+    };
     expect(parseDcaDsl(buildDcaDsl(form))).toEqual(form);
   });
 
@@ -294,12 +317,18 @@ describe("parseDcaDsl", () => {
   });
 
   it("declines a start bound in a spelling the builder would not re-emit", () => {
-    const yaml = buildDcaDsl(DAILY_DCA).replace(`start: "2026-09-01T09:00:00.000Z"`, `start: "2026-09-01T11:00:00+02:00"`);
+    const yaml = buildDcaDsl(DAILY_DCA).replace(
+      `start: "2026-09-01T09:00:00.000Z"`,
+      `start: "2026-09-01T11:00:00+02:00"`,
+    );
     expect(parseDcaDsl(yaml)).toBeNull();
   });
 
   it("declines a calendar rule carrying both day filters, and one with no timezone", () => {
-    const both = buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" }).replace(`      day_of_week: [tue]\n`, `      day_of_week: [tue]\n      day_of_month: [1]\n`);
+    const both = buildDcaDsl({ ...DAILY_DCA, cadence: "weekly" }).replace(
+      `      day_of_week: [tue]\n`,
+      `      day_of_week: [tue]\n      day_of_month: [1]\n`,
+    );
     expect(parseDcaDsl(both)).toBeNull();
     const bare = buildDcaDsl(DAILY_DCA).replace(`      timezone: UTC\n`, "");
     expect(parseDcaDsl(bare)).toBeNull();
@@ -322,7 +351,13 @@ describe("parseDcaDsl", () => {
 describe("buildLimitDsl and parseLimitDsl", () => {
   const LIMIT: LimitForm = {
     ruleName: "dapp_limit_5afe04",
-    trigger: { token: "ETH", direction: "above", priceUsd: "5000", holdSeconds: 300, cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS },
+    trigger: {
+      token: "ETH",
+      direction: "above",
+      priceUsd: "5000",
+      holdSeconds: 300,
+      cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+    },
     watchedTokenFollows: false,
     amount: "1",
     fromToken: "ETH",
@@ -334,7 +369,7 @@ describe("buildLimitDsl and parseLimitDsl", () => {
   it("prints a one-shot limit order and reads it back", () => {
     const yaml = buildLimitDsl(LIMIT);
     expect(yaml).toBe(
-      "rules:\n  dapp_limit_5afe04:\n    trigger:\n      type: price_crossed\n      token: ETH\n      direction: above\n      price_usd: 5000\n      hold_seconds: 300\n      cooldown_seconds: 3153600000\n    actions:\n      - type: exchange\n        in: \"1 ETH\"\n        out: USDC\n",
+      'rules:\n  dapp_limit_5afe04:\n    trigger:\n      type: price_crossed\n      token: ETH\n      direction: above\n      price_usd: 5000\n      hold_seconds: 300\n      cooldown_seconds: 3153600000\n    actions:\n      - type: exchange\n        in: "1 ETH"\n        out: USDC\n',
     );
     expect(parseLimitDsl(yaml)).toEqual(LIMIT);
   });
@@ -348,7 +383,9 @@ describe("buildLimitDsl and parseLimitDsl", () => {
     };
     const yaml = buildLimitDsl(form);
     expect(yaml).toContain('    expiry: "2027-06-01T00:00:00.000Z"\n');
-    expect(yaml).toContain('      - type: notify\n        channel: email\n        message: "Your Limit order automation fired."\n');
+    expect(yaml).toContain(
+      '      - type: notify\n        channel: email\n        message: "Your Limit order automation fired."\n',
+    );
     expect(parseLimitDsl(yaml)).toEqual(form);
   });
 
@@ -367,7 +404,12 @@ describe("buildLimitDsl and parseLimitDsl", () => {
   it.each([
     ["a share amount", (y: string) => y.replace('in: "1 ETH"', 'in: "trigger.value * 50%"')],
     ["a start", (y: string) => y + '    start: "2027-01-04T09:00:00.000Z"\n'],
-    ["a second action", (y: string) => y + '      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n'],
+    [
+      "a second action",
+      (y: string) =>
+        y +
+        '      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n',
+    ],
     ["a hold outside the list", (y: string) => y.replace("hold_seconds: 300", "hold_seconds: 37")],
     ["a cooldown outside the list", (y: string) => y.replace("cooldown_seconds: 3153600000", "cooldown_seconds: 437")],
   ])("refuses %s", (_name, edit) => {
@@ -377,9 +419,33 @@ describe("buildLimitDsl and parseLimitDsl", () => {
 
 describe("the exchange pairs and the normal layout", () => {
   const SWAPS: SwapForm[] = [
-    { ruleName: "swap_at", notifyByEmail: false, trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" }, watchedToken: "USDC", amount: "100", amountUnit: "USDC", toToken: "ETH" },
-    { ruleName: "swap_any", notifyByEmail: false, trigger: { kind: "anyTx" }, watchedToken: "USDC", amount: "50", amountUnit: "percent", toToken: "USDT" },
-    { ruleName: "swap_range", notifyByEmail: false, trigger: { kind: "between", min: "1", max: "2" }, watchedToken: "USDC", amount: "10", amountUnit: "USDC", toToken: "ETH" },
+    {
+      ruleName: "swap_at",
+      notifyByEmail: false,
+      trigger: { kind: "atTime", timestamp: "2027-01-01T10:00:00.000Z" },
+      watchedToken: "USDC",
+      amount: "100",
+      amountUnit: "USDC",
+      toToken: "ETH",
+    },
+    {
+      ruleName: "swap_any",
+      notifyByEmail: false,
+      trigger: { kind: "anyTx" },
+      watchedToken: "USDC",
+      amount: "50",
+      amountUnit: "percent",
+      toToken: "USDT",
+    },
+    {
+      ruleName: "swap_range",
+      notifyByEmail: false,
+      trigger: { kind: "between", min: "1", max: "2" },
+      watchedToken: "USDC",
+      amount: "10",
+      amountUnit: "USDC",
+      toToken: "ETH",
+    },
   ];
   const DCAS: DcaForm[] = [
     DAILY_DCA,
@@ -404,7 +470,10 @@ describe("the exchange pairs and the normal layout", () => {
   // A committed DCA with a quoted day list and a quoted zone.
   it("reads a DCA in the old quoted layout once it is normalized", () => {
     const old = buildDcaDsl(DAILY_DCA)
-      .replace("day_of_week: [mon, tue, wed, thu, fri, sat, sun]", 'day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]')
+      .replace(
+        "day_of_week: [mon, tue, wed, thu, fri, sat, sun]",
+        'day_of_week: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]',
+      )
       .replace("timezone: UTC", 'timezone: "UTC"');
     expect(parseDcaDsl(old)).toBeNull();
     const normal = normalizeDocument(old);
@@ -413,7 +482,8 @@ describe("the exchange pairs and the normal layout", () => {
 });
 
 describe("the Swap and DCA rules' email notify", () => {
-  const notifyLines = (message: string) => `      - type: notify\n        channel: email\n        message: "${message}"\n`;
+  const notifyLines = (message: string) =>
+    `      - type: notify\n        channel: email\n        message: "${message}"\n`;
 
   it("emits the Swap's notify after its exchange, with the Swap message", () => {
     expect(buildSwapDsl({ ...AT_TIME_SWAP, notifyByEmail: true })).toBe(

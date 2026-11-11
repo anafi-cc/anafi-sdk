@@ -53,7 +53,11 @@ export function buildReimburseDsl(form: ReimburseForm, feesMethod?: FeesMethod):
     account: form.account,
     ...(form.condition.kind === "anyTx" ? {} : { value: valueRangeText(form.condition, form.token) }),
   };
-  const payBack: DslMap = { type: "send_one", to: form.account, value: tokenAmountOrShareText(form.percent, "percent") };
+  const payBack: DslMap = {
+    type: "send_one",
+    to: form.account,
+    value: tokenAmountOrShareText(form.percent, "percent"),
+  };
   const notify = form.notifyByEmail ? [emailNotifyAction(FORM_NOTIFY_MESSAGES.reimburse)] : [];
   const global = feesMethod ? { fees_method: { type: feesMethod.type, token: feesMethod.token } } : undefined;
   return printRuleDocument(form.ruleName, { trigger, actions: [payBack, ...notify] }, global);
@@ -89,6 +93,13 @@ export function parseReimburseDsl(yaml: string, native: RoutingToken): Reimburse
   const recipients = parsePayeeActions(actionLines);
   if (recipients === null || recipients.length !== 1 || recipients[0].amountUnit !== "percent") return null;
 
-  const form: ReimburseForm = { ruleName, account, token: trigger.token, condition: trigger.condition, percent: recipients[0].amount, notifyByEmail };
+  const form: ReimburseForm = {
+    ruleName,
+    account,
+    token: trigger.token,
+    condition: trigger.condition,
+    percent: recipients[0].amount,
+    notifyByEmail,
+  };
   return buildReimburseDsl(form, feesMethod ?? undefined) === yaml ? form : null;
 }

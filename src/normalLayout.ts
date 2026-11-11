@@ -1,4 +1,17 @@
-import { Document, isAlias, isMap, isScalar, isSeq, Pair, parseDocument, Scalar, YAMLMap, YAMLSeq, type ScalarTag, type ToStringOptions } from "yaml";
+import {
+  Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  Pair,
+  parseDocument,
+  Scalar,
+  YAMLMap,
+  YAMLSeq,
+  type ScalarTag,
+  type ToStringOptions,
+} from "yaml";
 
 /**
  * The normal layout of a DSL document: the one text this package writes for a
@@ -77,7 +90,8 @@ function serdePlainInteger(text: string): bigint | null {
         break unsignedScan;
       }
     }
-    if (!/^[+-]/.test(unpositive) && !digitsButNotNumber(text) && /^[0-9]+$/.test(unpositive)) unsigned = BigInt(unpositive);
+    if (!/^[+-]/.test(unpositive) && !digitsButNotNumber(text) && /^[0-9]+$/.test(unpositive))
+      unsigned = BigInt(unpositive);
   }
   if (unsigned !== null && unsigned <= U128_MAX) return unsigned;
   for (const [prefix, digits] of RADIX_PREFIXES) {
@@ -134,7 +148,12 @@ const SCALAR_TEXT_TAG: ScalarTag = {
   stringify: (item) => ((item as Scalar).value as ScalarText).text,
 };
 
-const PRINT_OPTIONS: ToStringOptions = { lineWidth: 0, flowCollectionPadding: false, indentSeq: true, directives: false };
+const PRINT_OPTIONS: ToStringOptions = {
+  lineWidth: 0,
+  flowCollectionPadding: false,
+  indentSeq: true,
+  directives: false,
+};
 
 /** A string in double quotes. JSON's escapes are all valid YAML escapes; the
  * characters `serde_yaml`'s parser refuses raw or reads as line breaks — DEL,
@@ -211,15 +230,27 @@ type ReadScalar = { kind: "string"; value: string } | { kind: Exclude<PlainScala
  * {@link isBlockScalarWithIndentIndicator} matches.
  */
 function readScalar(node: Scalar): ReadScalar {
-  if (node.tag !== undefined && node.tag !== STR_TAG) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
-  if (node.type === Scalar.QUOTE_DOUBLE && node.srcToken && "source" in node.srcToken && ESCAPED_LINE_BREAK.test(node.srcToken.source)) {
-    throw new NormalLayoutRefusal("The document ends a line inside a double-quoted value with a backslash; write the value on one line.");
+  if (node.tag !== undefined && node.tag !== STR_TAG)
+    throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
+  if (
+    node.type === Scalar.QUOTE_DOUBLE &&
+    node.srcToken &&
+    "source" in node.srcToken &&
+    ESCAPED_LINE_BREAK.test(node.srcToken.source)
+  ) {
+    throw new NormalLayoutRefusal(
+      "The document ends a line inside a double-quoted value with a backslash; write the value on one line.",
+    );
   }
   if (isUnterminatedBlockScalar(node)) {
-    throw new NormalLayoutRefusal("The document ends inside a | or > block value with no line break after its last line; end the block with a line break.");
+    throw new NormalLayoutRefusal(
+      "The document ends inside a | or > block value with no line break after its last line; end the block with a line break.",
+    );
   }
   if (isBlockScalarWithIndentIndicator(node)) {
-    throw new NormalLayoutRefusal("The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.");
+    throw new NormalLayoutRefusal(
+      "The document gives a | or > block value an indentation digit in its header; remove the digit, or write the value in double quotes.",
+    );
   }
   if (node.tag === STR_TAG || node.type !== Scalar.PLAIN) return { kind: "string", value: String(node.value ?? "") };
   const source = node.source ?? "";
@@ -240,7 +271,26 @@ function scalarText(read: ReadScalar): string {
 
 /** The keys of a map inside a rule, in the order every builder writes them.
  * Any other key follows them, in document order. */
-const RULE_KEY_ORDER = ["type", "trigger", "actions", "account", "to", "value", "recipients", "in", "out", "channel", "message", "timestamps", "day_of_week", "day_of_month", "time_of_day", "timezone", "start", "expiry"];
+const RULE_KEY_ORDER = [
+  "type",
+  "trigger",
+  "actions",
+  "account",
+  "to",
+  "value",
+  "recipients",
+  "in",
+  "out",
+  "channel",
+  "message",
+  "timestamps",
+  "day_of_week",
+  "day_of_month",
+  "time_of_day",
+  "timezone",
+  "start",
+  "expiry",
+];
 
 /** A key's index in {@link RULE_KEY_ORDER}, or the list's length — after
  * every listed key — for a key not in it or a key that is no string (`null`). */
@@ -273,7 +323,8 @@ function rebuiltNode(node: unknown, insideRule: boolean): Scalar | YAMLMap | YAM
   }
   if (isSeq(node) || isMap(node)) {
     refuseAnchor(node);
-    if (node.tag !== undefined) throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
+    if (node.tag !== undefined)
+      throw new NormalLayoutRefusal(`The document uses the YAML tag ${node.tag}; only !!str is supported.`);
   }
   if (isSeq(node)) {
     const seq = new YAMLSeq();
@@ -283,7 +334,10 @@ function rebuiltNode(node: unknown, insideRule: boolean): Scalar | YAMLMap | YAM
   }
   if (isMap(node)) {
     const map = new YAMLMap();
-    map.items = orderedPairs(node.items.map((pair) => rebuiltPair(pair, insideRule)), insideRule);
+    map.items = orderedPairs(
+      node.items.map((pair) => rebuiltPair(pair, insideRule)),
+      insideRule,
+    );
     return map;
   }
   throw new NormalLayoutRefusal("The document holds a YAML node the page cannot read.");
@@ -327,7 +381,9 @@ function ruleName(key: Scalar): string {
     const value = serdePlainInteger(read.source)!;
     if (value >= I64_MIN && value <= U64_MAX) return value.toString();
   }
-  throw new NormalLayoutRefusal(`The rule name ${read.source === "" ? "(empty)" : read.source} is not a string or a 64-bit integer.`);
+  throw new NormalLayoutRefusal(
+    `The rule name ${read.source === "" ? "(empty)" : read.source} is not a string or a 64-bit integer.`,
+  );
 }
 
 /** A raw carriage return (U+000D) that no line feed follows, NEL (U+0085),
@@ -351,16 +407,25 @@ export function readNormalTree(text: string): NormalTree {
   if (lineBreak !== undefined) {
     const hex = lineBreak.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
     const unpaired = lineBreak === "\r" ? " with no line feed after it" : "";
-    throw new NormalLayoutRefusal(`The document holds a raw U+${hex} character${unpaired}, which the engine reads as a line break; remove it, or write it as \\u${hex} inside double quotes.`);
+    throw new NormalLayoutRefusal(
+      `The document holds a raw U+${hex} character${unpaired}, which the engine reads as a line break; remove it, or write it as \\u${hex} inside double quotes.`,
+    );
   }
   if (text.indexOf(BYTE_ORDER_MARK, 1) !== -1) {
-    throw new NormalLayoutRefusal("The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.");
+    throw new NormalLayoutRefusal(
+      "The document holds a raw U+FEFF character after its first character, which the engine skips at the start of a line; remove it, or write it as \\uFEFF inside double quotes.",
+    );
   }
   const doc = parseDocument(text, { intAsBigInt: true, keepSourceTokens: true, stringKeys: true, uniqueKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
-  if (problem) throw new NormalLayoutRefusal(`The document is not valid YAML: ${problem.message.split("\n")[0].replace(/:$/, "")}`);
-  if (doc.directives.yaml.explicit && doc.directives.yaml.version !== "1.2") throw new NormalLayoutRefusal("The document declares a YAML version other than 1.2.");
-  if (Object.keys(doc.directives.tags).some((handle) => handle !== "!!")) throw new NormalLayoutRefusal("The document declares a %TAG directive, which is not supported.");
+  if (problem)
+    throw new NormalLayoutRefusal(
+      `The document is not valid YAML: ${problem.message.split("\n")[0].replace(/:$/, "")}`,
+    );
+  if (doc.directives.yaml.explicit && doc.directives.yaml.version !== "1.2")
+    throw new NormalLayoutRefusal("The document declares a YAML version other than 1.2.");
+  if (Object.keys(doc.directives.tags).some((handle) => handle !== "!!"))
+    throw new NormalLayoutRefusal("The document declares a %TAG directive, which is not supported.");
   if (!isMap(doc.contents)) throw new NormalLayoutRefusal("The document must be a mapping, with a `rules:` key.");
   refuseAnchor(doc.contents);
   const tree: NormalTree = { before: [], rules: null, after: [] };
@@ -473,11 +538,16 @@ function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
   if (Array.isArray(value)) {
     const seq = new YAMLSeq();
     seq.items = value.map(nodeOfValue);
-    seq.flow = value.every((item) => typeof item === "string" || typeof item === "number" || item instanceof DslNumberText);
+    seq.flow = value.every(
+      (item) => typeof item === "string" || typeof item === "number" || item instanceof DslNumberText,
+    );
     return seq;
   }
   const map = new YAMLMap();
-  const entries = Object.entries(value as DslMap).map(([key, item]) => ({ name: key, pair: new Pair(printedScalar(keyText(key)), nodeOfValue(item)) }));
+  const entries = Object.entries(value as DslMap).map(([key, item]) => ({
+    name: key,
+    pair: new Pair(printedScalar(keyText(key)), nodeOfValue(item)),
+  }));
   map.items = orderedPairs(entries, true);
   return map;
 }
@@ -486,7 +556,9 @@ function nodeOfValue(value: DslValue): Scalar | YAMLMap | YAMLSeq {
  * `global:` map before `rules:`. */
 export function printRuleDocument(name: string, rule: DslMap, global?: DslMap): string {
   const rulePair = rulesKeyPair([{ pair: new Pair(printedScalar(keyText(name)), nodeOfValue(rule)) }]);
-  return printTopLevel(global === undefined ? [rulePair] : [new Pair(printedScalar("global"), nodeOfValue(global)), rulePair]);
+  return printTopLevel(
+    global === undefined ? [rulePair] : [new Pair(printedScalar("global"), nodeOfValue(global)), rulePair],
+  );
 }
 
 /** Whether `err` is the refusal {@link readNormalTree} throws, whose message
@@ -531,7 +603,8 @@ export function normalTextWithGlobalMap(text: string, key: string, value: DslMap
   const owner = owners.find((pairs) => pairs.some((pair) => printedKey(pair) === "global"));
   const globalPair = owner?.find((pair) => printedKey(pair) === "global");
   if (!globalPair && value !== null) tree.before.unshift(globalMapPair(key, value));
-  else if (globalPair && !isMap(globalPair.value)) throw new NormalLayoutRefusal("The document's `global:` is not a mapping.");
+  else if (globalPair && !isMap(globalPair.value))
+    throw new NormalLayoutRefusal("The document's `global:` is not a mapping.");
   else if (globalPair) updateGlobalMap(owner!, globalPair, key, value);
   return printNormalTree(tree);
 }
@@ -552,7 +625,8 @@ export function normalTextWithGlobalString(text: string, key: string, value: str
     return map;
   };
   if (!globalPair) tree.before.unshift(new Pair(printedScalar("global"), onlyEntry()));
-  else if (isScalar(globalPair.value) && (globalPair.value.value as ScalarText).text === "null") globalPair.value = onlyEntry();
+  else if (isScalar(globalPair.value) && (globalPair.value.value as ScalarText).text === "null")
+    globalPair.value = onlyEntry();
   else if (isMap(globalPair.value)) {
     const existing = globalPair.value.items.find((pair) => printedKey(pair as Pair) === keyText(key));
     if (existing) existing.value = entry.value;

@@ -126,7 +126,8 @@ export interface NotificationEmailCodeVerifyReply {
 
 /** Reads one response address without changing its wire spelling. */
 function replyAddress(value: unknown, label: string): Hex {
-  if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`${label}: invalid account address`);
+  if (typeof value !== "string" || !isAddress(value, { strict: false }))
+    throw new Error(`${label}: invalid account address`);
   return value as Hex;
 }
 
@@ -166,8 +167,10 @@ export function readNotificationEmailCodeRequestReply(value: unknown): Notificat
       break;
     case "code_issued":
       if (email === null) throw new Error("code_issued must name the canonical email");
-      if (typeof outcome.code_token !== "string" || !CODE_TOKEN.test(outcome.code_token)) throw new Error("code_issued.code_token is invalid");
-      if (outcome.delivery !== "sent" && outcome.delivery !== "failed") throw new Error("code_issued.delivery is invalid");
+      if (typeof outcome.code_token !== "string" || !CODE_TOKEN.test(outcome.code_token))
+        throw new Error("code_issued.code_token is invalid");
+      if (outcome.delivery !== "sent" && outcome.delivery !== "failed")
+        throw new Error("code_issued.delivery is invalid");
       parsed = { kind: "code_issued", code_token: outcome.code_token, delivery: outcome.delivery };
       break;
     default:
@@ -190,7 +193,10 @@ export function readNotificationEmailCodeVerifyReply(value: unknown): Notificati
       break;
     case "wrong_code":
       if (email === null) throw new Error("wrong_code must name the canonical email");
-      parsed = { kind: "wrong_code", attempts_left: nonNegativeInteger(outcome.attempts_left, "wrong_code.attempts_left") };
+      parsed = {
+        kind: "wrong_code",
+        attempts_left: nonNegativeInteger(outcome.attempts_left, "wrong_code.attempts_left"),
+      };
       break;
     case "code_token_invalid":
       if (email !== null) throw new Error("code_token_invalid must not claim an email");

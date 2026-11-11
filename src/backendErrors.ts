@@ -18,8 +18,17 @@ export class BackendRequestError extends Error {
   readonly status: number | null;
   readonly responseText: string;
 
-  constructor(params: { route: string; status: number | null; responseText: string; message?: string; cause?: unknown }) {
-    super(params.message ?? `${params.route} failed: ${params.status ?? "no answer"} ${params.responseText}`.trimEnd(), { cause: params.cause });
+  constructor(params: {
+    route: string;
+    status: number | null;
+    responseText: string;
+    message?: string;
+    cause?: unknown;
+  }) {
+    super(
+      params.message ?? `${params.route} failed: ${params.status ?? "no answer"} ${params.responseText}`.trimEnd(),
+      { cause: params.cause },
+    );
     this.name = "BackendRequestError";
     this.route = params.route;
     this.status = params.status;

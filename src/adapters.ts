@@ -51,7 +51,12 @@ export async function readLiveConfiguredAdapters(
   at?: bigint | BlockReadOptions,
 ): Promise<DelegationAdapters> {
   const listed = (await readAtBlock(at, (blockNumber) =>
-    publicClient.readContract({ address: registry, abi: ANAFI_REGISTRY_ABI, functionName: "delegationAdapters", blockNumber }),
+    publicClient.readContract({
+      address: registry,
+      abi: ANAFI_REGISTRY_ABI,
+      functionName: "delegationAdapters",
+      blockNumber,
+    }),
   )) as Hex[];
   const isListed = (adapter: Hex) => listed.some((candidate) => sameAddress(candidate, adapter));
   return configured.safe && isListed(configured.safe) ? { safe: configured.safe } : {};
@@ -69,7 +74,11 @@ export async function accountMatchesSafeAdapter(
   adapter: Hex,
   at: bigint | BlockReadOptions,
 ): Promise<boolean> {
-  const runtime = await readAtBlock(at, (blockNumber) => publicClient.getCode({ address: account, blockNumber }), isEmptyCode);
+  const runtime = await readAtBlock(
+    at,
+    (blockNumber) => publicClient.getCode({ address: account, blockNumber }),
+    isEmptyCode,
+  );
   if (isEmptyCode(runtime)) return false;
   const runtimeAdmitted = (await readAtBlock(at, (blockNumber) =>
     publicClient.readContract({

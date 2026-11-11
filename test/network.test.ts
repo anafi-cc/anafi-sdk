@@ -7,7 +7,9 @@ describe("NETWORK_CHAIN_IDS", () => {
   // `Network::chain_id()`, so a chain id or a network that differs on either
   // side fails here instead of at a wallet's chain switch.
   it("matches the Rust vector exactly", () => {
-    const actual = Object.fromEntries(Object.entries(NETWORK_CHAIN_IDS).map(([network, chainId]) => [network, String(chainId)]));
+    const actual = Object.fromEntries(
+      Object.entries(NETWORK_CHAIN_IDS).map(([network, chainId]) => [network, String(chainId)]),
+    );
     expect(actual).toEqual(vectors.networkChainIds);
   });
 });
