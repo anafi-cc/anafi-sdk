@@ -6,6 +6,7 @@ import {
   buildSwapDsl,
   documentDestinations,
   documentHasOffRampAction,
+  documentTransferFilterAddresses,
   documentHasNoRules,
   documentWithFeesMethod,
   documentNotificationEmail,
@@ -270,6 +271,69 @@ describe("documentDestinations", () => {
       "",
     ].join("\n");
     expect(documentDestinations(yaml)).toEqual(["0x6666666666666666666666666666666666666666"]);
+  });
+});
+
+describe("documentTransferFilterAddresses", () => {
+  it("lists each address filter of a transfer trigger in the normal text's order, with its key", () => {
+    const yaml = [
+      "rules:",
+      "  watch_in:",
+      "    trigger:",
+      "      type: incoming_tx",
+      '      account: "0x1111111111111111111111111111111111111111"',
+      '      from: "0x2222222222222222222222222222222222222222"',
+      '      value: "1.. USDC"',
+      "    actions:",
+      "      - type: send_one",
+      '        to: "0x9999999999999999999999999999999999999999"',
+      '        value: "1 USDC"',
+      "  watch_out:",
+      "    trigger:",
+      "      type: outgoing_tx",
+      '      account: "0x3333333333333333333333333333333333333333"',
+      "      to: $payee",
+      "    actions:",
+      "      - type: notify",
+      "        channel: email",
+      '        message: "from: 0x4444444444444444444444444444444444444444"',
+      "",
+    ].join("\n");
+    expect(documentTransferFilterAddresses(yaml)).toEqual([
+      { filter: "account", address: "0x1111111111111111111111111111111111111111" },
+      { filter: "from", address: "0x2222222222222222222222222222222222222222" },
+      { filter: "account", address: "0x3333333333333333333333333333333333333333" },
+      { filter: "to", address: "$payee" },
+    ]);
+  });
+
+  it("reads only the keys the trigger's type filters on, and no other trigger", () => {
+    const yaml = [
+      "rules:",
+      "  wrong_keys:",
+      "    trigger:",
+      "      type: incoming_tx",
+      '      to: "0x5555555555555555555555555555555555555555"',
+      "    actions: []",
+      "  outbound:",
+      "    trigger:",
+      "      type: outgoing_tx",
+      '      from: "0x6666666666666666666666666666666666666666"',
+      "    actions: []",
+      "  price:",
+      "    trigger:",
+      "      type: price_crossed",
+      '      account: "0x7777777777777777777777777777777777777777"',
+      "    actions: []",
+      "",
+    ].join("\n");
+    expect(documentTransferFilterAddresses(yaml)).toEqual([]);
+  });
+
+  it("lists an unquoted address as its text, and answers null for a refused text", () => {
+    const unquoted = "rules:\n  r:\n    trigger: {type: outgoing_tx, to: 0x1111111111111111111111111111111111111111}\n    actions: []\n";
+    expect(documentTransferFilterAddresses(unquoted)).toEqual([{ filter: "to", address: "0x1111111111111111111111111111111111111111" }]);
+    expect(documentTransferFilterAddresses("rules: [unclosed")).toBeNull();
   });
 });
 

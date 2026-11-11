@@ -198,6 +198,60 @@ export function documentDestinations(yaml: string): string[] | null {
   return found;
 }
 
+/** The key of an address filter of a transfer trigger: the watched
+ * `account` of either type, the `from` sender of an `incoming_tx`, or the
+ * `to` recipient of an `outgoing_tx`. */
+export type TransferFilterKey = "account" | "from" | "to";
+
+/** One address filter of a transfer trigger, as the document spells it. */
+export interface TransferFilterAddress {
+  /** The filter's key in the trigger. */
+  filter: TransferFilterKey;
+  /** The filter's value: an address or a `$name` reference, as written. */
+  address: string;
+}
+
+/** The address filters that each transfer trigger type reads, by its `type`.
+ * A `Map`, so a `type` that the document writes, such as `constructor`,
+ * never finds a property of `Object.prototype`. */
+const TRANSFER_FILTER_KEYS_BY_TRIGGER_TYPE: ReadonlyMap<string, readonly TransferFilterKey[]> = new Map([
+  ["incoming_tx", ["account", "from"]],
+  ["outgoing_tx", ["account", "to"]],
+]);
+
+/**
+ * Every address filter of the document's transfer triggers, in the order of
+ * the document's normal text, or `null` for a text `normalizeDocument`
+ * refuses: the `account` and `from` of an `incoming_tx`, and the `account`
+ * and `to` of an `outgoing_tx`. A key that the trigger's type does not read
+ * is not listed, and a `$name` reference is listed as written, as
+ * {@link documentDestinations} lists one.
+ */
+export function documentTransferFilterAddresses(yaml: string): TransferFilterAddress[] | null {
+  const normal = normalizeDocument(yaml);
+  if (!normal.ok) return null;
+  const found: TransferFilterAddress[] = [];
+  const parsedDocument = parseNormalTextValue(normal.text);
+  if (parsedDocument === null || typeof parsedDocument !== "object" || !("rules" in parsedDocument)) return found;
+  const rules = parsedDocument.rules;
+  if (rules === null || typeof rules !== "object") return found;
+  for (const rule of Object.values(rules)) {
+    if (rule === null || typeof rule !== "object" || !("trigger" in rule)) continue;
+    const trigger = rule.trigger;
+    if (trigger === null || typeof trigger !== "object" || !("type" in trigger)) continue;
+    const filterKeys = typeof trigger.type === "string" ? TRANSFER_FILTER_KEYS_BY_TRIGGER_TYPE.get(trigger.type) : undefined;
+    if (filterKeys === undefined) continue;
+    for (const [key, item] of Object.entries(trigger)) {
+      const filter = filterKeys.find((filterKey) => filterKey === key);
+      if (filter === undefined) continue;
+      // A number is a filter the engine reads as a number and then refuses,
+      // listed as its decimal for the reason {@link documentDestinations} gives.
+      if (typeof item === "string" || typeof item === "bigint" || typeof item === "number") found.push({ filter, address: String(item) });
+    }
+  }
+  return found;
+}
+
 /**
  * Whether any rule of the document has an `off_ramp` action — an item of a
  * rule's `actions` list whose `type` is `off_ramp`. Read off the parsed tree,
