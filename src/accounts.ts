@@ -20,13 +20,11 @@ export type AccountKind = "safe_module";
 export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_service";
 
 /** Whether a response lists everything the deployment would have offered, and
- * what stopped it when it does not. Reported rather than inferred from the
- * list's length, which cannot tell "this EOA has three accounts" from "three
- * is as far as one response got".
+ * what stopped it when it does not.
  *
- * The values `core/client/src/api.rs` serialises, and only those: what a
- * consumer holds is {@link DiscoveryCompletenessRead}, because the wire can
- * carry things this union cannot. */
+ * The values `core/client/src/api.rs` serialises, and only those. A consumer
+ * holds {@link DiscoveryCompletenessRead}, which also covers anything else the
+ * wire carried. */
 export type DiscoveryCompleteness =
   | "every_source_consulted"
   | "stopped_at_the_candidate_cap"
@@ -37,14 +35,7 @@ export type DiscoveryCompleteness =
  * applies to an unknown completeness value, an omitted field, `null`, another
  * value type, a malformed list, dropped rows, or truncation.
  *
- * Its own value rather than one of the three above, and rather than the
- * absence the wire offered. Each of the three states something a surface acts
- * on, and the one thing every consumer must not do with an unreadable answer
- * is read it as "this is all of them" — or as its own "no answer yet", which
- * is what a `null` reaching a reducer that spells that state as `null` became.
- * Both readings render a list that stopped short as an exhaustive one, which
- * tells a user whose account fell past the backend's cap that the account does
- * not exist.
+ * It means "not exhaustive, reason unknown".
  */
 export const UNRECOGNIZED_COMPLETENESS = "unrecognized_completeness";
 
@@ -113,16 +104,13 @@ const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = [
 ];
 
 /**
- * The most rows of a discovery body this package will read.
+ * The most rows of a discovery body this package reads.
  *
- * The backend resolves at most `MAX_DISCOVERED_ACCOUNTS` candidates — sixteen
- * — and reports one row per candidate
- * (`core/backend/src/routes/accounts.rs`), so this is that bound with room
- * over it: four times it covers a deployment that raises its own cap, or one
- * that reports a row per source rather than per address, without this build
- * having to ship first. The limit bounds the work a consumer does when it
- * renders the rows. An unbounded list can freeze the tab and disable its
- * controls.
+ * The bound is above the backend's candidate cap, `MAX_DISCOVERED_ACCOUNTS` in
+ * `core/backend/src/routes/accounts.rs`, and limits the work a consumer does to
+ * render the rows. {@link readAccountSuggestions} cuts a longer list to this
+ * length, and {@link discoverAccounts} then reports
+ * {@link UNRECOGNIZED_COMPLETENESS}.
  */
 const MAX_SUGGESTION_ROWS = 64;
 
