@@ -81,7 +81,7 @@ export async function readAtBlock<Answer>(
   if (at === undefined || typeof at === "bigint") return read(at);
   const { block, deadline, signal, accountHasCode = false } = at;
   const what = `the read at block ${block}`;
-  let lastFailure: unknown = undefined;
+  let lastFailure: unknown;
   let backoffMs = FIRST_RETRY_BACKOFF_MS;
   for (;;) {
     if (signal?.aborted || Date.now() >= deadline) throw lastFailure ?? boundsStopReason(at, what);

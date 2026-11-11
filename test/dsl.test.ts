@@ -47,7 +47,7 @@ describe("dslCommitment", () => {
 describe("buildRoutingDsl", () => {
   it("writes and reads a non-native fee method", () => {
     const yaml = buildRoutingDsl(ROUTING, USDC_FEES);
-    expect(yaml).toMatch(/^global:\n  fees_method:\n    type: fixed_token\n    token: USDC\nrules:\n/);
+    expect(yaml).toMatch(/^global:\n {2}fees_method:\n {4}type: fixed_token\n {4}token: USDC\nrules:\n/);
     expect(readFeesMethod(yaml)).toEqual(USDC_FEES);
     expect(parseRoutingDsl(yaml, "ETH")).toEqual(ROUTING);
   });

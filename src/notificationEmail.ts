@@ -18,7 +18,7 @@ export function canonicalNotificationEmail(raw: string): string | null {
   const trimmed = raw.replace(ASCII_EDGE_WHITESPACE, "");
   if (
     trimmed.length === 0 ||
-    /[^\x00-\x7f]/.test(trimmed) ||
+    /[\u0080-\uffff]/.test(trimmed) ||
     ASCII_INTERIOR_WHITESPACE.test(trimmed) ||
     FORBIDDEN_ADDR_SPEC_CHARACTERS.test(trimmed)
   ) {

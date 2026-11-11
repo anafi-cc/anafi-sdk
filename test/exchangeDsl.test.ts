@@ -403,12 +403,11 @@ describe("buildLimitDsl and parseLimitDsl", () => {
 
   it.each([
     ["a share amount", (y: string) => y.replace('in: "1 ETH"', 'in: "trigger.value * 50%"')],
-    ["a start", (y: string) => y + '    start: "2027-01-04T09:00:00.000Z"\n'],
+    ["a start", (y: string) => `${y}    start: "2027-01-04T09:00:00.000Z"\n`],
     [
       "a second action",
       (y: string) =>
-        y +
-        '      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n',
+        `${y}      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n`,
     ],
     ["a hold outside the list", (y: string) => y.replace("hold_seconds: 300", "hold_seconds: 37")],
     ["a cooldown outside the list", (y: string) => y.replace("cooldown_seconds: 3153600000", "cooldown_seconds: 437")],

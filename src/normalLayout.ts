@@ -80,6 +80,7 @@ function digitsButNotNumber(text: string): boolean {
 function serdePlainInteger(text: string): bigint | null {
   const unpositive = text.startsWith("+") ? text.slice(1) : text;
   let unsigned: bigint | null = null;
+  // biome-ignore lint/suspicious/noConfusingLabels: the labelled block lets `break unsignedScan` inside the loop skip the decimal read after it.
   unsignedScan: {
     for (const [prefix, digits] of RADIX_PREFIXES) {
       if (!unpositive.startsWith(prefix)) continue;
