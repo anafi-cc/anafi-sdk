@@ -206,7 +206,7 @@ export type TransferFilterKey = "account" | "from" | "to";
 /** One address filter of a transfer trigger, as the document spells it. */
 export interface TransferFilterAddress {
   /** The filter's key in the trigger. */
-  filter: TransferFilterKey;
+  key: TransferFilterKey;
   /** The filter's value: an address or a `$name` reference, as written. */
   address: string;
 }
@@ -242,11 +242,11 @@ export function documentTransferFilterAddresses(yaml: string): TransferFilterAdd
     const filterKeys = typeof trigger.type === "string" ? TRANSFER_FILTER_KEYS_BY_TRIGGER_TYPE.get(trigger.type) : undefined;
     if (filterKeys === undefined) continue;
     for (const [key, item] of Object.entries(trigger)) {
-      const filter = filterKeys.find((filterKey) => filterKey === key);
-      if (filter === undefined) continue;
+      const filterKey = filterKeys.find((candidate) => candidate === key);
+      if (filterKey === undefined) continue;
       // A number is a filter the engine reads as a number and then refuses,
       // listed as its decimal for the reason {@link documentDestinations} gives.
-      if (typeof item === "string" || typeof item === "bigint" || typeof item === "number") found.push({ filter, address: String(item) });
+      if (typeof item === "string" || typeof item === "bigint" || typeof item === "number") found.push({ key: filterKey, address: String(item) });
     }
   }
   return found;

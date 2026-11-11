@@ -300,10 +300,10 @@ describe("documentTransferFilterAddresses", () => {
       "",
     ].join("\n");
     expect(documentTransferFilterAddresses(yaml)).toEqual([
-      { filter: "account", address: "0x1111111111111111111111111111111111111111" },
-      { filter: "from", address: "0x2222222222222222222222222222222222222222" },
-      { filter: "account", address: "0x3333333333333333333333333333333333333333" },
-      { filter: "to", address: "$payee" },
+      { key: "account", address: "0x1111111111111111111111111111111111111111" },
+      { key: "from", address: "0x2222222222222222222222222222222222222222" },
+      { key: "account", address: "0x3333333333333333333333333333333333333333" },
+      { key: "to", address: "$payee" },
     ]);
   });
 
@@ -332,7 +332,7 @@ describe("documentTransferFilterAddresses", () => {
 
   it("lists an unquoted address as its text, and answers null for a refused text", () => {
     const unquoted = "rules:\n  r:\n    trigger: {type: outgoing_tx, to: 0x1111111111111111111111111111111111111111}\n    actions: []\n";
-    expect(documentTransferFilterAddresses(unquoted)).toEqual([{ filter: "to", address: "0x1111111111111111111111111111111111111111" }]);
+    expect(documentTransferFilterAddresses(unquoted)).toEqual([{ key: "to", address: "0x1111111111111111111111111111111111111111" }]);
     expect(documentTransferFilterAddresses("rules: [unclosed")).toBeNull();
   });
 });
