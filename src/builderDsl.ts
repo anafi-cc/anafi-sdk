@@ -57,8 +57,8 @@ export interface BuilderTrigger {
   source: BuilderTriggerSource;
   /** The transfer that fires the rule: the condition and the token its range
    * names, as the Routing form holds them ({@link RoutingForm.condition},
-   * {@link RoutingForm.token}), then the direction and the watched account.
-   * `anyTx` ignores `token`. */
+   * {@link RoutingForm.token}), then the direction, the watched account and
+   * the other party. `anyTx` ignores `token`. */
   transfer: {
     condition: RoutingCondition;
     token: RoutingToken;
@@ -66,6 +66,10 @@ export interface BuilderTrigger {
     direction: BuilderTransferDirection;
     /** The watched account as a 0x address; `null` is this account. */
     account: string | null;
+    /** The other party as a 0x address: the sender of an incoming transfer
+     * (`from`), or the recipient of an outgoing one (`to`). `null` is any
+     * address. */
+    counterparty: string | null;
   };
   /** The schedule, as the DCA form holds it. */
   schedule: DcaSchedule;
@@ -108,14 +112,37 @@ export interface BuilderForm {
 function builderTriggerMap(trigger: BuilderTrigger): DslMap {
   if (trigger.source === "schedule") return dcaScheduleRuleFields(trigger.schedule);
   if (trigger.source === "price") return { trigger: priceCrossedTriggerMap(trigger.price) };
-  const { condition, token, direction, account } = trigger.transfer;
+  const { condition, token, direction, account, counterparty } = trigger.transfer;
   return {
     trigger: {
       type: direction === "incoming" ? "incoming_tx" : "outgoing_tx",
       ...(account === null ? {} : { account }),
+      ...(counterparty === null ? {} : { [TRANSFER_COUNTERPARTY_KEYS[direction]]: counterparty }),
       ...(condition.kind === "anyTx" ? {} : { value: valueRangeText(condition, token) }),
     },
   };
+}
+
+/** The trigger key that names the other party of a transfer on each side:
+ * `from` on `incoming_tx`, `to` on `outgoing_tx`. */
+const TRANSFER_COUNTERPARTY_KEYS: Record<BuilderTransferDirection, "from" | "to"> = {
+  incoming: "from",
+  outgoing: "to",
+};
+
+/** Reads the other party of a transfer trigger on `direction`'s side: the 0x
+ * address of its `from: "0x…"` or `to: "0x…"` line, with its letter case
+ * kept, or `null` when no such line exists. A key of the other side is left
+ * unread, so the byte-for-byte check of {@link parseBuilderDsl} refuses it. */
+function parseTransferTriggerCounterparty(
+  triggerLines: readonly string[],
+  direction: BuilderTransferDirection,
+): string | null {
+  const key = TRANSFER_COUNTERPARTY_KEYS[direction];
+  const line = triggerLines
+    .map((l) => l.match(new RegExp(`^\\s*${key}:\\s*"(0x[0-9a-fA-F]{40})"\\s*$`)))
+    .find((m) => m);
+  return line ? line[1] : null;
 }
 
 /** The actions that one block emits: {@link payeeActions} for a Send block,
@@ -129,7 +156,8 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  * Builds the Builder rule as DSL YAML.
  *
  * A transfer trigger emits `incoming_tx` or `outgoing_tx` by its direction,
- * then `account` unless the account is this account, then a `value` range
+ * then `account` unless the account is this account, then `from` or `to`
+ * when the form names the other party, then a `value` range
  * from {@link valueRangeText}, or none under `anyTx`. An incoming transfer on
  * this account is the `incoming_tx` trigger that Routing emits. A schedule
  * emits {@link dcaScheduleRuleFields}, and a price source emits
@@ -167,16 +195,17 @@ function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
 
 /** Reads the trigger of a Builder rule, or returns `null`. Each part that the
  * rule does not use holds a placeholder: an incoming transfer on this account
- * with `any` and `native`, {@link PLACEHOLDER_SCHEDULE}, or
+ * from anyone with `any` and `native`, {@link PLACEHOLDER_SCHEDULE}, or
  * {@link buildPlaceholderPriceTrigger}. A transfer trigger reads its type, its
- * `account` and its range; a `from` or a `to` filter has no control, so the
- * byte-for-byte check of {@link parseBuilderDsl} refuses it. */
+ * `account`, its other party ({@link parseTransferTriggerCounterparty}) and
+ * its range. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
   const transferPlaceholder: BuilderTrigger["transfer"] = {
     condition: { kind: "any" },
     token: native,
     direction: "incoming",
     account: null,
+    counterparty: null,
   };
   if (triggerLines.some((l) => /^\s*type:\s*price_crossed\s*$/.test(l))) {
     const price = parsePriceCrossedTrigger(triggerLines);
@@ -188,11 +217,13 @@ function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native
   if (transferType) {
     const read = parseRoutingTrigger(triggerLines, native);
     if (read === null || read.condition.kind === "atTime") return null;
+    const direction = transferType[1] === "incoming_tx" ? "incoming" : "outgoing";
     const transfer: BuilderTrigger["transfer"] = {
       condition: read.condition,
       token: read.token,
-      direction: transferType[1] === "incoming_tx" ? "incoming" : "outgoing",
+      direction,
       account: parseTransferTriggerAccount(triggerLines),
+      counterparty: parseTransferTriggerCounterparty(triggerLines, direction),
     };
     return {
       source: "transfer",

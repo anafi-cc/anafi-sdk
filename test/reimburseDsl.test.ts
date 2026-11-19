@@ -127,6 +127,7 @@ describe("the Reimburse rule under the Builder reader", () => {
           token: "USDC",
           direction: "outgoing",
           account: PARTNER,
+          counterparty: null,
         },
         schedule: { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" },
         price: {
