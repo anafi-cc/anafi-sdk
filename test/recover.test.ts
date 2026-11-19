@@ -16,7 +16,7 @@ import vectors from "./vectors.json";
  */
 const PINNED_STATE: RecoveredUserState = {
   dsl: { status: "active", yaml: "rules: {}", version: 1, commitment: `0x${"11".repeat(32)}` },
-  tenant: { state: "parked", adapter: `0x${"ab".repeat(20)}`, since_block: 777, reason: "module_disabled" },
+  tenant: { state: "parked", adapter: `0x${"ab".repeat(20)}`, since_block: 777, reason: "safe_module_disabled" },
   verified_notification_email: "alice@example.com",
 };
 
@@ -48,13 +48,13 @@ describe("recoverResponseDigest", () => {
     // asserts over the state fixture above. That Rust test also fixes the exact
     // JSON preimage from serde, so the tests pin one cross-language wire value.
     expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe(
-      "0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a",
+      "0xe43a6d2585932175f0e934a6423ef0c3d11425de94e3e468cd89d5ed223acb88",
     );
   });
 
   it("reproduces the preimage of an engine whose state carries the grant pair", () => {
     expect(recoverResponseDigest("nonce-a", PINNED_STATE_WITH_GRANT_PAIR)).toBe(
-      "0x3351167cd62b98a12a6187d0015b73784012348a48d80c720f21183040c84af8",
+      "0x88a9be6da90379f14a39d84d46af7896eeb9e33d89bee9599cc1cc15c299d304",
     );
   });
 
@@ -130,7 +130,7 @@ describe("recoverResponseDigest", () => {
   it("reproduces the preimage of an engine older than the email field", () => {
     const { verified_notification_email: _verifiedNotificationEmail, ...previousState } = PINNED_STATE_WITH_GRANT_PAIR;
     expect(recoverResponseDigest("nonce-a", previousState)).toBe(
-      "0x905a87c2fc74abec3c0d66aa2951c59b9a7fb6f40b0d6e1c803db02341c83b44",
+      "0x6a16d6fdc98c4302bffa9683d6845d275bb132510148323b65b2d8734baa0e41",
     );
   });
 
@@ -193,7 +193,7 @@ describe("recoverResponseDigest — the ERC20Allow park fields", () => {
    */
   it("reproduces the digest of a reply that names a park token", async () => {
     const { json } = vectors.recoverReplyParkedToken;
-    expect(json).toContain(`"reason":"cap_exceeded","parked_token":"${PARK_TOKEN}"}`);
+    expect(json).toContain(`"reason":"erc20_allow_cap_exceeded","parked_token":"${PARK_TOKEN}"}`);
     const state = parseState(json);
     expect(state.tenant?.parked_token).toBe(PARK_TOKEN);
     const digest = recoverResponseDigest("nonce-a", state);
@@ -206,7 +206,7 @@ describe("recoverResponseDigest — the ERC20Allow park fields", () => {
 
   /** The digest of a reply with no park token keeps the four-field tenant, and the engine signature verifies. */
   it("reproduces the digest of a reply without the parked_token key", async () => {
-    const json = `{"dsl":null,"tenant":${erc20AllowParkedTenantJson("delegation_blocked")},"verified_notification_email":null}`;
+    const json = `{"dsl":null,"tenant":${erc20AllowParkedTenantJson("erc20_allow_delegation_blocked")},"verified_notification_email":null}`;
     expect(json).not.toContain("parked_token");
     const state = parseState(json);
     const digest = recoverResponseDigest("nonce-a", state);
@@ -220,7 +220,7 @@ describe("recoverResponseDigest — the ERC20Allow park fields", () => {
   /** A Safe reply, which has no park token, keeps the digest that the Rust tests pin. */
   it("a Safe reply keeps its digest", () => {
     expect(recoverResponseDigest("nonce-a", PINNED_STATE)).toBe(
-      "0x9d348cad4f2bf3e1de65bab77cc47bc34ef0df2c0bb8ec6dc6e7285cd832df7a",
+      "0xe43a6d2585932175f0e934a6423ef0c3d11425de94e3e468cd89d5ed223acb88",
     );
     const { json } = vectors.recoverReplyNullVersion;
     expect(recoverResponseDigest("nonce-a", parseState(json))).toBe(keccak256(stringToHex(`nonce-a${json}`)));
@@ -354,11 +354,11 @@ describe("assertRecoveredTenantValid", () => {
   /** A parked tenant may carry each reason of the ERC20Allow leg. */
   it("accepts each ERC20Allow parked reason", () => {
     for (const reason of [
-      "delegation_blocked",
-      "allowance_revoked",
-      "allowance_too_low",
-      "cap_exhausted",
-      "cap_exceeded",
+      "erc20_allow_delegation_blocked",
+      "erc20_allow_allowance_revoked",
+      "erc20_allow_allowance_too_low",
+      "erc20_allow_cap_exhausted",
+      "erc20_allow_cap_exceeded",
     ] as const) {
       const state = { ...PINNED_STATE, tenant: { ...PINNED_STATE.tenant!, reason } };
       expect(() => assertRecoveredTenantValid(state), reason).not.toThrow();
@@ -369,7 +369,7 @@ describe("assertRecoveredTenantValid", () => {
   it("accepts a parked tenant that names the token of its park", () => {
     const state = {
       ...PINNED_STATE,
-      tenant: { ...PINNED_STATE.tenant!, reason: "cap_exceeded" as const, parked_token: PARK_TOKEN },
+      tenant: { ...PINNED_STATE.tenant!, reason: "erc20_allow_cap_exceeded" as const, parked_token: PARK_TOKEN },
     };
     expect(() => assertRecoveredTenantValid(state)).not.toThrow();
   });
@@ -389,7 +389,11 @@ describe("assertRecoveredTenantValid", () => {
   /** A park token that is null or not an address is refused. */
   it("refuses a parked_token that is null or not an address", () => {
     for (const parkedToken of [null, "usdc"]) {
-      const tenant = { ...PINNED_STATE.tenant!, reason: "cap_exceeded" as const, parked_token: parkedToken as string };
+      const tenant = {
+        ...PINNED_STATE.tenant!,
+        reason: "erc20_allow_cap_exceeded" as const,
+        parked_token: parkedToken as string,
+      };
       expect(() => assertRecoveredTenantValid({ ...PINNED_STATE, tenant }), String(parkedToken)).toThrow(
         PARKED_TOKEN_REFUSAL,
       );

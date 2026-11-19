@@ -55,14 +55,14 @@ export type TenantLifecycle = "none" | "active" | "parked";
 export type ParkedReason =
   | "commit_refused"
   | "adapter_removed"
-  | "module_disabled"
-  | "reported_disable"
+  | "safe_module_disabled"
+  | "safe_reported_disable"
   | "dsl_unloadable_at_boot"
-  | "delegation_blocked"
-  | "allowance_revoked"
-  | "allowance_too_low"
-  | "cap_exhausted"
-  | "cap_exceeded";
+  | "erc20_allow_delegation_blocked"
+  | "erc20_allow_allowance_revoked"
+  | "erc20_allow_allowance_too_low"
+  | "erc20_allow_cap_exhausted"
+  | "erc20_allow_cap_exceeded";
 
 /**
  * One account's tenant lifecycle as the engine reports it
@@ -306,14 +306,14 @@ const TENANT_LIFECYCLES: readonly TenantLifecycle[] = ["none", "active", "parked
 const PARKED_REASONS: readonly ParkedReason[] = [
   "commit_refused",
   "adapter_removed",
-  "module_disabled",
-  "reported_disable",
+  "safe_module_disabled",
+  "safe_reported_disable",
   "dsl_unloadable_at_boot",
-  "delegation_blocked",
-  "allowance_revoked",
-  "allowance_too_low",
-  "cap_exhausted",
-  "cap_exceeded",
+  "erc20_allow_delegation_blocked",
+  "erc20_allow_allowance_revoked",
+  "erc20_allow_allowance_too_low",
+  "erc20_allow_cap_exhausted",
+  "erc20_allow_cap_exceeded",
 ];
 
 /**

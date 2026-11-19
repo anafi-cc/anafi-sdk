@@ -103,10 +103,10 @@
     "xlayer-testnet": "1952"
   },
   "recoverReplyNullVersion": {
-    "json": "{\"dsl\":{\"status\":\"active\",\"yaml\":\"rules: {}\",\"version\":null,\"commitment\":\"0x1111111111111111111111111111111111111111111111111111111111111111\"},\"tenant\":{\"state\":\"parked\",\"adapter\":\"0xabababababababababababababababababababab\",\"since_block\":777,\"reason\":\"module_disabled\"},\"verified_notification_email\":\"alice@example.com\"}"
+    "json": "{\"dsl\":{\"status\":\"active\",\"yaml\":\"rules: {}\",\"version\":null,\"commitment\":\"0x1111111111111111111111111111111111111111111111111111111111111111\"},\"tenant\":{\"state\":\"parked\",\"adapter\":\"0xabababababababababababababababababababab\",\"since_block\":777,\"reason\":\"safe_module_disabled\"},\"verified_notification_email\":\"alice@example.com\"}"
   },
   "recoverReplyParkedToken": {
-    "json": "{\"dsl\":null,\"tenant\":{\"state\":\"parked\",\"adapter\":\"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"since_block\":812,\"reason\":\"cap_exceeded\",\"parked_token\":\"0x4444444444444444444444444444444444444444\"},\"verified_notification_email\":null}"
+    "json": "{\"dsl\":null,\"tenant\":{\"state\":\"parked\",\"adapter\":\"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"since_block\":812,\"reason\":\"erc20_allow_cap_exceeded\",\"parked_token\":\"0x4444444444444444444444444444444444444444\"},\"verified_notification_email\":null}"
   },
   "safeDisableModuleCall": {
     "adapter": "0x9999999999999999999999999999999999999999",
