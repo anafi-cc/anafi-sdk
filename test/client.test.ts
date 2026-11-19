@@ -2169,6 +2169,36 @@ describe("ERC20Allow owner operations", () => {
     expect(publicClient.readBlocks.length).toBeGreaterThan(1);
     expect(new Set(publicClient.readBlocks)).toEqual(new Set([10n]));
   });
+
+  /** An owner operation reads only the status, the block and the address and topics of each log, so other receipt fields do not stop it. */
+  it("approveErc20AllowTokens ignores the log data and the transaction hash of its receipt", async () => {
+    const { client, publicClient } = makeErc20AllowClient();
+    vi.mocked(publicClient.waitForTransactionReceipt).mockResolvedValue({
+      status: "success",
+      transactionHash: "0x1234",
+      logs: [{ address: USDC, topics: [], data: null }],
+      blockNumber: RECEIPT_BLOCK,
+    });
+
+    await expect(
+      client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] }),
+    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+  });
+
+  /** An owner operation reports the hash that the wallet returned, also when the wallet replaced the transaction. */
+  it("approveErc20AllowTokens reports the submitted hash after a replacement", async () => {
+    const { client, publicClient } = makeErc20AllowClient();
+    vi.mocked(publicClient.waitForTransactionReceipt).mockImplementation(
+      async ({ onReplaced }: { onReplaced?: (replacement: unknown) => void }) => {
+        onReplaced?.({ reason: "repriced" });
+        return { status: "success", transactionHash: `0x${"78".repeat(32)}`, logs: [], blockNumber: RECEIPT_BLOCK };
+      },
+    );
+
+    await expect(
+      client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] }),
+    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+  });
 });
 
 describe("ERC-20 payment", () => {
@@ -2410,5 +2440,24 @@ describe("ERC-20 payment", () => {
     expect(outcome.kind).toBe("paid");
     expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
+  });
+
+  /** The payment reads the amount from the log data, so a log with no hex data is refused. */
+  it("rejects a receipt with a log whose data is not hex", async () => {
+    const { client } = makePaymentClient({
+      status: "success",
+      transactionHash: OWNER_TX_HASH,
+      logs: [{ ...buildTransferLog(USDC, EOA, PAYEE, AMOUNT), data: null }],
+      blockNumber: RECEIPT_BLOCK,
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).rejects.toThrow("invalid data");
+  });
+
+  /** The payment reports the mined hash, so a malformed one is refused. */
+  it("rejects a receipt with a malformed transaction hash", async () => {
+    const { client } = makePaymentClient({ ...buildPaidReceipt(), transactionHash: "0x1234" });
+
+    await expect(client.sendErc20Payment(PAYMENT)).rejects.toThrow("transactionHash");
   });
 });
