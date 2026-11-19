@@ -156,9 +156,10 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  * Builds the Builder rule as DSL YAML.
  *
  * A transfer trigger emits `incoming_tx` or `outgoing_tx` by its direction,
- * then `account` unless the account is this account, then `from` or `to`
- * when the form names the other party, then a `value` range
- * from {@link valueRangeText}, or none under `anyTx`. An incoming transfer on
+ * then `account` unless the account is this account, then a `value` range
+ * from {@link valueRangeText}, or none under `anyTx`. The other party, when
+ * the form names one, is a `to` before the range or a `from` after it, as
+ * the normal layout orders them. An incoming transfer on
  * this account is the `incoming_tx` trigger that Routing emits. A schedule
  * emits {@link dcaScheduleRuleFields}, and a price source emits
  * `priceCrossedTriggerMap`'s `price_crossed` trigger.
