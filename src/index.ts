@@ -26,6 +26,7 @@ export * from "./accounts";
 export * from "./dslCommit";
 export * from "./safe";
 export * from "./erc20Allow";
+export * from "./erc20Payment";
 export * from "./abi";
 export * from "./activity";
 export * from "./fees";

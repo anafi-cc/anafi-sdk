@@ -84,6 +84,11 @@
     "expected": "0x095ea7b30000000000000000000000009999999999999999999999999999999999999999ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
     "spender": "0x9999999999999999999999999999999999999999"
   },
+  "erc20TransferCall": {
+    "amount": "10000000",
+    "expected": "0xa9059cbb00000000000000000000000044444444444444444444444444444444444444440000000000000000000000000000000000000000000000000000000000989680",
+    "to": "0x4444444444444444444444444444444444444444"
+  },
   "formRulesWithEmailNotify": {
     "dca": "global:\n  notification_email: \"ana@example.org\"\nrules:\n  dapp_dca_5afe03:\n    trigger:\n      type: calendar\n      day_of_week: [mon]\n      time_of_day: \"09:00\"\n      timezone: UTC\n    actions:\n      - type: exchange\n        in: \"25 USDT\"\n        out: ETH\n      - type: notify\n        channel: email\n        message: \"Your DCA automation fired.\"\n    start: \"2027-01-04T09:00:00.000Z\"\n    expiry: \"2027-06-01T00:00:00.000Z\"\n",
     "inbox": "ana@example.org",

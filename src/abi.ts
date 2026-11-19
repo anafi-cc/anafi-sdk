@@ -56,5 +56,11 @@ export const ERC20_APPROVAL_ABI = parseAbi([
   "function allowance(address owner, address spender) view returns (uint256)",
 ]);
 
+/** The ERC-20 `transfer` call of a plain payment, and the `Transfer` event that proves it. */
+export const ERC20_TRANSFER_ABI = parseAbi([
+  "function transfer(address to, uint256 amount) returns (bool)",
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+]);
+
 /** Safe MultiSend's single batch entry point. */
 export const SAFE_MULTI_SEND_ABI = parseAbi(["function multiSend(bytes transactions) payable"]);
