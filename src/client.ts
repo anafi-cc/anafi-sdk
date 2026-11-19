@@ -1684,6 +1684,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const stopReason = await readOwnerRequestStopReason(params.payer, params.signal);
     if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
     invokeRequestedCallbackSafely(params.onRequested);
+    if (params.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
     const { receipt, replacementReason } = await sendOwnerTransactionAndAwaitReceipt(
       params.payer,
       params.token,

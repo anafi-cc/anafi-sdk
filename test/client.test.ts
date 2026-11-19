@@ -2366,6 +2366,21 @@ describe("ERC-20 payment", () => {
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
   });
 
+  /** A signal that `onRequested` aborts still stops the operation before the wallet is asked. */
+  it("stops when onRequested aborts the signal", async () => {
+    const controller = new AbortController();
+    const { client, wallet } = makePaymentClient(buildPaidReceipt());
+
+    const outcome = await client.sendErc20Payment({
+      ...PAYMENT,
+      signal: controller.signal,
+      onRequested: () => controller.abort(),
+    });
+
+    expect(outcome).toEqual({ kind: "stopped_before_request", reason: "cancelled" });
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
   /** A wallet client that cannot say its account and chain cannot be checked, so the operation refuses it. */
   it("refuses a wallet client with no identity readers", async () => {
     const publicClient = buildFakeSafePublicClient();

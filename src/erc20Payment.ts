@@ -77,7 +77,10 @@ export interface SendErc20PaymentParams {
   amount: bigint;
   /** Stops the operation before its wallet request once it is aborted. It does not stop a submitted transaction. */
   signal?: AbortSignal;
-  /** Runs just before the wallet is asked. A thrown callback does not stop the payment. */
+  /**
+   * Runs just before the wallet is asked. An abort of `signal` from inside it
+   * still stops the request. A thrown callback does not stop the payment.
+   */
   onRequested?: () => void;
   /** Runs with the hash that the wallet returned, before the receipt wait. A thrown callback does not stop the payment. */
   onSubmitted?: (txHash: Hex) => void;
