@@ -61,3 +61,43 @@ export function logsHoldErc20Transfer(logs: readonly TransactionLog[], transfer:
     );
   });
 }
+
+/**
+ * Why an owner operation stopped before a wallet request: the caller's
+ * signal was aborted, or the wallet is no longer on the chain or on the
+ * account that the operation was started for.
+ */
+export type OwnerRequestStopReason = "cancelled" | "wallet_on_other_chain" | "wallet_on_other_account";
+
+/** What `AnafiClient.sendErc20Payment` sends: `amount` base units of `token` from `payer` to `payee`. */
+export interface SendErc20PaymentParams {
+  payer: Hex;
+  token: Hex;
+  payee: Hex;
+  amount: bigint;
+  /** Stops the operation before its wallet request once it is aborted. It does not stop a submitted transaction. */
+  signal?: AbortSignal;
+  /** Runs just before the wallet is asked. A thrown callback does not stop the payment. */
+  onRequested?: () => void;
+  /** Runs with the hash that the wallet returned, before the receipt wait. A thrown callback does not stop the payment. */
+  onSubmitted?: (txHash: Hex) => void;
+}
+
+/**
+ * What became of a payment request. `txHash` is the hash of the transaction
+ * that was mined, which differs from the submitted hash when the wallet
+ * replaced the transaction.
+ *
+ * - `paid`: the mined transaction's logs hold the payment's `Transfer` event.
+ * - `cancelled_in_wallet`: the wallet replaced the transfer by a cancel.
+ * - `reverted`: the mined transaction reverted.
+ * - `mined_without_transfer`: the mined transaction succeeded and holds no
+ *   such event.
+ * - `stopped_before_request`: the wallet was not asked.
+ */
+export type Erc20PaymentOutcome =
+  | { kind: "paid"; txHash: Hex; blockNumber: bigint }
+  | { kind: "cancelled_in_wallet"; txHash: Hex }
+  | { kind: "reverted"; txHash: Hex }
+  | { kind: "mined_without_transfer"; txHash: Hex }
+  | { kind: "stopped_before_request"; reason: OwnerRequestStopReason };

@@ -8,6 +8,8 @@ import {
   hexToNumber,
   InvalidInputRpcError,
   keccak256,
+  numberToHex,
+  pad,
   size,
   slice,
   toEventSelector,
@@ -29,6 +31,7 @@ import {
   type Erc20AllowCommitStep,
   type StagedErc20AllowDsl,
 } from "../src/erc20Allow";
+import { buildErc20TransferCalldata } from "../src/erc20Payment";
 import {
   buildSafeEnableModuleLeg,
   predictSafeAddress,
@@ -2165,5 +2168,232 @@ describe("ERC20Allow owner operations", () => {
     expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
     expect(publicClient.readBlocks.length).toBeGreaterThan(1);
     expect(new Set(publicClient.readBlocks)).toEqual(new Set([10n]));
+  });
+});
+
+describe("ERC-20 payment", () => {
+  const PAYEE = `0x${"44".repeat(20)}` as Hex;
+  const AMOUNT = 10_000_000n;
+  /** The hash of the transaction that a wallet put in the place of {@link OWNER_TX_HASH}. */
+  const REPLACEMENT_TX_HASH = `0x${"78".repeat(32)}` as Hex;
+
+  /** The log that `token` emits for `Transfer(from, to, amount)`. */
+  function buildTransferLog(token: Hex, from: Hex, to: Hex, amount: bigint) {
+    return {
+      address: token,
+      topics: [toEventSelector("Transfer(address,address,uint256)"), pad(from), pad(to)],
+      data: numberToHex(amount, { size: 32 }),
+    };
+  }
+
+  /** A wallet on `chainId` whose connected account is `account`. It answers each transaction with {@link OWNER_TX_HASH}. */
+  function buildIdentityWallet(account: Hex = EOA, chainId = 31337) {
+    return {
+      signTypedData: vi.fn().mockResolvedValue(OWNER_SIG),
+      signMessage: vi.fn(),
+      sendTransaction: vi.fn().mockResolvedValue(OWNER_TX_HASH),
+      getAddresses: vi.fn().mockResolvedValue([account]),
+      getChainId: vi.fn().mockResolvedValue(chainId),
+    };
+  }
+
+  /**
+   * A client whose chain answers each receipt wait with `receipt`. When
+   * `replacement` is given, the chain reports it through `onReplaced` first,
+   * as viem does for a transaction that the wallet replaced.
+   */
+  function makePaymentClient(
+    receipt: Record<string, unknown>,
+    wallet: ReturnType<typeof buildIdentityWallet> = buildIdentityWallet(),
+    replacement?: { reason: string },
+  ) {
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient(),
+      waitForTransactionReceipt: vi.fn(async ({ onReplaced }: { onReplaced?: (replacement: unknown) => void }) => {
+        if (replacement !== undefined) onReplaced?.(replacement);
+        return receipt;
+      }),
+    };
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), wallet);
+    return { client, wallet, publicClient };
+  }
+
+  /** The payment that each test sends: 10 USDC from {@link EOA} to the payee. */
+  const PAYMENT = { payer: EOA, token: USDC, payee: PAYEE, amount: AMOUNT };
+
+  /** A successful receipt of `txHash` that holds the payment's `Transfer` event. */
+  function buildPaidReceipt(txHash: Hex = OWNER_TX_HASH) {
+    return {
+      status: "success",
+      transactionHash: txHash,
+      logs: [buildTransferLog(USDC, EOA, PAYEE, AMOUNT)],
+      blockNumber: RECEIPT_BLOCK,
+    };
+  }
+
+  /** The transfer goes to the token, and the outcome names the transaction and its block. */
+  it("sends one transfer to the token and reports the paid transaction", async () => {
+    const { client, wallet } = makePaymentClient(buildPaidReceipt());
+    const events: string[] = [];
+
+    const outcome = await client.sendErc20Payment({
+      ...PAYMENT,
+      onRequested: () => events.push("requested"),
+      onSubmitted: (txHash) => events.push(`submitted ${txHash}`),
+    });
+
+    expect(outcome).toEqual({ kind: "paid", txHash: OWNER_TX_HASH, blockNumber: RECEIPT_BLOCK });
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(wallet.sendTransaction).toHaveBeenCalledWith({
+      account: EOA,
+      to: USDC,
+      data: buildErc20TransferCalldata(PAYEE, AMOUNT),
+    });
+    expect(events).toEqual(["requested", `submitted ${OWNER_TX_HASH}`]);
+  });
+
+  /** A successful receipt with no `Transfer` event is not a payment. */
+  it("reports a mined transaction with no transfer event", async () => {
+    const { client } = makePaymentClient({
+      status: "success",
+      transactionHash: OWNER_TX_HASH,
+      logs: [],
+      blockNumber: RECEIPT_BLOCK,
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
+      kind: "mined_without_transfer",
+      txHash: OWNER_TX_HASH,
+    });
+  });
+
+  /** A cancel in the wallet is a successful transaction of the same nonce that moves no token. */
+  it("reports a cancel in the wallet with the hash of the cancel transaction", async () => {
+    const { client } = makePaymentClient(
+      { status: "success", transactionHash: REPLACEMENT_TX_HASH, logs: [], blockNumber: RECEIPT_BLOCK },
+      buildIdentityWallet(),
+      { reason: "cancelled" },
+    );
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
+      kind: "cancelled_in_wallet",
+      txHash: REPLACEMENT_TX_HASH,
+    });
+  });
+
+  /** A repriced transaction is the same transfer under a new hash, and its receipt holds the event. */
+  it("reports a repriced transfer as paid, with the hash of the mined transaction", async () => {
+    const { client } = makePaymentClient(buildPaidReceipt(REPLACEMENT_TX_HASH), buildIdentityWallet(), {
+      reason: "repriced",
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
+      kind: "paid",
+      txHash: REPLACEMENT_TX_HASH,
+      blockNumber: RECEIPT_BLOCK,
+    });
+  });
+
+  /** A reverted transfer is an outcome, not a rejection: the page shows it with the transaction. */
+  it("reports a reverted transfer", async () => {
+    const { client } = makePaymentClient({
+      status: "reverted",
+      transactionHash: OWNER_TX_HASH,
+      logs: [],
+      blockNumber: RECEIPT_BLOCK,
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({ kind: "reverted", txHash: OWNER_TX_HASH });
+  });
+
+  /** A receipt with no `transactionHash` field keeps the hash that the wallet returned. */
+  it("uses the submitted hash when the receipt names none", async () => {
+    const { client } = makePaymentClient({
+      status: "success",
+      logs: [buildTransferLog(USDC, EOA, PAYEE, AMOUNT)],
+      blockNumber: RECEIPT_BLOCK,
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
+      kind: "paid",
+      txHash: OWNER_TX_HASH,
+      blockNumber: RECEIPT_BLOCK,
+    });
+  });
+
+  /** A wallet rejection stays the wallet's own error, as in each other operation. */
+  it("rejects with the wallet's error when the payer rejects the request", async () => {
+    const wallet = buildIdentityWallet();
+    const walletError = new Error("User rejected the request.");
+    wallet.sendTransaction.mockRejectedValue(walletError);
+    const { client } = makePaymentClient(buildPaidReceipt(), wallet);
+    const onSubmitted = vi.fn();
+
+    await expect(client.sendErc20Payment({ ...PAYMENT, onSubmitted })).rejects.toBe(walletError);
+    expect(onSubmitted).not.toHaveBeenCalled();
+  });
+
+  /** Each stop reason ends the operation before the wallet is asked. */
+  it.each([
+    ["an aborted signal", buildIdentityWallet(), AbortSignal.abort(), "cancelled"],
+    ["a wallet on another chain", buildIdentityWallet(EOA, 137), undefined, "wallet_on_other_chain"],
+    ["a wallet on another account", buildIdentityWallet(PAYEE), undefined, "wallet_on_other_account"],
+  ] as const)("stops before the request for %s", async (_label, wallet, signal, reason) => {
+    const { client } = makePaymentClient(buildPaidReceipt(), wallet);
+    const onRequested = vi.fn();
+
+    const outcome = await client.sendErc20Payment({ ...PAYMENT, signal, onRequested });
+
+    expect(outcome).toEqual({ kind: "stopped_before_request", reason });
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(onRequested).not.toHaveBeenCalled();
+  });
+
+  /** A signal that aborts while the wallet answers the identity reads also stops the operation. */
+  it("stops when the signal aborts during the identity reads", async () => {
+    const controller = new AbortController();
+    const wallet = buildIdentityWallet();
+    wallet.getChainId.mockImplementation(async () => {
+      controller.abort();
+      return 31337;
+    });
+    const { client } = makePaymentClient(buildPaidReceipt(), wallet);
+
+    await expect(client.sendErc20Payment({ ...PAYMENT, signal: controller.signal })).resolves.toEqual({
+      kind: "stopped_before_request",
+      reason: "cancelled",
+    });
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** A wallet client that cannot say its account and chain cannot be checked, so the operation refuses it. */
+  it("refuses a wallet client with no identity readers", async () => {
+    const publicClient = buildFakeSafePublicClient();
+    const { client, wallet } = makeClient(publicClient, makeSpyRoutedFetch({}));
+
+    await expect(client.sendErc20Payment(PAYMENT)).rejects.toThrow(
+      "this wallet client cannot report its account and chain",
+    );
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** A thrown callback does not stop the payment. */
+  it("continues when a callback throws", async () => {
+    const { client } = makePaymentClient(buildPaidReceipt());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const outcome = await client.sendErc20Payment({
+      ...PAYMENT,
+      onRequested: () => {
+        throw new Error("requested callback");
+      },
+      onSubmitted: () => {
+        throw new Error("submitted callback");
+      },
+    });
+
+    expect(outcome.kind).toBe("paid");
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
   });
 });

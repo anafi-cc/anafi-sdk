@@ -50,6 +50,14 @@ import {
   type StageErc20AllowDslParams,
 } from "./erc20Allow";
 import {
+  buildErc20TransferCalldata,
+  logsHoldErc20Transfer,
+  type Erc20PaymentOutcome,
+  type OwnerRequestStopReason,
+  type SendErc20PaymentParams,
+  type TransactionLog,
+} from "./erc20Payment";
+import {
   canonicalNotificationEmail,
   NotificationEmailNotVerifiedError,
   notificationEmailCodeSiweMessage,
@@ -116,18 +124,29 @@ export interface SafeLegAddresses {
 
 /** The viem public-client methods used by the SDK. */
 export interface AnafiPublicClient extends AdapterPublicClient {
-  /** Resolves with the receipt of `hash` once this client's RPC returns it; rejects after `timeout` milliseconds. */
-  waitForTransactionReceipt(args: { hash: Hex; timeout?: number }): Promise<unknown>;
+  /**
+   * Resolves with the receipt of `hash` once this client's RPC returns it; rejects after `timeout` milliseconds.
+   * When the wallet replaced the transaction, it calls `onReplaced` and resolves with the receipt of the replacement.
+   */
+  waitForTransactionReceipt(args: {
+    hash: Hex;
+    timeout?: number;
+    onReplaced?: (replacement: unknown) => void;
+  }): Promise<unknown>;
   /** The native balance of `address` in wei. */
   getBalance(args: { address: Hex }): Promise<bigint>;
 }
 
-/** The wallet methods the SDK uses: signatures for writes and SIWE sign-ins, and the owner's own transactions. */
+/** The wallet methods the SDK uses: signatures for writes and SIWE sign-ins, the owner's own transactions, and the wallet's present account and chain. */
 export interface AnafiWalletClient {
   signTypedData(data: unknown): Promise<Hex>;
   signMessage(args: { account: Hex; message: string }): Promise<Hex>;
   /** Sends one transaction from `account`, the Safe owner's EOA or the ERC20Allow account, and returns its hash. */
   sendTransaction(args: { account: Hex; to: Hex; data: Hex }): Promise<Hex>;
+  /** The addresses that the wallet exposes now, the connected one first. `sendErc20Payment` refuses a wallet client without it. */
+  getAddresses?(): Promise<Hex[]>;
+  /** The id of the chain that the wallet is on now. `sendErc20Payment` refuses a wallet client without it. */
+  getChainId?(): Promise<number>;
 }
 
 /** Complete chain and transport configuration for one SDK client. */
@@ -504,6 +523,25 @@ export interface AnafiClient {
     onStep?: (token: Hex) => void;
     onConfirmed?: (confirmedBlock: bigint) => void;
   }): Promise<Erc20AllowOwnerTransactionsResult>;
+  /**
+   * Sends one ERC-20 `transfer` of `amount` base units of `token` from
+   * `payer` to `payee`, and answers what became of it. It is a plain
+   * transaction of the payer's own wallet: no adapter, no registry and no
+   * backend is in it.
+   *
+   * Before the wallet is asked, it checks that `signal` is not aborted, that
+   * the wallet is on this client's chain, and that its connected account is
+   * `payer`; each of these answers `stopped_before_request`. It rejects for a
+   * wallet client with no `getAddresses` or no `getChainId`.
+   *
+   * `paid` needs the token's `Transfer(payer, payee, amount)` event in the
+   * logs of the mined transaction. A successful receipt with no such event is
+   * `mined_without_transfer`, and a cancel in the wallet is
+   * `cancelled_in_wallet`. A rejection by the payer rejects with the wallet's
+   * own error. A receipt that does not arrive in time rejects too; the caller
+   * then holds the submitted hash from `onSubmitted`.
+   */
+  sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome>;
 }
 
 /** The validated success reply from the stage route. */
@@ -548,11 +586,12 @@ const SELF_FUNDED_REVOKE_HINT =
  */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
 
-/** The receipt fields that decide an owner-sent transaction's outcome, and the block it landed in. */
+/** The receipt fields that decide an owner-sent transaction's outcome: its status, its logs, its block, and the hash of the transaction that was mined. */
 interface OwnerTransactionReceipt {
   status: "success" | "reverted";
-  logs: { address: Hex; topics: Hex[] }[];
+  logs: TransactionLog[];
   blockNumber: bigint;
+  transactionHash: Hex;
 }
 
 /** Reads the block number of a receipt record, and throws on a missing or malformed one. */
@@ -562,7 +601,12 @@ function readReceiptBlockNumber(receipt: Record<string, unknown>, label: string)
   return receipt.blockNumber;
 }
 
-/** Reads the receipt that `publicClient` returned for `txHash`, rather than casting it. */
+/**
+ * Reads the receipt that `publicClient` returned for `txHash`, rather than
+ * casting it. A log with no `data` reads as `0x`. A receipt with no
+ * `transactionHash` keeps `txHash`; one that names a hash names the mined
+ * transaction, which differs from `txHash` after a replacement.
+ */
 function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransactionReceipt {
   const label = `receipt of ${txHash}`;
   const receipt = responseRecord(value, label);
@@ -574,9 +618,33 @@ function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransact
       throw new Error(`${label} log ${index}: invalid address`);
     if (!Array.isArray(log.topics) || !log.topics.every((topic) => typeof topic === "string" && isHex(topic)))
       throw new Error(`${label} log ${index}: invalid topics`);
-    return { address: log.address as Hex, topics: log.topics as Hex[] };
+    if (log.data !== undefined && (typeof log.data !== "string" || !isHex(log.data)))
+      throw new Error(`${label} log ${index}: invalid data`);
+    return { address: log.address as Hex, topics: log.topics as Hex[], data: (log.data as Hex | undefined) ?? "0x" };
   });
-  return { status: receipt.status, logs, blockNumber: readReceiptBlockNumber(receipt, label) };
+  let transactionHash = txHash;
+  if (receipt.transactionHash !== undefined) {
+    if (typeof receipt.transactionHash !== "string") throw new Error(`${label}: invalid transactionHash`);
+    assertBytes32Hex(receipt.transactionHash as Hex, `${label} transactionHash`);
+    transactionHash = receipt.transactionHash as Hex;
+  }
+  return { status: receipt.status, logs, blockNumber: readReceiptBlockNumber(receipt, label), transactionHash };
+}
+
+/** How a wallet replaced a pending owner transaction, in viem's 3 words. */
+type OwnerTransactionReplacementReason = "cancelled" | "replaced" | "repriced";
+
+/** Reads the reason of a replacement that `waitForTransactionReceipt` reported. An unreadable reason reads as `replaced`, the case that claims the least. */
+function readOwnerTransactionReplacementReason(replacement: unknown): OwnerTransactionReplacementReason {
+  const reason =
+    typeof replacement === "object" && replacement !== null ? (replacement as { reason?: unknown }).reason : undefined;
+  return reason === "cancelled" || reason === "repriced" ? reason : "replaced";
+}
+
+/** One owner transaction after it was mined: its receipt, and how the wallet replaced the submitted transaction, `null` when it did not. */
+interface MinedOwnerTransaction {
+  receipt: OwnerTransactionReceipt;
+  replacementReason: OwnerTransactionReplacementReason | null;
 }
 
 /**
@@ -717,6 +785,26 @@ function invokeSignedCallbackSafely(onSigned: (() => void) | undefined): void {
     onSigned();
   } catch (error) {
     console.warn("onSigned() threw; continuing the flow", error);
+  }
+}
+
+/** Gives `txHash`, the hash that the wallet returned, to `onSubmitted`; a thrown callback does not stop the flow. */
+function invokeSubmittedCallbackSafely(onSubmitted: ((txHash: Hex) => void) | undefined, txHash: Hex): void {
+  if (!onSubmitted) return;
+  try {
+    onSubmitted(txHash);
+  } catch (error) {
+    console.warn(`onSubmitted(${txHash}) threw; continuing the flow`, error);
+  }
+}
+
+/** Runs `onRequested` just before a wallet request; a thrown callback does not stop the flow. */
+function invokeRequestedCallbackSafely(onRequested: (() => void) | undefined): void {
+  if (!onRequested) return;
+  try {
+    onRequested();
+  } catch (error) {
+    console.warn("onRequested() threw; continuing the flow", error);
   }
 }
 
@@ -1102,6 +1190,33 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
+  /**
+   * Sends `data` to `to` from the owner's EOA, runs `onSubmitted` with the
+   * hash once the wallet returns it, and waits for the receipt of the
+   * transaction that is mined in its place in the nonce order. It does not
+   * judge the receipt: a reverted one and the receipt of a replacement
+   * resolve too.
+   */
+  async function sendOwnerTransactionAndAwaitReceipt(
+    eoa: Hex,
+    to: Hex,
+    data: Hex,
+    onSubmitted?: (txHash: Hex) => void,
+  ): Promise<MinedOwnerTransaction> {
+    const submittedTxHash = await cfg.walletClient.sendTransaction({ account: eoa, to, data });
+    invokeSubmittedCallbackSafely(onSubmitted, submittedTxHash);
+    const replacementReasons: OwnerTransactionReplacementReason[] = [];
+    const receipt = readOwnerTransactionReceipt(
+      await cfg.publicClient.waitForTransactionReceipt({
+        hash: submittedTxHash,
+        timeout: OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS,
+        onReplaced: (replacement) => replacementReasons.push(readOwnerTransactionReplacementReason(replacement)),
+      }),
+      submittedTxHash,
+    );
+    return { receipt, replacementReason: replacementReasons[replacementReasons.length - 1] ?? null };
+  }
+
   /** Sends `data` to `to` from the owner's EOA, runs `onSent` once the wallet returns the hash, and waits for a successful receipt. */
   async function sendOwnerTransaction(
     eoa: Hex,
@@ -1109,12 +1224,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     data: Hex,
     onSent?: () => void,
   ): Promise<{ txHash: Hex; receipt: OwnerTransactionReceipt }> {
-    const txHash = await cfg.walletClient.sendTransaction({ account: eoa, to, data });
-    invokeSignedCallbackSafely(onSent);
-    const receipt = readOwnerTransactionReceipt(
-      await cfg.publicClient.waitForTransactionReceipt({ hash: txHash, timeout: OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS }),
-      txHash,
+    const { receipt } = await sendOwnerTransactionAndAwaitReceipt(eoa, to, data, () =>
+      invokeSignedCallbackSafely(onSent),
     );
+    const txHash = receipt.transactionHash;
     if (receipt.status !== "success") throw new Error(`owner transaction ${txHash} reverted`);
     return { txHash, receipt };
   }
@@ -1546,6 +1659,46 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return { txHashes, confirmedBlock };
   }
 
+  /**
+   * Answers why an owner operation for `owner` must not ask the wallet now,
+   * or `null` when it can: the caller's signal is aborted, or the wallet is
+   * on another chain than this client, or its connected account is not
+   * `owner`. It throws for a wallet client with no identity readers.
+   */
+  async function readOwnerRequestStopReason(
+    owner: Hex,
+    signal: AbortSignal | undefined,
+  ): Promise<OwnerRequestStopReason | null> {
+    if (signal?.aborted) return "cancelled";
+    const wallet = cfg.walletClient;
+    if (wallet.getAddresses === undefined || wallet.getChainId === undefined)
+      throw new Error("this wallet client cannot report its account and chain, which a payment needs");
+    const [addresses, chainId] = await Promise.all([wallet.getAddresses(), wallet.getChainId()]);
+    if (signal?.aborted) return "cancelled";
+    if (chainId !== cfg.chainId) return "wallet_on_other_chain";
+    if (addresses.length === 0 || !sameAddress(addresses[0], owner)) return "wallet_on_other_account";
+    return null;
+  }
+
+  async function sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome> {
+    const stopReason = await readOwnerRequestStopReason(params.payer, params.signal);
+    if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
+    invokeRequestedCallbackSafely(params.onRequested);
+    const { receipt, replacementReason } = await sendOwnerTransactionAndAwaitReceipt(
+      params.payer,
+      params.token,
+      buildErc20TransferCalldata(params.payee, params.amount),
+      params.onSubmitted,
+    );
+    const txHash = receipt.transactionHash;
+    if (replacementReason === "cancelled") return { kind: "cancelled_in_wallet", txHash };
+    if (receipt.status !== "success") return { kind: "reverted", txHash };
+    const transfer = { token: params.token, from: params.payer, to: params.payee, amount: params.amount };
+    return logsHoldErc20Transfer(receipt.logs, transfer)
+      ? { kind: "paid", txHash, blockNumber: receipt.blockNumber }
+      : { kind: "mined_without_transfer", txHash };
+  }
+
   async function stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl> {
     assertErc20AllowAdapter(params.adapter);
     const tokens = readErc20AllowDocumentTokens(params.yaml, cfg.erc20s);
@@ -1801,5 +1954,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     clearErc20AllowCaps,
     approveErc20AllowTokens,
     revokeErc20Allowances,
+    sendErc20Payment,
   };
 }
