@@ -43,23 +43,33 @@ export type TenantLifecycle = "none" | "active" | "parked";
 
 /**
  * Why a tenant was parked (`core/common/src/tenant_status.rs`'s
- * `ParkedReason`): a later commit the engine refused, the adapter delisted by
- * the registry, the module disabled at the account's own door, the module
- * that an executor found off and the engine's own read confirmed off, or a
- * committed document that an engine update can no longer load at boot.
+ * `ParkedReason`). The Safe leg's reasons: a later commit the engine refused,
+ * the adapter delisted by the registry, the module disabled at the account's
+ * own door, the module that an executor found off and the engine's own read
+ * confirmed off, or a committed document that an engine update can no longer
+ * load at boot. The ERC20Allow leg's reasons: the owner's block on the
+ * adapter, a token allowance of 0, a token allowance below a redeem, a token
+ * cap with no room left in its period, or a redeem above the room of a token
+ * cap.
  */
 export type ParkedReason =
   | "commit_refused"
   | "adapter_removed"
   | "module_disabled"
   | "reported_disable"
-  | "dsl_unloadable_at_boot";
+  | "dsl_unloadable_at_boot"
+  | "delegation_blocked"
+  | "allowance_revoked"
+  | "allowance_too_low"
+  | "cap_exhausted"
+  | "cap_exceeded";
 
 /**
  * One account's tenant lifecycle as the engine reports it
- * (`core/common/src/tenant_status.rs`'s `TenantStatus`). Every field is always
- * present on the wire, `null` where it does not apply. The field order below is
- * Rust's declaration order — see {@link recoverResponseDigest}.
+ * (`core/common/src/tenant_status.rs`'s `TenantStatus`). The first four fields
+ * are always present on the wire, `null` where they do not apply;
+ * `parked_token` is present only when one token caused a park. The field order
+ * below is Rust's declaration order — see {@link recoverResponseDigest}.
  */
 export interface TenantStatus {
   /** Where the account stands. */
@@ -73,6 +83,11 @@ export interface TenantStatus {
   since_block: number | null;
   /** Why the tenant is parked; `null` in every other state. */
   reason: ParkedReason | null;
+  /** The token whose allowance or cap caused the park, `0x` hex, exactly as
+   * the reply spells it. The engine leaves the key out when no one token
+   * caused the park, and in every state but `parked`. Read it only after
+   * {@link assertRecoveredTenantValid}. */
+  parked_token?: string;
 }
 
 /**
@@ -201,14 +216,19 @@ function canonicalStateJson(state: RecoveredUserState): string {
   return `{"dsl":${state.dsl === null ? "null" : canonicalDslJson(state.dsl)}${grantPairField}${tenant}${verifiedNotificationEmailField}}`;
 }
 
-/** Serializes `TenantStatus` fields in Rust declaration order. */
+/**
+ * Serializes `TenantStatus` fields in Rust declaration order. `parked_token`
+ * goes last, and only when the reply carried it: serde skips a `None` token,
+ * so a reply without the key keeps the four-field form.
+ */
 function canonicalTenantJson(tenant: TenantStatus): string {
-  const fields: readonly [string, unknown][] = [
+  const fields: [string, unknown][] = [
     ["state", tenant.state],
     ["adapter", tenant.adapter],
     ["since_block", tenant.since_block],
     ["reason", tenant.reason],
   ];
+  if (tenant.parked_token !== undefined) fields.push(["parked_token", tenant.parked_token]);
   return `{${fields.map(([key, value]) => `${JSON.stringify(key)}:${canonicalJson(value)}`).join(",")}}`;
 }
 
@@ -289,18 +309,31 @@ const PARKED_REASONS: readonly ParkedReason[] = [
   "module_disabled",
   "reported_disable",
   "dsl_unloadable_at_boot",
+  "delegation_blocked",
+  "allowance_revoked",
+  "allowance_too_low",
+  "cap_exhausted",
+  "cap_exceeded",
 ];
 
 /**
  * Validates lifecycle fields only after their enclosing recovery reply's
  * engine signature has been verified. An absent tenant is an older engine's
- * unknown observation, not the `"none"` state.
+ * unknown observation, not the `"none"` state. A `parked_token` key is
+ * accepted only on a `parked` tenant, and only with an address.
  */
 export function assertRecoveredTenantValid(state: RecoveredUserState): void {
   if (state.tenant === undefined) return;
   const tenant = state.tenant as Partial<TenantStatus>;
   if (!TENANT_LIFECYCLES.includes(tenant.state as TenantLifecycle)) {
     throw new Error(`recover: tenant.state is not a recognised lifecycle: ${JSON.stringify(tenant.state)}`);
+  }
+  const parkedToken: unknown = tenant.parked_token;
+  if (
+    parkedToken !== undefined &&
+    (tenant.state !== "parked" || typeof parkedToken !== "string" || !isAddress(parkedToken, { strict: false }))
+  ) {
+    throw new Error("recover: tenant.parked_token must be absent or an address of a parked tenant");
   }
   if (tenant.state === "none") {
     if (tenant.adapter !== null || tenant.since_block !== null || tenant.reason !== null) {

@@ -113,6 +113,12 @@ export type RoutingToken =
   | "PAXGy"
   | "EURe";
 
+/** One ERC-20 of the chain: the symbol a document names and its contract. */
+export interface Erc20Token {
+  symbol: RoutingToken;
+  address: Hex;
+}
+
 /**
  * Sentinel for a transaction trigger with no range.
  *

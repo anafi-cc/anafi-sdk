@@ -41,5 +41,20 @@ export const ANAFI_SAFE_ADAPTER_ABI = parseAbi([
   "function admittedSafeSingletons(address singleton) view returns (bool)",
 ]);
 
+/** The ERC20Allow adapter's owner entries and the views of one account's delegation. */
+export const ANAFI_ERC20_ALLOW_ADAPTER_ABI = parseAbi([
+  "function setBlocked(bool blocked)",
+  "function setCaps((address token, uint256 limit, uint32 periodSeconds)[] entries)",
+  "function clearCaps(address[] tokens)",
+  "function isBlocked(address account) view returns (bool)",
+  "function capOf(address account, address token) view returns (bool isSet, uint256 limit, uint32 periodSeconds, uint256 spentInPeriod)",
+]);
+
+/** The ERC-20 approval entry and view that the ERC20Allow leg uses. */
+export const ERC20_APPROVAL_ABI = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+]);
+
 /** Safe MultiSend's single batch entry point. */
 export const SAFE_MULTI_SEND_ABI = parseAbi(["function multiSend(bytes transactions) payable"]);

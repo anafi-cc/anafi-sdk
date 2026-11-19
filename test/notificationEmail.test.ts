@@ -216,6 +216,7 @@ async function clientAnswering(replies: Record<NotificationEmailRoute, unknown>)
       dslRegistry: VECTOR_ACCOUNT,
     },
     delegationAdapters: { safe: ADAPTER },
+    erc20s: [],
     publicClient: makeStubPublicClientWithEngineKey(bytesToHex(enginePublicKey) as Hex),
     walletClient: {
       signTypedData: vi.fn(),

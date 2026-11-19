@@ -12,12 +12,12 @@ import type { Hex } from "./types";
  */
 
 /** Which delegation leg an account serves — `core/common`'s `AccountKind`. */
-export type AccountKind = "safe_module";
+export type AccountKind = "safe_module" | "erc20_allow";
 
 /** Where a discovery suggestion came from. Advisory provenance, not
  * authority: a derived address that may not exist yet reads very differently
  * from one a vendor index named. */
-export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_service";
+export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_service" | "connected_address";
 
 /** Whether a response lists everything the deployment would have offered, and
  * what stopped it when it does not.
@@ -95,12 +95,13 @@ const SERIALISED_COMPLETENESS_VALUES: readonly DiscoveryCompleteness[] = [
 ];
 
 /** The account kinds that the backend serialises. */
-const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["safe_module"];
+const SERIALISED_ACCOUNT_KINDS: readonly AccountKind[] = ["safe_module", "erc20_allow"];
 
 /** The suggestion sources that the backend serialises. */
 const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = [
   "predicted_safe",
   "safe_transaction_service",
+  "connected_address",
 ];
 
 /**

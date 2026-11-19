@@ -2,11 +2,15 @@ import { bytesToHex, encodeFunctionData, hexToBytes, isAddress, isHex, toEventSe
 import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "./abi";
 import {
   accountMatchesSafeAdapter,
+  classifyErc20AllowAccount as classifyErc20AllowAccountAtBlock,
+  delegationAdapterOfKind,
   isEmptyCode,
+  isServedErc20AllowAccountClass,
   readClassifiedAccountAdapter,
   readLiveConfiguredAdapters,
   type AdapterPublicClient,
   type DelegationAdapters,
+  type Erc20AllowAccountClass,
 } from "./adapters";
 import { readAtBlock, resolveReadBlock, type BlockReadOptions } from "./blockRead";
 import {
@@ -24,6 +28,27 @@ import {
   type SealedResponse,
 } from "./channel";
 import { assertBytes32Hex, dslCommitment, dslStagePayload, DslStaleParentError } from "./dsl";
+import {
+  buildErc20AllowClearCapsCalldata,
+  buildErc20AllowCommitTransaction,
+  buildErc20AllowSetBlockedCalldata,
+  buildErc20AllowSetCapsCalldata,
+  buildErc20ApproveCalldata,
+  ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS,
+  ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+  Erc20AllowNotLiveError,
+  type Erc20AllowSendTokenUnnamedError,
+  erc20AllowNotLiveReason,
+  readErc20AllowAllowances,
+  readErc20AllowDelegation as readErc20AllowDelegationAtBlock,
+  readErc20AllowDocumentTokens,
+  type Erc20AllowCapEntry,
+  type Erc20AllowCommitStep,
+  type Erc20AllowDelegation,
+  type Erc20AllowOwnerTransactionsResult,
+  type StagedErc20AllowDsl,
+  type StageErc20AllowDslParams,
+} from "./erc20Allow";
 import {
   canonicalNotificationEmail,
   NotificationEmailNotVerifiedError,
@@ -68,7 +93,7 @@ import {
   type SafeTransaction,
 } from "./safe";
 import { dslSealInfo, type SealedEnvelope } from "./seal";
-import { NETWORK_CHAIN_IDS, NETWORKS, type Hex, type Network, type OnChainDsl } from "./types";
+import { NETWORK_CHAIN_IDS, NETWORKS, type Erc20Token, type Hex, type Network, type OnChainDsl } from "./types";
 
 /** Framework contract addresses used independently of delegation adapters. */
 export interface AnafiClientAddresses {
@@ -101,7 +126,7 @@ export interface AnafiPublicClient extends AdapterPublicClient {
 export interface AnafiWalletClient {
   signTypedData(data: unknown): Promise<Hex>;
   signMessage(args: { account: Hex; message: string }): Promise<Hex>;
-  /** Sends one transaction from `account`, the Safe owner's EOA, and returns its hash. */
+  /** Sends one transaction from `account`, the Safe owner's EOA or the ERC20Allow account, and returns its hash. */
   sendTransaction(args: { account: Hex; to: Hex; data: Hex }): Promise<Hex>;
 }
 
@@ -115,6 +140,8 @@ export interface AnafiClientConfig {
   siweDomain?: string;
   addresses: AnafiClientAddresses;
   delegationAdapters: DelegationAdapters;
+  /** The chain's ERC-20 table: how the SDK maps the tokens of a document to contracts. */
+  erc20s: readonly Erc20Token[];
   publicClient: AnafiPublicClient;
   walletClient: AnafiWalletClient;
   /** The request implementation. Defaults to global `fetch`. */
@@ -226,7 +253,9 @@ export interface OnChainDslAtBlock {
  * backend pays for it (fees are off, or the account has a sponsor: see
  * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
  * otherwise. A relayed write passes through {@link waitForRelayedTransaction}
- * before it resolves. An owner-sent write resolves on its own receipt.
+ * before it resolves. An owner-sent write resolves on its own receipt. An
+ * owner operation of the ERC20Allow leg is never relayed: the account sends
+ * each one as a plain transaction, and no such method reads the sponsorship.
  *
  * A read that takes {@link BlockReadOptions} reads at its block under the
  * retry rule of {@link readAtBlock}; without them it reads as it always did.
@@ -244,6 +273,15 @@ export interface AnafiClient {
   isWalletDeployed(aa: Hex, options?: BlockReadOptions): Promise<boolean>;
   readLiveDelegationAdapters(options?: BlockReadOptions): Promise<DelegationAdapters>;
   readAccountAdapter(aa: Hex, options?: BlockReadOptions): Promise<Hex | null>;
+  /** Classifies `account` for the ERC20Allow leg, every read at one block: `options`' block, or the uncached tip. */
+  classifyErc20AllowAccount(account: Hex, options?: BlockReadOptions): Promise<Erc20AllowAccountClass>;
+  /** Reads the block switch of `account`, and the allowance and the cap of each of `tokens`, all at one block: `options`' block, or the uncached tip. */
+  readErc20AllowDelegation(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    options?: BlockReadOptions;
+  }): Promise<Erc20AllowDelegation>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
   /** Reads `commitments(aa)` as it stood at `at`'s block, once at a bare block:
    * `null` when the account had committed nothing by then. */
@@ -378,6 +416,94 @@ export interface AnafiClient {
      * A thrown callback does not stop the write. */
     onSigned?: () => void;
   }): Promise<DslCommitSubmitResult>;
+  /**
+   * Stages `yaml` for the ERC20Allow account `account` and opens the engine's
+   * sanity findings. Nothing prompts the wallet. Before the stage request it
+   * refuses an adapter that is not this chain's `erc20_allow` row, a send
+   * whose token it cannot read ({@link Erc20AllowSendTokenUnnamedError}), a
+   * document with no `global.fees_method`, and a token with no row in
+   * `erc20s`. Then, at one tip block, it refuses an adapter that the registry
+   * does not list, an account that the leg does not serve, a blocked owner
+   * and a full cap on a token of the document ({@link Erc20AllowNotLiveError}).
+   * A token with allowance 0 goes to `approvals`.
+   */
+  stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl>;
+  /**
+   * Commits `staged` from its account with plain transactions: it reads the
+   * allowance of each token of `staged.tokens` again, all at one tip block,
+   * sends `approve(adapter, max)` for each token with allowance 0 in that
+   * order, then the `commitDsl`. A token can need an approval that
+   * `staged.approvals` does not list, when the owner revoked it after the
+   * stage. Each transaction waits for its receipt before the next prompt.
+   * `onStep` runs before each prompt, `onSigned` after the wallet sends the
+   * commit and before its receipt wait, and `onConfirmed` with the block of
+   * each successful receipt, an approval that lands before a later failure
+   * included; a thrown callback does not stop the write. It refuses a staged
+   * document whose attestation has lapsed, before the first prompt and again
+   * before the commit prompt, and rejects on a reverted receipt.
+   */
+  commitStagedErc20AllowDsl(params: {
+    staged: StagedErc20AllowDsl;
+    onStep?: (step: Erc20AllowCommitStep) => void;
+    onSigned?: () => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<DslCommitSubmitResult>;
+  /**
+   * Sends `setBlocked(blocked)` from `account` to the adapter: one transaction
+   * for all tokens, the allowances untouched. `onConfirmed` gets the block of
+   * its successful receipt.
+   */
+  setErc20AllowBlocked(params: {
+    account: Hex;
+    adapter: Hex;
+    blocked: boolean;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult>;
+  /**
+   * Sends one `setCaps(entries)` from `account` to the adapter. Refuses an
+   * empty list and a window under {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}.
+   * `onConfirmed` gets the block of its successful receipt.
+   */
+  setErc20AllowCaps(params: {
+    account: Hex;
+    adapter: Hex;
+    entries: readonly Erc20AllowCapEntry[];
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult>;
+  /** Sends one `clearCaps(tokens)` from `account` to the adapter. Refuses an empty list. `onConfirmed` gets the block of its successful receipt. */
+  clearErc20AllowCaps(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult>;
+  /**
+   * Sends `approve(adapter, max)` from `account` to each of `tokens`, in
+   * order, with `onStep(token)` before each prompt. `onConfirmed` gets the
+   * block of each successful receipt as it arrives, also when a later
+   * transaction fails.
+   */
+  approveErc20AllowTokens(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    onStep?: (token: Hex) => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult>;
+  /**
+   * Reads the allowance of `account` to the adapter on each token of `erc20s`
+   * at one tip block, and sends `approve(adapter, 0)` to each token whose
+   * allowance is above 0, in table order, with `onStep(token)` before each
+   * prompt. `onConfirmed` gets the block of each successful receipt as it
+   * arrives, also when a later transaction fails. It needs no backend. With
+   * no such token it sends nothing.
+   */
+  revokeErc20Allowances(params: {
+    account: Hex;
+    adapter: Hex;
+    onStep?: (token: Hex) => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult>;
 }
 
 /** The validated success reply from the stage route. */
@@ -559,12 +685,29 @@ function readSafeOwnerExecResult(value: unknown): Omit<SafeOwnerExecResult, "con
   return { txHash: readResponseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
 }
 
+/** Gives `step` to `onStep`; a thrown callback does not stop the flow, and the warning names the step, an object step as its JSON. */
 function invokeStepCallbackSafely<Step>(onStep: ((step: Step) => void) | undefined, step: Step): void {
   if (!onStep) return;
   try {
     onStep(step);
   } catch (error) {
-    console.warn(`onStep(${String(step)}) threw; continuing the flow`, error);
+    console.warn(
+      `onStep(${typeof step === "object" && step !== null ? JSON.stringify(step) : String(step)}) threw; continuing the flow`,
+      error,
+    );
+  }
+}
+
+/** Gives `confirmedBlock`, the block of a successful receipt, to `onConfirmed`; a thrown callback does not stop the flow. */
+function invokeConfirmedCallbackSafely(
+  onConfirmed: ((confirmedBlock: bigint) => void) | undefined,
+  confirmedBlock: bigint,
+): void {
+  if (!onConfirmed) return;
+  try {
+    onConfirmed(confirmedBlock);
+  } catch (error) {
+    console.warn(`onConfirmed(${confirmedBlock}) threw; continuing the flow`, error);
   }
 }
 
@@ -689,14 +832,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return cfg.addresses.safe;
   }
 
-  async function isAdapterLive(adapter: Hex, options?: BlockReadOptions): Promise<boolean> {
-    const live = await readLiveDelegationAdapters(options);
-    return live.safe !== undefined && sameAddress(live.safe, adapter);
+  /** Whether `adapter` is this chain's configured row of `kind` and the registry lists it, read at `options`' block or the tip. */
+  async function isAdapterLive(adapter: Hex, kind: AccountKind, options?: BlockReadOptions): Promise<boolean> {
+    const live = delegationAdapterOfKind(await readLiveDelegationAdapters(options), kind);
+    return live !== undefined && sameAddress(live, adapter);
   }
 
-  async function assertAdapterLive(adapter: Hex, options?: BlockReadOptions): Promise<void> {
-    if (!(await isAdapterLive(adapter, options)))
-      throw new Error(`${adapter} is not the live configured safe_module adapter`);
+  /** Refuses `adapter` unless {@link isAdapterLive} holds for `kind`. */
+  async function assertAdapterLive(adapter: Hex, kind: AccountKind, options?: BlockReadOptions): Promise<void> {
+    if (!(await isAdapterLive(adapter, kind, options)))
+      throw new Error(`${adapter} is not the live configured ${kind} adapter`);
   }
 
   async function predictSafe(eoa: Hex): Promise<Hex> {
@@ -738,7 +883,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return {
       block: await resolveReadBlock(cfg.publicClient, writeBlock, { deadline }),
       deadline,
-      accountHasCode: true,
+      targetHasCode: true,
     };
   }
 
@@ -753,6 +898,34 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       configured: cfg.delegationAdapters,
       account: aa,
       options,
+    });
+  }
+
+  /** Classifies `account` for the ERC20Allow leg against this chain's configured rows, every read at one block: `options`' block, or the uncached tip. With no `erc20_allow` row it answers `"leg_not_live"` and reads nothing. */
+  async function classifyErc20AllowAccount(account: Hex, options?: BlockReadOptions): Promise<Erc20AllowAccountClass> {
+    if (cfg.delegationAdapters.erc20_allow === undefined) return "leg_not_live";
+    return classifyErc20AllowAccountAtBlock({
+      publicClient: cfg.publicClient,
+      registry: cfg.addresses.anafiRegistry,
+      configured: cfg.delegationAdapters,
+      account,
+      at: options ?? (await cfg.publicClient.getBlockNumber({ cacheTime: 0 })),
+    });
+  }
+
+  /** Reads the ERC20Allow delegation of `params.account` through this chain's public client, every read at one block: `options`' block, or the uncached tip. */
+  async function readErc20AllowDelegation(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    options?: BlockReadOptions;
+  }): Promise<Erc20AllowDelegation> {
+    return readErc20AllowDelegationAtBlock({
+      publicClient: cfg.publicClient,
+      adapter: params.adapter,
+      account: params.account,
+      tokens: params.tokens,
+      at: params.options ?? (await cfg.publicClient.getBlockNumber({ cacheTime: 0 })),
     });
   }
 
@@ -1180,7 +1353,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
     const [at] = await Promise.all([
       options ?? cfg.publicClient.getBlockNumber({ cacheTime: 0 }),
-      requireLive ? assertAdapterLive(adapter, options) : Promise.resolve(),
+      requireLive ? assertAdapterLive(adapter, "safe_module", options) : Promise.resolve(),
     ]);
     if (!(await accountMatchesSafeAdapter(cfg.publicClient, safe, adapter, at))) {
       throw new Error(`${safe} is not a Safe admitted by adapter ${adapter}`);
@@ -1204,7 +1377,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function disableSafeModule(params: { safe: Hex; eoa: Hex; adapter: Hex }): Promise<SafeOwnerExecResult> {
     await assertSafeAdapter(params.safe, params.adapter, false);
     const relayed = await isRevokeRelayed(params.safe, params.eoa);
-    if (relayed && !(await isAdapterLive(params.adapter))) {
+    if (relayed && !(await isAdapterLive(params.adapter, "safe_module"))) {
       throw new Error(
         `This deployment will not pay for the revoke because Safe adapter ${params.adapter} is not live. ${SELF_FUNDED_REVOKE_HINT}`,
       );
@@ -1293,6 +1466,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     };
   }
 
+  /** Refuses a staged document whose engine attestation has lapsed: a commit of it would revert. `method` names the caller in the text. */
+  function assertStagedAttestationNotLapsed(method: string, attestationValidUntilUnixSeconds: number): void {
+    if (attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000)) {
+      throw new Error(`${method}: the engine's attestation over this staged document has lapsed; stage it again`);
+    }
+  }
+
   async function commitStagedDsl({
     staged,
     onStep,
@@ -1302,9 +1482,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onStep?: (step: "safe") => void;
     onSigned?: () => void;
   }): Promise<DslCommitSubmitResult> {
-    if (staged.attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000)) {
-      throw new Error("commitStagedDsl: the engine's attestation over this staged document has lapsed; stage it again");
-    }
+    assertStagedAttestationNotLapsed("commitStagedDsl", staged.attestationValidUntilUnixSeconds);
     const commitLeg = buildSafeDslCommitLeg({
       dslRegistry: cfg.addresses.dslRegistry,
       adapter: staged.adapter,
@@ -1339,6 +1517,251 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     };
   }
 
+  /** Refuses `adapter` unless it is this chain's configured `erc20_allow` row. */
+  function assertErc20AllowAdapter(adapter: Hex): void {
+    const configured = delegationAdapterOfKind(cfg.delegationAdapters, "erc20_allow");
+    if (configured === undefined || !sameAddress(configured, adapter))
+      throw new Error(`${adapter} is not this chain's configured ERC20Allow adapter`);
+  }
+
+  /**
+   * Sends each of `transactions` from `account`, in order: each after its
+   * `announce` and after the receipt of the one before it. `onConfirmed` gets
+   * the block of each successful receipt as it arrives.
+   */
+  async function sendErc20AllowOwnerTransactions(
+    account: Hex,
+    transactions: readonly { to: Hex; data: Hex; announce?: () => void }[],
+    onConfirmed: ((confirmedBlock: bigint) => void) | undefined,
+  ): Promise<Erc20AllowOwnerTransactionsResult> {
+    const txHashes: Hex[] = [];
+    let confirmedBlock: bigint | null = null;
+    for (const transaction of transactions) {
+      transaction.announce?.();
+      const { txHash, receipt } = await sendOwnerTransaction(account, transaction.to, transaction.data);
+      txHashes.push(txHash);
+      confirmedBlock = receipt.blockNumber;
+      invokeConfirmedCallbackSafely(onConfirmed, receipt.blockNumber);
+    }
+    return { txHashes, confirmedBlock };
+  }
+
+  async function stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl> {
+    assertErc20AllowAdapter(params.adapter);
+    const tokens = readErc20AllowDocumentTokens(params.yaml, cfg.erc20s);
+    const tokenAddresses = tokens.map(({ address }) => address);
+    const [delegation, { sealed, secret }] = await Promise.all([
+      (async () => {
+        const at = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+        const [accountClass, delegationAtTip] = await Promise.all([
+          classifyErc20AllowAccountAtBlock({
+            publicClient: cfg.publicClient,
+            registry: cfg.addresses.anafiRegistry,
+            configured: cfg.delegationAdapters,
+            account: params.account,
+            at,
+          }),
+          readErc20AllowDelegationAtBlock({
+            publicClient: cfg.publicClient,
+            adapter: params.adapter,
+            account: params.account,
+            tokens: tokenAddresses,
+            at,
+          }),
+        ]);
+        // The adapter is the configured row, so the classifier's registry read is its live check.
+        if (accountClass === "leg_not_live")
+          throw new Error(`${params.adapter} is not the live configured erc20_allow adapter`);
+        if (!isServedErc20AllowAccountClass(accountClass))
+          throw new Error(`${params.account} is not an address the ERC20Allow leg serves`);
+        return delegationAtTip;
+      })(),
+      sealDsl(params.account, params.adapter, params.yaml, params.salt, params.parent),
+    ]);
+    // The commit's approvals lift each allowance of 0, but they cannot lift the block or make room in a cap.
+    const delegationAfterApprovals = {
+      ...delegation,
+      tokens: delegation.tokens.map((row) =>
+        row.allowance === 0n ? { ...row, allowance: ERC20_ALLOW_UNLIMITED_ALLOWANCE } : row,
+      ),
+    };
+    const notLiveReason = erc20AllowNotLiveReason(delegationAfterApprovals, tokenAddresses);
+    if (notLiveReason !== null) throw new Erc20AllowNotLiveError(notLiveReason);
+    const { reply, warnings } = await postDslStage(
+      params.account,
+      params.adapter,
+      params.yaml,
+      params.salt,
+      sealed,
+      secret,
+    );
+    return {
+      account: params.account,
+      adapter: params.adapter,
+      yaml: params.yaml,
+      salt: params.salt,
+      commitment: reply.commitment,
+      engineSig: reply.engineSig,
+      attestationValidUntilUnixSeconds: reply.attestationValidUntil,
+      warnings,
+      tokens,
+      approvals: tokens.filter(({ address }) =>
+        delegation.tokens.some((row) => sameAddress(row.token, address) && row.allowance === 0n),
+      ),
+    };
+  }
+
+  async function commitStagedErc20AllowDsl({
+    staged,
+    onStep,
+    onSigned,
+    onConfirmed,
+  }: {
+    staged: StagedErc20AllowDsl;
+    onStep?: (step: Erc20AllowCommitStep) => void;
+    onSigned?: () => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<DslCommitSubmitResult> {
+    assertErc20AllowAdapter(staged.adapter);
+    assertStagedAttestationNotLapsed("commitStagedErc20AllowDsl", staged.attestationValidUntilUnixSeconds);
+    // The owner can revoke or approve elsewhere after the stage, so the
+    // allowance of each token of tokens(D) is read again, all at one tip block.
+    const tokens = staged.tokens.map(({ address }) => address);
+    const at = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+    const allowances = await readErc20AllowAllowances({
+      publicClient: cfg.publicClient,
+      adapter: staged.adapter,
+      account: staged.account,
+      tokens,
+      at,
+    });
+    // The tip and allowance reads can wait on a slow node; no approval is asked for a lapsed attestation.
+    assertStagedAttestationNotLapsed("commitStagedErc20AllowDsl", staged.attestationValidUntilUnixSeconds);
+    for (const token of tokens.filter((_, index) => allowances[index] === 0n)) {
+      invokeStepCallbackSafely(onStep, { kind: "approve", token });
+      const { receipt } = await sendOwnerTransaction(
+        staged.account,
+        token,
+        buildErc20ApproveCalldata(staged.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+      );
+      invokeConfirmedCallbackSafely(onConfirmed, receipt.blockNumber);
+    }
+    // Each receipt wait and each prompt above can take minutes.
+    assertStagedAttestationNotLapsed("commitStagedErc20AllowDsl", staged.attestationValidUntilUnixSeconds);
+    const commit = buildErc20AllowCommitTransaction({
+      owner: staged.account,
+      dslRegistry: cfg.addresses.dslRegistry,
+      commitment: staged.commitment,
+      validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
+      engineSig: staged.engineSig,
+      adapter: staged.adapter,
+    });
+    invokeStepCallbackSafely(onStep, { kind: "commit" });
+    const { txHash, receipt } = await sendOwnerTransaction(commit.from, commit.to, commit.data, onSigned);
+    invokeConfirmedCallbackSafely(onConfirmed, receipt.blockNumber);
+    return { txHash, kind: "committed", confirmedBlock: receipt.blockNumber };
+  }
+
+  async function setErc20AllowBlocked(params: {
+    account: Hex;
+    adapter: Hex;
+    blocked: boolean;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult> {
+    assertErc20AllowAdapter(params.adapter);
+    return sendErc20AllowOwnerTransactions(
+      params.account,
+      [{ to: params.adapter, data: buildErc20AllowSetBlockedCalldata(params.blocked) }],
+      params.onConfirmed,
+    );
+  }
+
+  async function setErc20AllowCaps(params: {
+    account: Hex;
+    adapter: Hex;
+    entries: readonly Erc20AllowCapEntry[];
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult> {
+    assertErc20AllowAdapter(params.adapter);
+    if (params.entries.length === 0) throw new Error("setCaps needs at least one cap");
+    const shortWindow = params.entries.find((entry) => entry.periodSeconds < ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS);
+    if (shortWindow !== undefined) {
+      throw new Error(
+        `the cap of ${shortWindow.token} has a window of ${shortWindow.periodSeconds} seconds, under the minimum of ${ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS} seconds`,
+      );
+    }
+    return sendErc20AllowOwnerTransactions(
+      params.account,
+      [{ to: params.adapter, data: buildErc20AllowSetCapsCalldata(params.entries) }],
+      params.onConfirmed,
+    );
+  }
+
+  async function clearErc20AllowCaps(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult> {
+    assertErc20AllowAdapter(params.adapter);
+    if (params.tokens.length === 0) throw new Error("clearCaps needs at least one token");
+    return sendErc20AllowOwnerTransactions(
+      params.account,
+      [{ to: params.adapter, data: buildErc20AllowClearCapsCalldata(params.tokens) }],
+      params.onConfirmed,
+    );
+  }
+
+  async function approveErc20AllowTokens(params: {
+    account: Hex;
+    adapter: Hex;
+    tokens: readonly Hex[];
+    onStep?: (token: Hex) => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult> {
+    assertErc20AllowAdapter(params.adapter);
+    const calldata = buildErc20ApproveCalldata(params.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE);
+    return sendErc20AllowOwnerTransactions(
+      params.account,
+      params.tokens.map((token) => ({
+        to: token,
+        data: calldata,
+        announce: () => invokeStepCallbackSafely(params.onStep, token),
+      })),
+      params.onConfirmed,
+    );
+  }
+
+  async function revokeErc20Allowances(params: {
+    account: Hex;
+    adapter: Hex;
+    onStep?: (token: Hex) => void;
+    onConfirmed?: (confirmedBlock: bigint) => void;
+  }): Promise<Erc20AllowOwnerTransactionsResult> {
+    assertErc20AllowAdapter(params.adapter);
+    const tokens = cfg.erc20s.map(({ address }) => address);
+    const at = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+    const allowances = await readErc20AllowAllowances({
+      publicClient: cfg.publicClient,
+      adapter: params.adapter,
+      account: params.account,
+      tokens,
+      at,
+    });
+    const calldata = buildErc20ApproveCalldata(params.adapter, 0n);
+    return sendErc20AllowOwnerTransactions(
+      params.account,
+      tokens
+        .filter((_, index) => allowances[index] !== 0n)
+        .map((token) => ({
+          to: token,
+          data: calldata,
+          announce: () => invokeStepCallbackSafely(params.onStep, token),
+        })),
+      params.onConfirmed,
+    );
+  }
+
   return {
     readEngineEncKey,
     predictSafe,
@@ -1346,6 +1769,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     isWalletDeployed,
     readLiveDelegationAdapters,
     readAccountAdapter,
+    classifyErc20AllowAccount,
+    readErc20AllowDelegation,
     readDslCommitment,
     readDslCommitmentAtBlock,
     readEngineSyncedHeight,
@@ -1369,5 +1794,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       commitStagedDsl({ staged: await stageDsl({ ...params, write: "arm" }), onStep, onSigned }),
     commitDslFromSafe: async ({ onStep, onSigned, ...params }) =>
       commitStagedDsl({ staged: await stageDsl({ ...params, write: "update" }), onStep, onSigned }),
+    stageErc20AllowDsl,
+    commitStagedErc20AllowDsl,
+    setErc20AllowBlocked,
+    setErc20AllowCaps,
+    clearErc20AllowCaps,
+    approveErc20AllowTokens,
+    revokeErc20Allowances,
   };
 }

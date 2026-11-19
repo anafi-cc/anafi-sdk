@@ -5,10 +5,12 @@ import {
   buildRoutingDsl,
   buildSwapDsl,
   documentDestinations,
+  documentHasExchangeAction,
   documentHasOffRampAction,
   documentTransferFilterAddresses,
   documentHasNoRules,
   documentWithFeesMethod,
+  documentSendTokens,
   documentNotificationEmail,
   documentWithNotificationEmail,
   normalizeDocument,
@@ -407,6 +409,40 @@ describe("documentHasOffRampAction", () => {
   });
 });
 
+describe("documentHasExchangeAction", () => {
+  const SEND = '{type: send_one, to: "0x1111111111111111111111111111111111111111", value: "5 USDC"}';
+  /** A document of one rule `r` under an incoming USDC transfer with the actions `actions`, each one YAML flow map. */
+  const documentWithActions = (...actions: string[]) =>
+    `rules:\n  r:\n    trigger: {type: incoming_tx, value: "any USDC"}\n    actions:\n${actions.map((action) => `      - ${action}\n`).join("")}`;
+
+  /** The word inside a trigger field or a notify message is not an action, and the key order and the quotes of an action do not matter. */
+  it("reads only the type of an action", () => {
+    const trigger = `rules:\n  r:\n    trigger: {type: price_crossed, source: {type: exchange}}\n    actions:\n      - ${SEND}\n`;
+    expect(documentHasExchangeAction(trigger)).toBe(false);
+    expect(
+      documentHasExchangeAction(documentWithActions(`{type: notify, channel: email, message: "type: exchange"}`)),
+    ).toBe(false);
+    expect(documentHasExchangeAction(documentWithActions(SEND, `{to: WBTC, type: "exchange"}`))).toBe(true);
+  });
+
+  /** The second rule of a document is read as well as the first, in any indent. */
+  it("finds an exchange action in a later rule, in any layout", () => {
+    const yaml = `${documentWithActions(SEND)}  s:\n    trigger: {type: incoming_tx, value: "any USDC"}\n    actions:\n      - {type: exchange, from: USDC, to: WBTC, value: "1 USDC"}\n`;
+    expect(documentHasExchangeAction(yaml)).toBe(true);
+    expect(
+      documentHasExchangeAction(
+        "rules:\n    r:\n        trigger: {type: incoming_tx}\n        actions:\n            -   to: WBTC\n                type: exchange\n",
+      ),
+    ).toBe(true);
+  });
+
+  /** A document with no rules and a text that the normalizer refuses have no action to read. */
+  it("answers false for a document with no rules and for a refused text", () => {
+    expect(documentHasExchangeAction("rules: {}\n")).toBe(false);
+    expect(documentHasExchangeAction("rules: [unclosed")).toBe(false);
+  });
+});
+
 describe("documentWithNotificationEmail", () => {
   const RULES = [
     "rules:",
@@ -509,5 +545,128 @@ describe("documentNotificationEmail", () => {
     expect(documentNotificationEmail(`global:\n  notification_email:\n${RULES}`)).toBeNull();
     expect(documentNotificationEmail(`global:\n  notification_email: 5\n${RULES}`)).toBeNull();
     expect(documentNotificationEmail("rules: [unclosed")).toBeNull();
+  });
+});
+
+describe("documentSendTokens", () => {
+  const PAYEE = '"0x1111111111111111111111111111111111111111"';
+
+  /** One rule's indented entry under `rules:`, with `trigger` and `actions` as its indented text. */
+  const ruleEntry = (name: string, trigger: string, actions: string): string =>
+    `  ${name}:\n    trigger:\n${trigger}    actions:\n${actions}`;
+  /** A one-rule document with `trigger` and `actions` as its indented text. */
+  const ruleDocument = (name: string, trigger: string, actions: string): string =>
+    `rules:\n${ruleEntry(name, trigger, actions)}`;
+
+  /** The fee token comes from `fees_method`, and each literal send names its token once, in first-seen order. */
+  it("documentSendTokens reads the fee token and each literal send token", () => {
+    const yaml =
+      "global:\n  fees_method:\n    type: fixed_token\n    token: USDC\n" +
+      ruleDocument(
+        "pay_out",
+        "      type: incoming_tx\n",
+        `      - type: send_one\n        to: ${PAYEE}\n        value: "10 USDT0"\n` +
+          `      - type: send_batch\n        recipients:\n          - to: ${PAYEE}\n            value: "1 USDC"\n          - to: ${PAYEE}\n            value: "2 USDT0"\n`,
+      );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "named", feeToken: "USDC", sendTokens: ["USDT0", "USDC"] });
+  });
+
+  /** A share of the trigger value names the token of the `incoming_tx` range it sits under. */
+  it("documentSendTokens reads a share under an incoming_tx range", () => {
+    const yaml = ruleDocument(
+      "share",
+      '      type: incoming_tx\n      value: "10.. USDC"\n',
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "trigger.value * 50%"\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "named", feeToken: null, sendTokens: ["USDC"] });
+  });
+
+  /** The bare trigger value under an `incoming_tx` with no range names no token. */
+  it("documentSendTokens answers unnamed for trigger.value under a trigger with no range", () => {
+    const yaml = ruleDocument(
+      "forward_all",
+      "      type: incoming_tx\n",
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "trigger.value"\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "unnamed", rule: "forward_all" });
+  });
+
+  /** A share of the trigger value names the token of the `outgoing_tx` range it sits under, as the engine reads it. */
+  it("documentSendTokens reads a share under an outgoing_tx range", () => {
+    const yaml = ruleDocument(
+      "reimburse",
+      '      type: outgoing_tx\n      value: "0.. USDT0"\n',
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "trigger.value * 50%"\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "named", feeToken: null, sendTokens: ["USDT0"] });
+  });
+
+  /** The bare trigger value under an `outgoing_tx` with no range names no token. */
+  it("documentSendTokens answers unnamed for trigger.value under an outgoing_tx with no range", () => {
+    const yaml = ruleDocument(
+      "reimburse_all",
+      "      type: outgoing_tx\n",
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "trigger.value"\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "unnamed", rule: "reimburse_all" });
+  });
+
+  /** A value expression other than a literal or a share names no token, even when it holds a token word. */
+  it("documentSendTokens answers unnamed for a value expression it cannot read", () => {
+    const yaml = ruleDocument(
+      "capped",
+      '      type: incoming_tx\n      value: "0.. USDC"\n',
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "min(trigger.value, 10 USDC)"\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "unnamed", rule: "capped" });
+  });
+
+  /** A `notify` action is not a send, and a document with no `fees_method` has a null fee token. */
+  it("documentSendTokens ignores notify and reports a null fee token", () => {
+    const yaml = ruleDocument(
+      "with_notify",
+      "      type: incoming_tx\n",
+      `      - type: send_one\n        to: ${PAYEE}\n        value: "5 USDC.e"\n      - type: notify\n        channel: email\n        message: "Sent 5 USDT."\n`,
+    );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "named", feeToken: null, sendTokens: ["USDC.e"] });
+  });
+
+  /** Integer rule names keep document order: rule `10` comes before rule `2`, so its token is first. */
+  it("documentSendTokens lists send tokens in document order under integer rule names", () => {
+    const yaml =
+      "rules:\n" +
+      ruleEntry(
+        "10",
+        "      type: incoming_tx\n",
+        `      - type: send_one\n        to: ${PAYEE}\n        value: "1 USDT0"\n`,
+      ) +
+      ruleEntry(
+        "2",
+        "      type: incoming_tx\n",
+        `      - type: send_one\n        to: ${PAYEE}\n        value: "1 USDC"\n`,
+      );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "named", feeToken: null, sendTokens: ["USDT0", "USDC"] });
+  });
+
+  /** Integer rule names keep document order: the first unnamed send is in rule `10`, which comes before rule `2`. */
+  it("documentSendTokens answers the first unnamed rule in document order under integer rule names", () => {
+    const yaml =
+      "rules:\n" +
+      ruleEntry(
+        "10",
+        "      type: incoming_tx\n",
+        `      - type: send_one\n        to: ${PAYEE}\n        value: "min(trigger.value, 10 USDC)"\n`,
+      ) +
+      ruleEntry(
+        "2",
+        "      type: incoming_tx\n",
+        `      - type: send_one\n        to: ${PAYEE}\n        value: "trigger.value"\n`,
+      );
+    expect(documentSendTokens(yaml)).toEqual({ kind: "unnamed", rule: "10" });
+  });
+
+  /** A text that the normal layout refuses is unreadable, not a document with no sends. */
+  it("documentSendTokens answers unreadable for a text the normalizer refuses", () => {
+    expect(documentSendTokens("rules: [unclosed")).toEqual({ kind: "unreadable" });
   });
 });

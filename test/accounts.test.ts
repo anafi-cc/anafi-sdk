@@ -148,6 +148,44 @@ describe("discoverAccounts — the rows are read, not cast", () => {
   });
 });
 
+describe("discoverAccounts — the ERC20Allow row", () => {
+  /** The row the backend reports for the connected address on the ERC20Allow leg. */
+  const CONNECTED_ADDRESS_ROW: AccountSuggestion = {
+    network: "anvil",
+    address: `0x${"ee".repeat(20)}`,
+    kind: "erc20_allow",
+    source: "connected_address",
+    deployed: false,
+  };
+
+  /** A discovery row of the ERC20Allow kind keeps each of its fields, and the answer keeps its completeness. */
+  it("reads an erc20_allow row that names the connected address", async () => {
+    const body = { suggestions: [CONNECTED_ADDRESS_ROW], completeness: "every_source_consulted" };
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
+    expect(answer).toEqual({ suggestions: [CONNECTED_ADDRESS_ROW], completeness: "every_source_consulted" });
+  });
+
+  /** A connected address with an EIP-7702 pointer keeps `deployed: true`. */
+  it("keeps deployed true for an EIP-7702 wallet row", async () => {
+    const body = {
+      suggestions: [{ ...CONNECTED_ADDRESS_ROW, deployed: true }],
+      completeness: "every_source_consulted",
+    };
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
+    expect(answer.suggestions.map((row) => row.deployed)).toEqual([true]);
+  });
+
+  /** A kind outside the serialised set still drops its row and marks the answer as not exhaustive. */
+  it("still drops a row whose kind is outside the serialised set", async () => {
+    const body = {
+      suggestions: [{ ...CONNECTED_ADDRESS_ROW, kind: "direct" }],
+      completeness: "every_source_consulted",
+    };
+    const answer = await discoverAccounts("http://backend", EOA, makeStubFetchAnswering(body));
+    expect(answer).toEqual({ suggestions: [], completeness: UNRECOGNIZED_COMPLETENESS });
+  });
+});
+
 /** Returns `count` well-formed account suggestions with distinct addresses. */
 function distinctRows(count: number): AccountSuggestion[] {
   return Array.from({ length: count }, (_, n) => ({

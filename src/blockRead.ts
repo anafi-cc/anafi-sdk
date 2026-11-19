@@ -8,7 +8,7 @@
  * chain's answer: a node below the block answers with a JSON-RPC error, which
  * {@link readAtBlock} asks again until its deadline. Some proxies answer an
  * empty value in place of the error; that answer counts as "behind" only where
- * the caller knows the account has code at the block.
+ * the caller knows the read's target has code at the block.
  */
 import type { AdapterPublicClient } from "./adapters";
 
@@ -24,10 +24,12 @@ export interface BlockReadOptions {
   /** Stops the retries when it aborts. */
   signal?: AbortSignal;
   /**
-   * Whether a write or an earlier read proved code at the account at or below
-   * `block`. Only then is an empty answer read as a node behind `block`.
+   * Whether the read's target is known to have code at or below `block`: an
+   * account that a write or an earlier read proved code at, or a deployed
+   * contract that the read calls. Only then is an empty answer read as a node
+   * behind `block`.
    */
-  accountHasCode?: boolean;
+  targetHasCode?: boolean;
 }
 
 /** The wait after the first failed attempt; each later wait doubles it, up to {@link MAX_RETRY_BACKOFF_MS}. */
@@ -66,7 +68,7 @@ export async function resolveReadBlock(
  *
  * With {@link BlockReadOptions} it applies the retry rule: after an answer
  * that is a JSON-RPC error, or an empty answer (`isEmptyAnswer`, or viem's
- * zero-data error) where `accountHasCode` holds, it waits a backoff and asks
+ * zero-data error) where `targetHasCode` holds, it waits a backoff and asks
  * again. No attempt starts at or after the deadline or after the signal
  * aborted, and an attempt still pending then, or answering later, ends the
  * read: it stops with the last failure, or with the deadline or the abort
@@ -79,7 +81,7 @@ export async function readAtBlock<Answer>(
   isEmptyAnswer?: (answer: Answer) => boolean,
 ): Promise<Answer> {
   if (at === undefined || typeof at === "bigint") return read(at);
-  const { block, deadline, signal, accountHasCode = false } = at;
+  const { block, deadline, signal, targetHasCode = false } = at;
   const what = `the read at block ${block}`;
   let lastFailure: unknown;
   let backoffMs = FIRST_RETRY_BACKOFF_MS;
@@ -90,13 +92,13 @@ export async function readAtBlock<Answer>(
       attempt = await settleWithinBounds(read(block), at);
     } catch (error) {
       const failure = classifyPinnedReadFailure(error);
-      if (failure === "final" || (failure === "empty" && !accountHasCode)) throw error;
+      if (failure === "final" || (failure === "empty" && !targetHasCode)) throw error;
       lastFailure = error;
     }
     if (attempt !== null) {
       if (!attempt.inTime) throw lastFailure ?? boundsStopReason(at, what);
-      if (!(accountHasCode && isEmptyAnswer?.(attempt.value))) return attempt.value;
-      lastFailure = new Error(`the node answered empty at block ${block}, where the account has code`);
+      if (!(targetHasCode && isEmptyAnswer?.(attempt.value))) return attempt.value;
+      lastFailure = new Error(`the node answered empty at block ${block}, where the target has code`);
     }
     const waitMs = Math.min(backoffMs, deadline - Date.now());
     if (waitMs <= 0) throw lastFailure;

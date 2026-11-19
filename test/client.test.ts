@@ -18,6 +18,18 @@ import { SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
+  buildErc20AllowClearCapsCalldata,
+  buildErc20AllowCommitTransaction,
+  buildErc20AllowSetBlockedCalldata,
+  buildErc20AllowSetCapsCalldata,
+  buildErc20ApproveCalldata,
+  ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+  Erc20AllowNotLiveError,
+  Erc20AllowSendTokenUnnamedError,
+  type Erc20AllowCommitStep,
+  type StagedErc20AllowDsl,
+} from "../src/erc20Allow";
+import {
   buildSafeEnableModuleLeg,
   predictSafeAddress,
   SAFE_OPERATION_CALL,
@@ -25,7 +37,8 @@ import {
   safeSetupInitializer,
 } from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
-import type { Hex } from "../src/types";
+import type { Erc20Token, Hex } from "../src/types";
+import type { DelegationAdapters } from "../src/adapters";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
 import { BackendRequestError, DslStageRefusedError } from "../src/backendErrors";
 import { openRequestAndSealReply } from "./channelHarness";
@@ -39,6 +52,7 @@ const REGISTRY = `0x${"11".repeat(20)}` as Hex;
 const DSL_REGISTRY = `0x${"12".repeat(20)}` as Hex;
 const SAFE_ADAPTER = `0x${"21".repeat(20)}` as Hex;
 const OTHER_ADAPTER = `0x${"22".repeat(20)}` as Hex;
+const ERC20_ALLOW_ADAPTER = `0x${"23".repeat(20)}` as Hex;
 const SINGLETON = `0x${"31".repeat(20)}` as Hex;
 const SINGLETON_L2 = `0x${"34".repeat(20)}` as Hex;
 const TO_L2_SETUP = `0x${"35".repeat(20)}` as Hex;
@@ -68,6 +82,13 @@ const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,u
 const FEES_OFF_SPONSORSHIP = { feesOn: false, sponsored: false };
 /** The sponsorship read of an account with no sponsor while fees are on. */
 const UNSPONSORED_WITH_FEES_ON = { "/sponsorship": { feesOn: true, sponsored: false } };
+const USDC = `0x${"c1".repeat(20)}` as Hex;
+const USDT0 = `0x${"c2".repeat(20)}` as Hex;
+/** The chain's ERC-20 table that every test client gets. */
+const ERC20_TABLE: readonly Erc20Token[] = [
+  { symbol: "USDC", address: USDC },
+  { symbol: "USDT0", address: USDT0 },
+];
 
 /** Holds one async test dependency until the scenario explicitly releases it. */
 function buildPromiseBarrier<T>() {
@@ -195,6 +216,7 @@ function makeClient(
     signMessage: vi.fn(),
     sendTransaction: vi.fn().mockResolvedValue(OWNER_TX_HASH),
   },
+  delegationAdapters: DelegationAdapters = { safe: SAFE_ADAPTER },
 ) {
   return {
     client: createAnafiClient({
@@ -213,7 +235,8 @@ function makeClient(
           multiSend: MULTI_SEND,
         },
       },
-      delegationAdapters: { safe: SAFE_ADAPTER },
+      delegationAdapters,
+      erc20s: ERC20_TABLE,
       publicClient,
       walletClient: wallet,
       fetchImpl,
@@ -427,6 +450,74 @@ describe("Safe sponsored orchestration", () => {
       /deployment will not pay for the revoke.*Safe itself.*wallet UI/,
     );
     expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  /** The arm of a Safe refuses an adapter that is not the live Safe row, and the error names the kind. */
+  it("armSafe still refuses an adapter that is not the live Safe row", async () => {
+    const { client, wallet } = makeClient(
+      buildFakeSafePublicClient({ liveAdapters: [OTHER_ADAPTER], moduleEnabled: false }),
+      makeSpyRoutedFetch({}),
+    );
+    await expect(
+      client.armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null }),
+    ).rejects.toThrow(`${SAFE_ADAPTER} is not the live configured safe_module adapter`);
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The client classifier reads the registry and the code at the block that `options` names. */
+  it("classifyErc20AllowAccount reads at the given block", async () => {
+    const publicClient = buildFakeSafePublicClient({
+      liveAdapters: [SAFE_ADAPTER, ERC20_ALLOW_ADAPTER],
+      deployed: false,
+    });
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), undefined, {
+      safe: SAFE_ADAPTER,
+      erc20_allow: ERC20_ALLOW_ADAPTER,
+    });
+    await expect(client.classifyErc20AllowAccount(EOA, { block: 7n, deadline: Date.now() + 20_000 })).resolves.toBe(
+      "no_code",
+    );
+    const readBlocks = [
+      ...vi.mocked(publicClient.readContract).mock.calls.map(([call]) => call.blockNumber),
+      ...vi.mocked(publicClient.getCode).mock.calls.map(([call]) => call.blockNumber),
+    ];
+    expect(readBlocks).toEqual([7n, 7n]);
+  });
+
+  /** A chain with no erc20_allow row answers at once: discovery on it costs no block read and no other read. */
+  it("classifyErc20AllowAccount reads nothing when no erc20_allow row is configured", async () => {
+    const publicClient = buildFakeSafePublicClient();
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), undefined, { safe: SAFE_ADAPTER });
+    await expect(client.classifyErc20AllowAccount(EOA)).resolves.toBe("leg_not_live");
+    expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(publicClient.readContract).not.toHaveBeenCalled();
+    expect(publicClient.getCode).not.toHaveBeenCalled();
+  });
+
+  /** With no options the client reads the tip once, uncached, and pins every delegation read there. */
+  it("readErc20AllowDelegation reads at the uncached tip without options", async () => {
+    const publicClient = buildFakeSafePublicClient();
+    vi.mocked(publicClient.readContract).mockImplementation(async ({ functionName }) => {
+      if (functionName === "isBlocked") return false;
+      if (functionName === "allowance") return 5n;
+      if (functionName === "capOf") return [false, 0n, 0, 0n];
+      throw new Error(`unexpected read ${functionName}`);
+    });
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), undefined, {
+      safe: SAFE_ADAPTER,
+      erc20_allow: ERC20_ALLOW_ADAPTER,
+    });
+    const token = `0x${"36".repeat(20)}` as Hex;
+    await expect(
+      client.readErc20AllowDelegation({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [token] }),
+    ).resolves.toEqual({
+      blocked: false,
+      tokens: [{ token, allowance: 5n, cap: null }],
+      block: 10n,
+    });
+    expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
+    expect(vi.mocked(publicClient.readContract).mock.calls.map(([call]) => call.blockNumber)).toEqual([10n, 10n, 10n]);
   });
 
   it("predicts the Safe of the configured release, its L2 pair included", async () => {
@@ -714,6 +805,19 @@ describe("staging before signing", () => {
     expect(relayedSafeCallTarget(relayed)).toBe(DSL_REGISTRY);
   });
 
+  /** The arm of a Safe stays one owner-signed Safe transaction: one typed-data prompt and no plain transaction. */
+  it("armSafe still raises exactly one Safe prompt", async () => {
+    const { client, wallet, relayed } = await stagingClient(false);
+
+    await expect(
+      client.armSafe({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER, yaml: EMPTY_RULES_YAML, salt: SALT, parent: null }),
+    ).resolves.toMatchObject({ kind: "committed" });
+
+    expect(wallet.signTypedData).toHaveBeenCalledOnce();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(relayedSafeCallTarget(relayed)).toBe(MULTI_SEND);
+  });
+
   it("refuses to stage an update for a Safe that has not enabled the adapter", async () => {
     const { client } = await stagingClient(false);
     await expect(
@@ -861,7 +965,7 @@ describe("staging before signing", () => {
       await expect(absent.isWalletDeployed(SAFE, pinned)).resolves.toBe(false);
 
       const behind = makeClient(nodeAnswering([null, SAFE_RUNTIME]), makeSpyRoutedFetch({})).client;
-      const reading = behind.isWalletDeployed(SAFE, { ...pinned, accountHasCode: true });
+      const reading = behind.isWalletDeployed(SAFE, { ...pinned, targetHasCode: true });
       await vi.advanceTimersByTimeAsync(5_000);
       await expect(reading).resolves.toBe(true);
     } finally {
@@ -1397,5 +1501,669 @@ describe("who pays for an owner operation", () => {
       /sponsorship/,
     );
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("ERC20Allow owner operations", () => {
+  const PAYEE = '"0x1111111111111111111111111111111111111111"';
+  /** Contract code that is not an EIP-7702 pointer. */
+  const CONTRACT_CODE = "0x6080604052" as Hex;
+  const STAGE_URL = `http://backend/api/wallets/${EOA}/dsl/commit/stage`;
+
+  /** A one-rule document that sends `sendValue` on each incoming transfer, with `feeToken` as its `fees_method` unless it is `null`. */
+  function erc20AllowDocument(sendValue: string, feeToken: string | null): string {
+    const global = feeToken === null ? "" : `global:\n  fees_method:\n    type: fixed_token\n    token: ${feeToken}\n`;
+    return `${global}rules:\n  pay_out:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: ${PAYEE}\n        value: "${sendValue}"\n`;
+  }
+  /** A document that sends USDT0 and pays its fee in USDC. */
+  const USDT0_SEND_USDC_FEE = erc20AllowDocument("10 USDT0", "USDC");
+
+  /** What a test may change about the chain of an ERC20Allow account. */
+  interface FakeErc20AllowChainOptions {
+    /** The code at the account; none by default. */
+    accountCode?: Hex;
+    /** What `isBlocked(account)` answers; false by default. */
+    blocked?: boolean;
+    /** The allowance of each token to the adapter; 0 for a token with no entry. A test may change it between two calls. */
+    allowances?: Map<Hex, bigint>;
+    /** The `capOf` answer of each token; no cap for a token with no entry. */
+    caps?: Map<Hex, [boolean, bigint, number, bigint]>;
+  }
+
+  /**
+   * A chain that lists both adapters, where the account, its block switch,
+   * its allowances and its caps are as `options` set them. Its tip moves one
+   * block at each uncached `getBlockNumber`, from 10, so two tip reads in one
+   * operation give two blocks; `readBlocks` lists the block of each read of
+   * the registry list, the delegation and the code, in call order.
+   */
+  function buildFakeErc20AllowPublicClient(
+    options: FakeErc20AllowChainOptions = {},
+  ): AnafiPublicClient & { readBlocks: (bigint | undefined)[] } {
+    const {
+      accountCode,
+      blocked = false,
+      allowances = new Map<Hex, bigint>(),
+      caps = new Map<Hex, [boolean, bigint, number, bigint]>(),
+    } = options;
+    const readBlocks: (bigint | undefined)[] = [];
+    let tip = 9n;
+    return {
+      ...buildFakeSafePublicClient(),
+      readBlocks,
+      getBlockNumber: vi.fn(async () => {
+        tip += 1n;
+        return tip;
+      }),
+      readContract: vi.fn(async ({ address, functionName, args, blockNumber }) => {
+        if (functionName === "engineEncKey") return `0x${"11".repeat(32)}`;
+        readBlocks.push(blockNumber);
+        if (functionName === "delegationAdapters") return [SAFE_ADAPTER, ERC20_ALLOW_ADAPTER];
+        if (functionName === "isBlocked") return blocked;
+        if (functionName === "allowance") return allowances.get(address) ?? 0n;
+        if (functionName === "capOf") return caps.get(args?.[1] as Hex) ?? [false, 0n, 0, 0n];
+        throw new Error(`unexpected read ${address}.${functionName}`);
+      }),
+      getCode: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => {
+        readBlocks.push(blockNumber);
+        return accountCode;
+      }),
+      waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", logs: [], blockNumber: RECEIPT_BLOCK }),
+    };
+  }
+
+  /** A wallet that logs each transaction prompt into `events` as `send <to>`, and answers it with {@link OWNER_TX_HASH}. */
+  function buildLoggingWallet(events: string[]) {
+    return {
+      signTypedData: vi.fn().mockResolvedValue(OWNER_SIG),
+      signMessage: vi.fn(),
+      sendTransaction: vi.fn(async ({ to }: { account: Hex; to: Hex; data: Hex }) => {
+        events.push(`send ${to}`);
+        return OWNER_TX_HASH;
+      }),
+    };
+  }
+
+  /** A client with both adapters configured over the chain of `chain`, whose engine stages `stagedYaml` when it is given. */
+  function makeErc20AllowClient(chain: FakeErc20AllowChainOptions = {}, stagedYaml?: string, events: string[] = []) {
+    const routes =
+      stagedYaml === undefined
+        ? {}
+        : {
+            "/dsl/commit/stage": {
+              adapter: ERC20_ALLOW_ADAPTER,
+              commitment: dslCommitment(SALT, stagedYaml),
+              engineSig: ENGINE_SIG,
+              dslVersion: 1,
+              attestationValidUntil: Math.floor(Date.now() / 1000) + 600,
+            },
+          };
+    const fetchImpl = makeSpyRoutedFetch(routes);
+    const publicClient = buildFakeErc20AllowPublicClient(chain);
+    const { client, wallet } = makeClient(publicClient, fetchImpl, buildLoggingWallet(events), {
+      safe: SAFE_ADAPTER,
+      erc20_allow: ERC20_ALLOW_ADAPTER,
+    });
+    return { client, wallet, fetchImpl, publicClient };
+  }
+
+  /** The stage parameters of `yaml` for {@link EOA}, built on no document. */
+  function stageParams(yaml: string, adapter: Hex = ERC20_ALLOW_ADAPTER) {
+    return { account: EOA, adapter, yaml, salt: SALT, parent: null };
+  }
+
+  /** The URLs that `fetchImpl` was called with, in order. */
+  function fetchedUrls(fetchImpl: typeof fetch): string[] {
+    return vi.mocked(fetchImpl).mock.calls.map(([url]) => String(url));
+  }
+
+  /** The rejection of `operation`, so a test can read its class and its fields. */
+  async function rejectionOf(operation: Promise<unknown>): Promise<unknown> {
+    return operation.then(
+      () => {
+        throw new Error("the operation resolved");
+      },
+      (error: unknown) => error,
+    );
+  }
+
+  /** Every operation of this kind, with the adapter it names. */
+  const ERC20_ALLOW_OPERATIONS = {
+    stageErc20AllowDsl: (client: AnafiClient, adapter: Hex) =>
+      client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE, adapter)),
+    commitStagedErc20AllowDsl: (client: AnafiClient, adapter: Hex) => {
+      const staged: StagedErc20AllowDsl = {
+        account: EOA,
+        adapter,
+        yaml: USDT0_SEND_USDC_FEE,
+        salt: SALT,
+        commitment: dslCommitment(SALT, USDT0_SEND_USDC_FEE),
+        engineSig: ENGINE_SIG,
+        attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) + 600,
+        warnings: [],
+        tokens: [{ symbol: "USDT0", address: USDT0 }],
+        approvals: [],
+      };
+      return client.commitStagedErc20AllowDsl({ staged });
+    },
+    setErc20AllowBlocked: (client: AnafiClient, adapter: Hex) =>
+      client.setErc20AllowBlocked({ account: EOA, adapter, blocked: true }),
+    setErc20AllowCaps: (client: AnafiClient, adapter: Hex) =>
+      client.setErc20AllowCaps({ account: EOA, adapter, entries: [{ token: USDC, limit: 1n, periodSeconds: 3600 }] }),
+    clearErc20AllowCaps: (client: AnafiClient, adapter: Hex) =>
+      client.clearErc20AllowCaps({ account: EOA, adapter, tokens: [USDC] }),
+    approveErc20AllowTokens: (client: AnafiClient, adapter: Hex) =>
+      client.approveErc20AllowTokens({ account: EOA, adapter, tokens: [USDC] }),
+    revokeErc20Allowances: (client: AnafiClient, adapter: Hex) =>
+      client.revokeErc20Allowances({ account: EOA, adapter }),
+  };
+
+  /** Each operation refuses an adapter that is not this chain's `erc20_allow` row, before any read, request or prompt. */
+  it.each(Object.keys(ERC20_ALLOW_OPERATIONS) as (keyof typeof ERC20_ALLOW_OPERATIONS)[])(
+    "%s refuses an adapter that is not the configured erc20_allow row",
+    async (operation) => {
+      const { client, wallet, fetchImpl } = makeErc20AllowClient(
+        { allowances: new Map([[USDC, 5n]]) },
+        USDT0_SEND_USDC_FEE,
+      );
+      await expect(ERC20_ALLOW_OPERATIONS[operation](client, SAFE_ADAPTER)).rejects.toThrow(
+        `${SAFE_ADAPTER} is not this chain's configured ERC20Allow adapter`,
+      );
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    },
+  );
+
+  /** A send of the bare trigger value under a trigger with no range names no token, so the stage refuses it with the rule. */
+  it("stageErc20AllowDsl refuses a send whose token the document does not name", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    const error = await rejectionOf(
+      client.stageErc20AllowDsl(stageParams(erc20AllowDocument("trigger.value", "USDC"))),
+    );
+    expect(error).toBeInstanceOf(Erc20AllowSendTokenUnnamedError);
+    expect(error).toMatchObject({ rule: "pay_out" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** A document of this kind pays its fee in an ERC-20, so it must name one. */
+  it("stageErc20AllowDsl refuses a document without fees_method", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    await expect(client.stageErc20AllowDsl(stageParams(erc20AllowDocument("10 USDT0", null)))).rejects.toThrow(
+      "an ERC20Allow document needs global.fees_method",
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** The native coin has no row in the chain's ERC-20 table. */
+  it("stageErc20AllowDsl refuses a native send", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    await expect(client.stageErc20AllowDsl(stageParams(erc20AllowDocument("1 ETH", "USDC")))).rejects.toThrow(
+      "ETH has no ERC-20 contract on this chain",
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** An address with contract code that is not an EIP-7702 pointer is not served, and the stage posts nothing. */
+  it("stageErc20AllowDsl refuses an account with contract code", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      {
+        accountCode: CONTRACT_CODE,
+        allowances: new Map([
+          [USDC, 5n],
+          [USDT0, 5n],
+        ]),
+      },
+      USDT0_SEND_USDC_FEE,
+    );
+    await expect(client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE))).rejects.toThrow(
+      `${EOA} is not an address the ERC20Allow leg serves`,
+    );
+    expect(postedBodies(fetchImpl)).toEqual([]);
+  });
+
+  /** A blocked owner gets the reason before the stage request. */
+  it("stageErc20AllowDsl refuses while the owner is blocked", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      {
+        blocked: true,
+        allowances: new Map([
+          [USDC, 5n],
+          [USDT0, 5n],
+        ]),
+      },
+      USDT0_SEND_USDC_FEE,
+    );
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE)));
+    expect(error).toBeInstanceOf(Erc20AllowNotLiveError);
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "blocked" });
+    expect(postedBodies(fetchImpl)).toEqual([]);
+  });
+
+  /** A cap with no room on a token of the document refuses the stage, with that token. */
+  it("stageErc20AllowDsl refuses while a cap of a document token has no room", async () => {
+    const caps = new Map<Hex, [boolean, bigint, number, bigint]>([[USDT0, [true, 10n, 3600, 10n]]]);
+    const { client, fetchImpl } = makeErc20AllowClient(
+      {
+        caps,
+        allowances: new Map([
+          [USDC, 5n],
+          [USDT0, 5n],
+        ]),
+      },
+      USDT0_SEND_USDC_FEE,
+    );
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE)));
+    expect(error).toBeInstanceOf(Erc20AllowNotLiveError);
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "cap_exhausted", token: USDT0 });
+    expect(postedBodies(fetchImpl)).toEqual([]);
+  });
+
+  /** An approval cannot make room in a full cap, so a full cap refuses the stage also on a token with allowance 0. */
+  it("stageErc20AllowDsl refuses a full cap on a token that the commit would approve", async () => {
+    const caps = new Map<Hex, [boolean, bigint, number, bigint]>([[USDC, [true, 10n, 3600, 10n]]]);
+    const { client } = makeErc20AllowClient({ caps, allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE)));
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "cap_exhausted", token: USDC });
+  });
+
+  /** The send token comes first and the new fee token last; only the token with allowance 0 needs an approval, and no sponsorship is read. */
+  it("stageErc20AllowDsl lists only the tokens with allowance 0 as approvals", async () => {
+    const { client, wallet, fetchImpl } = makeErc20AllowClient(
+      { allowances: new Map([[USDT0, 5n]]) },
+      USDT0_SEND_USDC_FEE,
+    );
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    expect(staged.tokens).toEqual([
+      { symbol: "USDT0", address: USDT0 },
+      { symbol: "USDC", address: USDC },
+    ]);
+    expect(staged.approvals).toEqual([{ symbol: "USDC", address: USDC }]);
+    expect(staged).toMatchObject({
+      account: EOA,
+      adapter: ERC20_ALLOW_ADAPTER,
+      commitment: dslCommitment(SALT, USDT0_SEND_USDC_FEE),
+      engineSig: ENGINE_SIG,
+      warnings: [],
+    });
+    expect(fetchedUrls(fetchImpl)).toEqual([STAGE_URL]);
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The stage reads the tip one time, uncached, and pins the registry, code and delegation reads at that one block. */
+  it("stageErc20AllowDsl reads the account and the delegation at one uncached tip block", async () => {
+    const { client, publicClient } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
+    expect(publicClient.readBlocks.length).toBeGreaterThan(0);
+    expect(new Set(publicClient.readBlocks)).toEqual(new Set([10n]));
+  });
+
+  /** The approval lands before the commit, each from the account; `onSigned` follows the commit prompt only, `onConfirmed` follows each receipt, and nothing is relayed. */
+  it("commitStagedErc20AllowDsl approves each approval with the unlimited amount, then commits, all from the account", async () => {
+    const events: string[] = [];
+    const { client, wallet, fetchImpl } = makeErc20AllowClient(
+      { allowances: new Map([[USDT0, 5n]]) },
+      USDT0_SEND_USDC_FEE,
+      events,
+    );
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    const onStep = (step: Erc20AllowCommitStep) =>
+      events.push(step.kind === "approve" ? `approve ${step.token}` : "commit");
+    const onConfirmed = (confirmedBlock: bigint) => events.push(`confirmed ${confirmedBlock}`);
+
+    await expect(
+      client.commitStagedErc20AllowDsl({ staged, onStep, onSigned: () => events.push("signed"), onConfirmed }),
+    ).resolves.toEqual({
+      txHash: OWNER_TX_HASH,
+      kind: "committed",
+      confirmedBlock: RECEIPT_BLOCK,
+    });
+
+    const commit = buildErc20AllowCommitTransaction({
+      owner: EOA,
+      dslRegistry: DSL_REGISTRY,
+      commitment: staged.commitment,
+      validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
+      engineSig: ENGINE_SIG,
+      adapter: ERC20_ALLOW_ADAPTER,
+    });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [
+        {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+      [{ account: EOA, to: DSL_REGISTRY, data: commit.data }],
+    ]);
+    expect(events).toEqual([
+      `approve ${USDC}`,
+      `send ${USDC}`,
+      `confirmed ${RECEIPT_BLOCK}`,
+      "commit",
+      `send ${DSL_REGISTRY}`,
+      "signed",
+      `confirmed ${RECEIPT_BLOCK}`,
+    ]);
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+    expect(fetchedUrls(fetchImpl)).toEqual([STAGE_URL]);
+  });
+
+  /** The commit reads each allowance again, and a token that the owner approved since the stage needs no prompt. */
+  it("commitStagedErc20AllowDsl sends no approve for a token whose allowance rose after the stage", async () => {
+    const allowances = new Map([[USDT0, 5n]]);
+    const { client, wallet } = makeErc20AllowClient({ allowances }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    allowances.set(USDC, 7n);
+    const steps: Erc20AllowCommitStep[] = [];
+
+    await client.commitStagedErc20AllowDsl({ staged, onStep: (step) => steps.push(step) });
+
+    expect(wallet.sendTransaction.mock.calls.map(([call]) => call.to)).toEqual([DSL_REGISTRY]);
+    expect(steps).toEqual([{ kind: "commit" }]);
+  });
+
+  /** A token that the owner revoked after the stage is approved again before the commit, so the commit does not fail admission. */
+  it("commitStagedErc20AllowDsl approves a token whose allowance fell to 0 after the stage", async () => {
+    const allowances = new Map([
+      [USDT0, 5n],
+      [USDC, 5n],
+    ]);
+    const { client, wallet } = makeErc20AllowClient({ allowances }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    expect(staged.approvals).toEqual([]);
+    allowances.set(USDT0, 0n);
+    const steps: Erc20AllowCommitStep[] = [];
+
+    await client.commitStagedErc20AllowDsl({ staged, onStep: (step) => steps.push(step) });
+
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [
+        {
+          account: EOA,
+          to: USDT0,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+      [expect.objectContaining({ to: DSL_REGISTRY })],
+    ]);
+    expect(steps).toEqual([{ kind: "approve", token: USDT0 }, { kind: "commit" }]);
+  });
+
+  /** The commit reads the tip one time, uncached, and reads the allowance of every token of tokens(D) at that block. */
+  it("commitStagedErc20AllowDsl reads every allowance at one uncached tip block", async () => {
+    const { client, publicClient } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    vi.mocked(publicClient.getBlockNumber).mockClear();
+    publicClient.readBlocks.length = 0;
+
+    await client.commitStagedErc20AllowDsl({ staged });
+
+    expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
+    expect(publicClient.readBlocks).toEqual([11n, 11n]);
+  });
+
+  /** A thrown step callback does not stop the commit, and the warning names the object step by its JSON. */
+  it("commitStagedErc20AllowDsl names an object step in the warning of a thrown callback", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { client, wallet } = makeErc20AllowClient(
+      {
+        allowances: new Map([
+          [USDT0, 5n],
+          [USDC, 5n],
+        ]),
+      },
+      USDT0_SEND_USDC_FEE,
+    );
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    const thrown = new Error("callback failed");
+
+    await client.commitStagedErc20AllowDsl({
+      staged,
+      onStep: () => {
+        throw thrown;
+      },
+    });
+
+    expect(wallet.sendTransaction).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([['onStep({"kind":"commit"}) threw; continuing the flow', thrown]]);
+  });
+
+  /** An approval that landed before the owner refused the commit prompt still reaches `onConfirmed`, and the commit rejects. */
+  it("commitStagedErc20AllowDsl reports the landed approval when the commit prompt fails", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    wallet.sendTransaction
+      .mockResolvedValueOnce(OWNER_TX_HASH)
+      .mockRejectedValueOnce(new Error("User rejected the request."));
+    const onConfirmed = vi.fn();
+
+    await expect(client.commitStagedErc20AllowDsl({ staged, onConfirmed })).rejects.toThrow(
+      "User rejected the request.",
+    );
+
+    expect(wallet.sendTransaction.mock.calls.map(([call]) => call.to)).toEqual([USDC, DSL_REGISTRY]);
+    expect(onConfirmed.mock.calls).toEqual([[RECEIPT_BLOCK]]);
+  });
+
+  /** A lapsed attestation is refused before any prompt, and the text names the method. */
+  it("commitStagedErc20AllowDsl refuses a lapsed attestation", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    await expect(
+      client.commitStagedErc20AllowDsl({
+        staged: { ...staged, attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) - 1 },
+      }),
+    ).rejects.toThrow(
+      "commitStagedErc20AllowDsl: the engine's attestation over this staged document has lapsed; stage it again",
+    );
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** An attestation that lapses while the tip and allowance reads wait is refused before the first approval prompt. */
+  it("commitStagedErc20AllowDsl refuses an attestation that lapsed during its reads", async () => {
+    const { client, wallet, publicClient } = makeErc20AllowClient(
+      { allowances: new Map([[USDT0, 5n]]) },
+      USDT0_SEND_USDC_FEE,
+    );
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    vi.mocked(publicClient.getBlockNumber).mockImplementationOnce(async () => {
+      vi.setSystemTime((staged.attestationValidUntilUnixSeconds + 1) * 1000);
+      return 11n;
+    });
+    try {
+      await expect(client.commitStagedErc20AllowDsl({ staged })).rejects.toThrow(
+        "commitStagedErc20AllowDsl: the engine's attestation over this staged document has lapsed; stage it again",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** An attestation that lapses while an approval waits is refused before the commit prompt, so no commit reverts on chain. */
+  it("commitStagedErc20AllowDsl refuses an attestation that lapsed during the approvals", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    wallet.sendTransaction.mockImplementationOnce(async () => {
+      vi.setSystemTime((staged.attestationValidUntilUnixSeconds + 1) * 1000);
+      return OWNER_TX_HASH;
+    });
+    try {
+      await expect(client.commitStagedErc20AllowDsl({ staged })).rejects.toThrow(
+        "commitStagedErc20AllowDsl: the engine's attestation over this staged document has lapsed; stage it again",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(wallet.sendTransaction.mock.calls.map(([call]) => call.to)).toEqual([USDC]);
+  });
+
+  /** Caps on several tokens go to the adapter as one transaction from the account. */
+  it("setErc20AllowCaps sends one setCaps transaction for several tokens", async () => {
+    const { client, wallet, fetchImpl } = makeErc20AllowClient();
+    const entries = [
+      { token: USDC, limit: 100n, periodSeconds: 86_400 },
+      { token: USDT0, limit: 50n, periodSeconds: 3600 },
+    ];
+    await expect(client.setErc20AllowCaps({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, entries })).resolves.toEqual({
+      txHashes: [OWNER_TX_HASH],
+      confirmedBlock: RECEIPT_BLOCK,
+    });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: ERC20_ALLOW_ADAPTER, data: buildErc20AllowSetCapsCalldata(entries) }],
+    ]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** A window under the adapter's minimum is refused before the prompt, and so is an empty list. */
+  it("setErc20AllowCaps refuses a period under one hour", async () => {
+    const { client, wallet } = makeErc20AllowClient();
+    await expect(
+      client.setErc20AllowCaps({
+        account: EOA,
+        adapter: ERC20_ALLOW_ADAPTER,
+        entries: [{ token: USDC, limit: 100n, periodSeconds: 3599 }],
+      }),
+    ).rejects.toThrow(/3599 seconds/);
+    await expect(client.setErc20AllowCaps({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, entries: [] })).rejects.toThrow(
+      /at least one/,
+    );
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The block switch is one transaction from the account to the adapter. */
+  it("setErc20AllowBlocked sends setBlocked to the adapter from the account", async () => {
+    const { client, wallet, fetchImpl } = makeErc20AllowClient();
+    const onConfirmed = vi.fn();
+    await expect(
+      client.setErc20AllowBlocked({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, blocked: true, onConfirmed }),
+    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+    expect(onConfirmed.mock.calls).toEqual([[RECEIPT_BLOCK]]);
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: ERC20_ALLOW_ADAPTER, data: buildErc20AllowSetBlockedCalldata(true) }],
+    ]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** The caps of several tokens clear in one transaction, and an empty list is refused before the prompt. */
+  it("clearErc20AllowCaps sends one clearCaps transaction", async () => {
+    const { client, wallet } = makeErc20AllowClient();
+    await expect(
+      client.clearErc20AllowCaps({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [] }),
+    ).rejects.toThrow(/at least one/);
+    await expect(
+      client.clearErc20AllowCaps({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC, USDT0] }),
+    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: ERC20_ALLOW_ADAPTER, data: buildErc20AllowClearCapsCalldata([USDC, USDT0]) }],
+    ]);
+  });
+
+  /** Each token gets its own unlimited approval, in order, each announced before its prompt. */
+  it("approveErc20AllowTokens approves each token with the unlimited amount", async () => {
+    const events: string[] = [];
+    const { client, wallet } = makeErc20AllowClient({}, undefined, events);
+    await expect(
+      client.approveErc20AllowTokens({
+        account: EOA,
+        adapter: ERC20_ALLOW_ADAPTER,
+        tokens: [USDC, USDT0],
+        onStep: (token) => events.push(`approve ${token}`),
+      }),
+    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH, OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+    const unlimited = buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE);
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: USDC, data: unlimited }],
+      [{ account: EOA, to: USDT0, data: unlimited }],
+    ]);
+    expect(events).toEqual([`approve ${USDC}`, `send ${USDC}`, `approve ${USDT0}`, `send ${USDT0}`]);
+  });
+
+  /** An approval that landed before a later prompt failed still reaches `onConfirmed`. */
+  it("approveErc20AllowTokens reports the landed approval when a later prompt fails", async () => {
+    const { client, wallet } = makeErc20AllowClient();
+    wallet.sendTransaction
+      .mockResolvedValueOnce(OWNER_TX_HASH)
+      .mockRejectedValueOnce(new Error("User rejected the request."));
+    const onConfirmed = vi.fn();
+
+    await expect(
+      client.approveErc20AllowTokens({
+        account: EOA,
+        adapter: ERC20_ALLOW_ADAPTER,
+        tokens: [USDC, USDT0],
+        onConfirmed,
+      }),
+    ).rejects.toThrow("User rejected the request.");
+
+    expect(onConfirmed.mock.calls).toEqual([[RECEIPT_BLOCK]]);
+  });
+
+  /** The revoke reads the whole token table and zeroes only the allowances that are above 0, with no backend. */
+  it("revokeErc20Allowances sets each nonzero allowance to 0 and leaves the others", async () => {
+    const events: string[] = [];
+    const { client, wallet, fetchImpl } = makeErc20AllowClient(
+      { allowances: new Map([[USDC, 5n]]) },
+      undefined,
+      events,
+    );
+    await expect(
+      client.revokeErc20Allowances({
+        account: EOA,
+        adapter: ERC20_ALLOW_ADAPTER,
+        onStep: (token) => events.push(`revoke ${token}`),
+      }),
+    ).resolves.toEqual({
+      txHashes: [OWNER_TX_HASH],
+      confirmedBlock: RECEIPT_BLOCK,
+    });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: USDC, data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, 0n) }],
+    ]);
+    expect(events).toEqual([`revoke ${USDC}`, `send ${USDC}`]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** A revoke that landed on one token before the prompt of the next failed still reaches `onConfirmed`. */
+  it("revokeErc20Allowances reports the landed revoke when a later prompt fails", async () => {
+    const { client, wallet } = makeErc20AllowClient({
+      allowances: new Map([
+        [USDC, 5n],
+        [USDT0, 5n],
+      ]),
+    });
+    wallet.sendTransaction
+      .mockResolvedValueOnce(OWNER_TX_HASH)
+      .mockRejectedValueOnce(new Error("User rejected the request."));
+    const onConfirmed = vi.fn();
+
+    await expect(
+      client.revokeErc20Allowances({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, onConfirmed }),
+    ).rejects.toThrow("User rejected the request.");
+
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(2);
+    expect(onConfirmed.mock.calls).toEqual([[RECEIPT_BLOCK]]);
+  });
+
+  /** With no allowance on any token there is nothing to revoke, and no prompt. */
+  it("revokeErc20Allowances sends nothing when no token has an allowance", async () => {
+    const { client, wallet, fetchImpl } = makeErc20AllowClient();
+    await expect(client.revokeErc20Allowances({ account: EOA, adapter: ERC20_ALLOW_ADAPTER })).resolves.toEqual({
+      txHashes: [],
+      confirmedBlock: null,
+    });
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** The revoke reads the tip one time, uncached, and reads the allowance of every token of the table at that block. */
+  it("revokeErc20Allowances reads every allowance at one uncached tip block", async () => {
+    const { client, publicClient } = makeErc20AllowClient({ allowances: new Map([[USDC, 5n]]) });
+    await client.revokeErc20Allowances({ account: EOA, adapter: ERC20_ALLOW_ADAPTER });
+    expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
+    expect(publicClient.readBlocks.length).toBeGreaterThan(1);
+    expect(new Set(publicClient.readBlocks)).toEqual(new Set([10n]));
   });
 });

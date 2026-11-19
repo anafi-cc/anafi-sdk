@@ -113,26 +113,26 @@ describe("readAtBlock under the retry rule", () => {
     ]);
   });
 
-  it("asks again after an empty answer only where the account is known to have code", async () => {
+  it("asks again after an empty answer only where the target is known to have code", async () => {
     const unknownCode = buildScriptedNodeClient(["0x", NONCE_ANSWER]);
     await expect(readAtBlock(pinnedAt(), unknownCode.readNonce)).rejects.toThrow(/returned no data/);
     expect(unknownCode.calledBlocks).toHaveLength(1);
 
     const knownCode = buildScriptedNodeClient(["0x", NONCE_ANSWER]);
-    const reading = readAtBlock(pinnedAt({ accountHasCode: true }), knownCode.readNonce);
+    const reading = readAtBlock(pinnedAt({ targetHasCode: true }), knownCode.readNonce);
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(reading).resolves.toBe(7n);
     expect(knownCode.calledBlocks).toHaveLength(2);
   });
 
-  it("asks again after an empty answer the caller names, only where the account is known to have code", async () => {
+  it("asks again after an empty answer the caller names, only where the target is known to have code", async () => {
     const answers = [undefined, "0x6001" as Hex];
     const readCode = vi.fn(async () => answers.shift());
     const isEmptyCode = (code: Hex | undefined) => code === undefined;
     await expect(readAtBlock(pinnedAt(), readCode, isEmptyCode)).resolves.toBeUndefined();
 
     answers.unshift(undefined);
-    const reading = readAtBlock(pinnedAt({ accountHasCode: true }), readCode, isEmptyCode);
+    const reading = readAtBlock(pinnedAt({ targetHasCode: true }), readCode, isEmptyCode);
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(reading).resolves.toBe("0x6001");
   });
@@ -224,7 +224,7 @@ describe("readAtBlock under the retry rule", () => {
       },
       NONCE_ANSWER,
     ]);
-    await expect(readAtBlock(pinnedAt({ accountHasCode: true }), node.readNonce)).rejects.toThrow(/NotOwner/);
+    await expect(readAtBlock(pinnedAt({ targetHasCode: true }), node.readNonce)).rejects.toThrow(/NotOwner/);
     expect(node.calledBlocks).toHaveLength(1);
   });
 });

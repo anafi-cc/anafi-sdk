@@ -271,12 +271,12 @@ export function documentTransferFilterAddresses(yaml: string): TransferFilterAdd
 }
 
 /**
- * Whether any rule of the document has an `off_ramp` action — an item of a
- * rule's `actions` list whose `type` is `off_ramp`. Read off the parsed tree,
- * so the word inside a string, such as a `notify` message, is not an action.
- * `false` for a text `normalizeDocument` refuses.
+ * Whether any rule of the document has an action of type `actionType` — an
+ * item of a rule's `actions` list whose `type` is that value. Read off the
+ * parsed tree, so the word inside a string, such as a `notify` message, is
+ * not an action. `false` for a text `normalizeDocument` refuses.
  */
-export function documentHasOffRampAction(yaml: string): boolean {
+function documentHasActionOfType(yaml: string, actionType: string): boolean {
   const normal = normalizeDocument(yaml);
   if (!normal.ok) return false;
   const rules = (parseNormalTextValue(normal.text) as { rules?: unknown } | null)?.rules;
@@ -285,9 +285,106 @@ export function documentHasOffRampAction(yaml: string): boolean {
     const actions = (rule as { actions?: unknown } | null)?.actions;
     return (
       Array.isArray(actions) &&
-      actions.some((action: unknown) => (action as { type?: unknown } | null)?.type === "off_ramp")
+      actions.some((action: unknown) => (action as { type?: unknown } | null)?.type === actionType)
     );
   });
+}
+
+/**
+ * Whether any rule of the document has an `off_ramp` action — an item of a
+ * rule's `actions` list whose `type` is `off_ramp`. Read off the parsed tree,
+ * so the word inside a string, such as a `notify` message, is not an action.
+ * `false` for a text `normalizeDocument` refuses.
+ */
+export function documentHasOffRampAction(yaml: string): boolean {
+  return documentHasActionOfType(yaml, "off_ramp");
+}
+
+/**
+ * Whether any rule of the document has an `exchange` action — an item of a
+ * rule's `actions` list whose `type` is `exchange`. Read off the parsed tree,
+ * so the word inside a trigger field or a `notify` message is not an action.
+ * `false` for a text `normalizeDocument` refuses.
+ */
+export function documentHasExchangeAction(yaml: string): boolean {
+  return documentHasActionOfType(yaml, "exchange");
+}
+
+/** The tokens that the sends of a document name, read off its normal layout. */
+export type DocumentSendTokens =
+  /** Each send names its token: the fixed fee token, if any, and each send token one time, in first-seen order. */
+  | { kind: "named"; feeToken: RoutingToken | null; sendTokens: RoutingToken[] }
+  /** The first send, in document order, whose value names no token, and the rule that holds it. */
+  | { kind: "unnamed"; rule: string }
+  /** A text that `normalizeDocument` refuses. */
+  | { kind: "unreadable" };
+
+/** A decimal amount: digits, then an optional fraction. */
+const SEND_AMOUNT_DECIMAL = "[0-9]+(?:\\.[0-9]+)?";
+/** A literal send value `"<amount> <symbol>"`; the group is the symbol. */
+const LITERAL_SEND_VALUE = new RegExp(`^${SEND_AMOUNT_DECIMAL} (\\S+)$`);
+/** The send value `"trigger.value"`, or the share `"trigger.value * <amount>%"`. */
+const TRIGGER_SHARE_SEND_VALUE = new RegExp(`^trigger\\.value(?: \\* ${SEND_AMOUNT_DECIMAL}%)?$`);
+
+/** The last word of an `incoming_tx` or `outgoing_tx` trigger's `value` range, or `null` for another trigger or one with no range. */
+function transferTriggerRangeSymbol(trigger: unknown): string | null {
+  const fields = trigger as { type?: unknown; value?: unknown } | null;
+  if ((fields?.type !== "incoming_tx" && fields?.type !== "outgoing_tx") || typeof fields.value !== "string")
+    return null;
+  const words = fields.value.trim().split(/\s+/);
+  return words[words.length - 1];
+}
+
+/** The symbol that one send value names: a literal's own symbol, `rangeSymbol` for the trigger value and its share, else `null`. */
+function sendValueSymbol(value: unknown, rangeSymbol: string | null): string | null {
+  if (typeof value !== "string") return null;
+  const literal = LITERAL_SEND_VALUE.exec(value);
+  if (literal !== null) return literal[1];
+  return TRIGGER_SHARE_SEND_VALUE.test(value) ? rangeSymbol : null;
+}
+
+/** The send values of one action: a `send_one`'s `value`, each `send_batch` row's `value`, or `null` for another action type. */
+function sendValuesOfAction(action: unknown): unknown[] | null {
+  const fields = action as { type?: unknown; value?: unknown; recipients?: unknown } | null;
+  if (fields?.type === "send_one") return [fields.value];
+  if (fields?.type !== "send_batch") return null;
+  // A batch with no list of rows names no token, so it reads as one value that is not a string.
+  return Array.isArray(fields.recipients)
+    ? fields.recipients.map((row: unknown) => (row as { value?: unknown } | null)?.value)
+    : [undefined];
+}
+
+/**
+ * Reads the tokens that the sends of `yaml` name, rule by rule in document
+ * order, which an integer rule name does not change. A `send_one`'s `value`
+ * and each `send_batch` row's `value` is read: a literal `"<amount> <TOKEN>"`
+ * names `TOKEN`, and `"trigger.value"` or `"trigger.value * <n>%"` names the
+ * token at the end of the `value` range of the rule's `incoming_tx` or
+ * `outgoing_tx` trigger. The first value that names no {@link RoutingToken}
+ * answers `unnamed` with its rule. Other action types are not read.
+ */
+export function documentSendTokens(yaml: string): DocumentSendTokens {
+  const document = splitDocument(yaml);
+  if (document === null) return { kind: "unreadable" };
+  const sendTokens: RoutingToken[] = [];
+  for (const rule of document.rules) {
+    // The single-rule document is a `rules:` mapping with one key, so its one value is this rule's body.
+    const single = parseNormalTextValue(singleRuleDocument(rule)) as { rules: Record<string, unknown> };
+    const fields = Object.values(single.rules)[0] as { trigger?: unknown; actions?: unknown } | null;
+    const actions = fields?.actions;
+    if (!Array.isArray(actions)) continue;
+    const rangeSymbol = transferTriggerRangeSymbol(fields?.trigger);
+    for (const action of actions) {
+      for (const value of sendValuesOfAction(action) ?? []) {
+        const symbol = sendValueSymbol(value, rangeSymbol);
+        if (symbol === null || !(ROUTING_TOKENS as readonly string[]).includes(symbol))
+          return { kind: "unnamed", rule: rule.name };
+        const token = symbol as RoutingToken;
+        if (!sendTokens.includes(token)) sendTokens.push(token);
+      }
+    }
+  }
+  return { kind: "named", feeToken: readFeesMethod(yaml)?.token ?? null, sendTokens };
 }
 
 /**

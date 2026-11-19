@@ -11,7 +11,8 @@ import {
   toHex,
   zeroAddress,
 } from "viem";
-import { ANAFI_DSL_REGISTRY_ABI, SAFE_ABI, SAFE_MULTI_SEND_ABI, SAFE_TO_L2_SETUP_ABI } from "./abi";
+import { SAFE_ABI, SAFE_MULTI_SEND_ABI, SAFE_TO_L2_SETUP_ABI } from "./abi";
+import { buildDslCommitCalldata } from "./dslCommit";
 import type { Hex } from "./types";
 
 /** The operation byte for a plain Safe call and a MultiSend record. */
@@ -188,14 +189,7 @@ export function buildSafeDslCommitLeg(params: {
   validUntil: bigint;
   engineSig: Hex;
 }): SafeBatchLeg {
-  return {
-    target: params.dslRegistry,
-    calldata: encodeFunctionData({
-      abi: ANAFI_DSL_REGISTRY_ABI,
-      functionName: "commitDsl",
-      args: [params.commitment, params.validUntil, params.engineSig, params.adapter],
-    }),
-  };
+  return { target: params.dslRegistry, calldata: buildDslCommitCalldata(params) };
 }
 
 /** Builds the typed data a Safe owner signs. */
