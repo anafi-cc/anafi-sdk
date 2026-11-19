@@ -38,7 +38,10 @@ describe("ERC-20 payment calldata", () => {
 describe("logsHoldErc20Transfer", () => {
   /** The exact event of the payment is the proof, also among other logs. */
   it("finds the transfer among other logs", () => {
-    const logs = [buildTransferLog(USDT0, PAYER, PAYEE, 10_000_000n), buildTransferLog(USDC, PAYER, PAYEE, 10_000_000n)];
+    const logs = [
+      buildTransferLog(USDT0, PAYER, PAYEE, 10_000_000n),
+      buildTransferLog(USDC, PAYER, PAYEE, 10_000_000n),
+    ];
     expect(logsHoldErc20Transfer(logs, PAYMENT)).toBe(true);
   });
 

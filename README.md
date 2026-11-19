@@ -38,6 +38,7 @@ The ERC20Allow leg has its own methods. The account is the connected address, an
 - `setErc20AllowCaps({ account, adapter, entries })` / `clearErc20AllowCaps({ account, adapter, tokens })` — **one prompt** each: `setCaps` with a window of at least `ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS`, or `clearCaps`.
 - `approveErc20AllowTokens({ account, adapter, tokens })` — **one prompt for each token**: `approve(adapter, max)`.
 - `revokeErc20Allowances({ account, adapter })` — **one prompt for each token** of `erc20s` with an allowance above 0: `approve(adapter, 0)`. It needs no backend.
+- `sendErc20Payment({ payer, token, payee, amount, signal, onRequested, onSubmitted })` — **one prompt**: a plain ERC-20 `transfer` from the payer's wallet. It answers `paid` only when the mined transaction's logs hold the token's `Transfer(payer, payee, amount)` event, and else `cancelled_in_wallet`, `reverted`, `mined_without_transfer` or `stopped_before_request`. It needs no backend, and it needs a wallet client with `getAddresses` and `getChainId`.
 
 `recover` and `requestNotificationEmailCode` are the only personal-sign prompts this client raises itself, both EIP-4361 sign-ins rendered by `siwe.ts`; the generate route's session message (`siweSessionMessage`) is rendered here too but signed by the caller. Every other prompt is EIP-712 typed data, or a transaction that the owner's EOA sends.
 
@@ -79,6 +80,7 @@ Lower-level modules, each independently exported and independently tested, for a
 - `safe.ts` — the Safe leg's owner door: `predictSafeAddress` (over `safeSetupInitializer` and `safeSaltNonce`; the initializer delegatecalls `SafeToL2Setup.setupToL2`, so a provisioned Safe runs `SafeL2` on every chain but chain id 1), the adapter legs (`buildSafeEnableModuleLeg`, `buildSafeDisableModuleLeg`, `buildSafeDslCommitLeg`), `buildSafeCallTransaction` / `buildSafeBatchTransaction` with the `MultiSend` packing, `previousSafeModule`, `safeTxTypedData` / `safeTxSigningHash`, `execTransactionCalldata`, and `buildSafePreValidatedSignature`.
 - `dslCommit.ts` — `buildDslCommitCalldata`, the adapter-bound `AnafiDslRegistry.commitDsl` calldata that every leg sends, byte-identical to its twin in `core/client/src/dsl_commit.rs`.
 - `erc20Allow.ts` — the ERC20Allow leg: the calldata builders (`buildErc20ApproveCalldata`, `buildErc20AllowSetBlockedCalldata`, `buildErc20AllowSetCapsCalldata`, `buildErc20AllowClearCapsCalldata`, `buildErc20AllowCommitTransaction`), the one-block delegation read (`readErc20AllowDelegation`) and its types, `erc20AllowDocumentTokenSymbols` (tokens(D) of a document), `readErc20AllowDocumentTokens` (tokens(D) with each token's contract from the chain's ERC-20 table), `erc20AllowNotLiveReason`, `isUnlimitedErc20Allowance` (an allowance of at least 2^255 reads as unlimited), and the errors of this kind.
+- `erc20Payment.ts` — a plain ERC-20 payment: the `transfer` calldata builder (`buildErc20TransferCalldata`), the reader of the event that proves a payment (`logsHoldErc20Transfer`), and the types of `sendErc20Payment`.
 
 ## Cross-language test vectors
 
