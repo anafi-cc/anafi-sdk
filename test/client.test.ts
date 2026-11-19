@@ -31,7 +31,7 @@ import {
   type Erc20AllowCommitStep,
   type StagedErc20AllowDsl,
 } from "../src/erc20Allow";
-import { buildErc20TransferCalldata } from "../src/erc20Payment";
+import { buildErc20TransferCalldata, OwnerRequestCancelledError } from "../src/erc20Payment";
 import {
   buildSafeEnableModuleLeg,
   predictSafeAddress,
@@ -2199,10 +2199,21 @@ describe("ERC20Allow owner operations", () => {
       client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] }),
     ).resolves.toEqual({ txHashes: [OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
   });
+
+  /** A present owner operation gives the wallet client the transaction alone, with no second argument. */
+  it("approveErc20AllowTokens calls sendTransaction with one argument", async () => {
+    const { client, wallet } = makeErc20AllowClient();
+
+    await client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] });
+
+    expect(wallet.sendTransaction.mock.calls[0].length).toBe(1);
+  });
 });
 
 describe("ERC-20 payment", () => {
+  /** The address that each test payment pays. */
   const PAYEE = `0x${"44".repeat(20)}` as Hex;
+  /** The amount of each test payment: 10 USDC in base units. */
   const AMOUNT = 10_000_000n;
   /** The hash of the transaction that a wallet put in the place of {@link OWNER_TX_HASH}. */
   const REPLACEMENT_TX_HASH = `0x${"78".repeat(32)}` as Hex;
@@ -2216,8 +2227,8 @@ describe("ERC-20 payment", () => {
     };
   }
 
-  /** A wallet on `chainId` whose connected account is `account`. It answers each transaction with {@link OWNER_TX_HASH}. */
-  function buildIdentityWallet(account: Hex = EOA, chainId = 31337) {
+  /** A spy wallet on `chainId` whose connected account is `account`. It answers each transaction with {@link OWNER_TX_HASH}. */
+  function buildSpyIdentityWallet(account: Hex = EOA, chainId = 31337) {
     return {
       signTypedData: vi.fn().mockResolvedValue(OWNER_SIG),
       signMessage: vi.fn(),
@@ -2234,7 +2245,7 @@ describe("ERC-20 payment", () => {
    */
   function makePaymentClient(
     receipt: Record<string, unknown>,
-    wallet: ReturnType<typeof buildIdentityWallet> = buildIdentityWallet(),
+    wallet: ReturnType<typeof buildSpyIdentityWallet> = buildSpyIdentityWallet(),
     replacement?: { reason: string },
   ) {
     const publicClient: AnafiPublicClient = {
@@ -2301,7 +2312,7 @@ describe("ERC-20 payment", () => {
   it("reports a cancel in the wallet with the hash of the cancel transaction", async () => {
     const { client } = makePaymentClient(
       { status: "success", transactionHash: REPLACEMENT_TX_HASH, logs: [], blockNumber: RECEIPT_BLOCK },
-      buildIdentityWallet(),
+      buildSpyIdentityWallet(),
       { reason: "cancelled" },
     );
 
@@ -2311,9 +2322,22 @@ describe("ERC-20 payment", () => {
     });
   });
 
+  /** A replacement that viem calls a cancel but that holds the payment's `Transfer` event is a payment. */
+  it("reports a cancel replacement that holds the transfer event as paid", async () => {
+    const { client } = makePaymentClient(buildPaidReceipt(REPLACEMENT_TX_HASH), buildSpyIdentityWallet(), {
+      reason: "cancelled",
+    });
+
+    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
+      kind: "paid",
+      txHash: REPLACEMENT_TX_HASH,
+      blockNumber: RECEIPT_BLOCK,
+    });
+  });
+
   /** A repriced transaction is the same transfer under a new hash, and its receipt holds the event. */
   it("reports a repriced transfer as paid, with the hash of the mined transaction", async () => {
-    const { client } = makePaymentClient(buildPaidReceipt(REPLACEMENT_TX_HASH), buildIdentityWallet(), {
+    const { client } = makePaymentClient(buildPaidReceipt(REPLACEMENT_TX_HASH), buildSpyIdentityWallet(), {
       reason: "repriced",
     });
 
@@ -2336,24 +2360,20 @@ describe("ERC-20 payment", () => {
     await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({ kind: "reverted", txHash: OWNER_TX_HASH });
   });
 
-  /** A receipt with no `transactionHash` field keeps the hash that the wallet returned. */
-  it("uses the submitted hash when the receipt names none", async () => {
+  /** The outcome names the mined transaction, so a receipt that names none is refused. */
+  it("rejects a receipt with no transaction hash", async () => {
     const { client } = makePaymentClient({
       status: "success",
       logs: [buildTransferLog(USDC, EOA, PAYEE, AMOUNT)],
       blockNumber: RECEIPT_BLOCK,
     });
 
-    await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
-      kind: "paid",
-      txHash: OWNER_TX_HASH,
-      blockNumber: RECEIPT_BLOCK,
-    });
+    await expect(client.sendErc20Payment(PAYMENT)).rejects.toThrow("transactionHash");
   });
 
   /** A wallet rejection stays the wallet's own error, as in each other operation. */
   it("rejects with the wallet's error when the payer rejects the request", async () => {
-    const wallet = buildIdentityWallet();
+    const wallet = buildSpyIdentityWallet();
     const walletError = new Error("User rejected the request.");
     wallet.sendTransaction.mockRejectedValue(walletError);
     const { client } = makePaymentClient(buildPaidReceipt(), wallet);
@@ -2363,11 +2383,37 @@ describe("ERC-20 payment", () => {
     expect(onSubmitted).not.toHaveBeenCalled();
   });
 
+  /** A wallet client that saw the signal aborted before it asked the wallet stops the operation. */
+  it("stops when the wallet client reports the request cancelled", async () => {
+    const wallet = buildSpyIdentityWallet();
+    wallet.sendTransaction.mockRejectedValue(new OwnerRequestCancelledError());
+    const { client } = makePaymentClient(buildPaidReceipt(), wallet);
+
+    await expect(client.sendErc20Payment({ ...PAYMENT, signal: new AbortController().signal })).resolves.toEqual({
+      kind: "stopped_before_request",
+      reason: "cancelled",
+    });
+  });
+
+  /** The wallet client gets the caller's signal as a second argument, and no second argument without one. */
+  it("passes the signal to the wallet client only when one is given", async () => {
+    const transaction = { account: EOA, to: USDC, data: buildErc20TransferCalldata(PAYEE, AMOUNT) };
+    const signal = new AbortController().signal;
+    const withSignal = makePaymentClient(buildPaidReceipt());
+    const withoutSignal = makePaymentClient(buildPaidReceipt());
+
+    await withSignal.client.sendErc20Payment({ ...PAYMENT, signal });
+    await withoutSignal.client.sendErc20Payment(PAYMENT);
+
+    expect(withSignal.wallet.sendTransaction.mock.calls).toEqual([[transaction, { signal }]]);
+    expect(withoutSignal.wallet.sendTransaction.mock.calls).toEqual([[transaction]]);
+  });
+
   /** Each stop reason ends the operation before the wallet is asked. */
   it.each([
-    ["an aborted signal", buildIdentityWallet(), AbortSignal.abort(), "cancelled"],
-    ["a wallet on another chain", buildIdentityWallet(EOA, 137), undefined, "wallet_on_other_chain"],
-    ["a wallet on another account", buildIdentityWallet(PAYEE), undefined, "wallet_on_other_account"],
+    ["an aborted signal", buildSpyIdentityWallet(), AbortSignal.abort(), "cancelled"],
+    ["a wallet on another chain", buildSpyIdentityWallet(EOA, 137), undefined, "wallet_on_other_chain"],
+    ["a wallet on another account", buildSpyIdentityWallet(PAYEE), undefined, "wallet_on_other_account"],
   ] as const)("stops before the request for %s", async (_label, wallet, signal, reason) => {
     const { client } = makePaymentClient(buildPaidReceipt(), wallet);
     const onRequested = vi.fn();
@@ -2382,7 +2428,7 @@ describe("ERC-20 payment", () => {
   /** A signal that aborts while the wallet answers the identity reads also stops the operation. */
   it("stops when the signal aborts during the identity reads", async () => {
     const controller = new AbortController();
-    const wallet = buildIdentityWallet();
+    const wallet = buildSpyIdentityWallet();
     wallet.getChainId.mockImplementation(async () => {
       controller.abort();
       return 31337;

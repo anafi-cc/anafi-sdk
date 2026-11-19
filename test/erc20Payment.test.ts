@@ -9,10 +9,15 @@ import {
 } from "../src/erc20Payment";
 import type { Hex } from "../src/types";
 
+/** The token of the payment that the tests look for. */
 const USDC = `0x${"c1".repeat(20)}` as Hex;
+/** Another token, whose `Transfer` event does not prove a USDC payment. */
 const USDT0 = `0x${"c2".repeat(20)}` as Hex;
+/** The address that sends the payment. */
 const PAYER = `0x${"ee".repeat(20)}` as Hex;
+/** The address that receives the payment. */
 const PAYEE = `0x${"44".repeat(20)}` as Hex;
+/** An address that is neither the payer nor the payee. */
 const OTHER = `0x${"55".repeat(20)}` as Hex;
 
 /** The log that `token` emits for `Transfer(from, to, amount)`. */

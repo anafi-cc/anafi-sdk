@@ -69,6 +69,17 @@ export function logsHoldErc20Transfer(logs: readonly TransactionLog[], transfer:
  */
 export type OwnerRequestStopReason = "cancelled" | "wallet_on_other_chain" | "wallet_on_other_account";
 
+/**
+ * Thrown by a wallet client that saw the caller's signal aborted before it
+ * asked the wallet. No request reached the wallet.
+ */
+export class OwnerRequestCancelledError extends Error {
+  constructor() {
+    super("the caller cancelled the request before the wallet was asked");
+    this.name = "OwnerRequestCancelledError";
+  }
+}
+
 /** What `AnafiClient.sendErc20Payment` sends: `amount` base units of `token` from `payer` to `payee`. */
 export interface SendErc20PaymentParams {
   payer: Hex;
@@ -91,8 +102,10 @@ export interface SendErc20PaymentParams {
  * that was mined, which differs from the submitted hash when the wallet
  * replaced the transaction.
  *
- * - `paid`: the mined transaction's logs hold the payment's `Transfer` event.
- * - `cancelled_in_wallet`: the wallet replaced the transfer by a cancel.
+ * - `paid`: the mined transaction succeeded and its logs hold the payment's
+ *   `Transfer` event, also when the wallet reported a cancel replacement.
+ * - `cancelled_in_wallet`: the wallet replaced the transfer by a cancel
+ *   whose receipt holds no such event.
  * - `reverted`: the mined transaction reverted.
  * - `mined_without_transfer`: the mined transaction succeeded and holds no
  *   such event.
