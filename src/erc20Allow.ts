@@ -13,7 +13,9 @@
  * is the one definition of a live delegation.
  *
  * The operation types and the errors of the client methods of this kind
- * (`stageErc20AllowDsl` and the others in `client.ts`) are here too.
+ * (`stageErc20AllowDsl` and the others in `client.ts`) are here too, and so
+ * is the call list of the subscription setup, which
+ * {@link buildErc20AllowSubscriptionCalls} builds from the chain facts.
  */
 import { encodeFunctionData, maxUint256 } from "viem";
 import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_APPROVAL_ABI } from "./abi";
@@ -21,6 +23,7 @@ import type { AdapterPublicClient } from "./adapters";
 import { readAtBlock, type BlockReadOptions } from "./blockRead";
 import { documentSendTokens } from "./document";
 import { buildDslCommitCalldata } from "./dslCommit";
+import { buildErc20TransferCalldata, type Erc20PaymentOutcome, type OwnerRequestStopReason } from "./erc20Payment";
 import type { Erc20Token, Hex, OnChainDsl, RoutingToken } from "./types";
 
 /** The allowance that the dapp asks the owner to approve: `approve(adapter, max)`. */
@@ -105,6 +108,17 @@ export interface Erc20AllowCap {
   limit: bigint;
   periodSeconds: number;
   spentInPeriod: bigint;
+}
+
+/**
+ * The cap on `entry.token` after `setCaps([entry])`, where `current` is the
+ * cap there now as `capOf` answers it. The adapter keeps the spent amount
+ * when the window length stays the same. It starts with nothing spent when
+ * no cap is set or the window length changes.
+ */
+export function erc20AllowCapAfterSetCaps(current: Erc20AllowCap | null, entry: Erc20AllowCapEntry): Erc20AllowCap {
+  const spentInPeriod = current !== null && current.periodSeconds === entry.periodSeconds ? current.spentInPeriod : 0n;
+  return { limit: entry.limit, periodSeconds: entry.periodSeconds, spentInPeriod };
 }
 
 /** What one token grants the adapter: the allowance, and the cap, `null` when no cap is set. */
@@ -305,6 +319,12 @@ export interface StageErc20AllowDslParams {
   salt: Hex;
   /** The registry identity this document was built on, or `null` when no document was committed. */
   parent: OnChainDsl | null;
+  /**
+   * A cap that the owner will set with `setCaps` before the commit. The
+   * cap check of the stage reads the cap of its token as that `setCaps`
+   * leaves it ({@link erc20AllowCapAfterSetCaps}), in place of the cap on chain.
+   */
+  plannedCap?: Erc20AllowCapEntry;
 }
 
 /**
@@ -339,6 +359,166 @@ export interface Erc20AllowOwnerTransactionsResult {
   txHashes: Hex[];
   confirmedBlock: bigint | null;
 }
+
+/** One step of the subscription setup. The setup runs them in this order: the first payment, the approval, the cap and the commit. */
+export type Erc20AllowSubscriptionStep = "payment" | "approve" | "cap" | "commit";
+
+/** One plain transaction of the subscription setup, which the payer sends: the step that it does, its target and its calldata. */
+export interface Erc20AllowSubscriptionCall {
+  step: Erc20AllowSubscriptionStep;
+  to: Hex;
+  data: Hex;
+}
+
+/**
+ * A monthly payment that `AnafiClient.setUpErc20AllowSubscription` puts on
+ * chain for the payer `staged.account`: the first payment of `amount` base
+ * units of `token` to `payee`, the unlimited approval of `token` to
+ * `staged.adapter`, the cap `cap`, and the commit of `staged`.
+ */
+export interface Erc20AllowSubscriptionPlan {
+  token: Hex;
+  payee: Hex;
+  amount: bigint;
+  /** The cap that the setup sets with `setCaps`; its token is `token`. */
+  cap: Erc20AllowCapEntry;
+  staged: StagedErc20AllowDsl;
+  /**
+   * The other commitments that the caller staged for this monthly payment.
+   * A chain commitment equal to one of them, or to `staged.commitment`, is
+   * the document of this payment ({@link isExpectedErc20AllowSubscriptionCommitment}).
+   */
+  expectedCommitments: readonly Hex[];
+}
+
+/** The facts of the payer at one block that decide the call list: the allowance and the cap of the plan's token, and the committed document. */
+export interface Erc20AllowSubscriptionChainFacts {
+  allowance: bigint;
+  cap: Erc20AllowCap | null;
+  commitment: OnChainDsl | null;
+}
+
+/** Whether `commitment` is the document of `plan`: `plan.staged.commitment` or one of `plan.expectedCommitments`, compared without regard to case. */
+export function isExpectedErc20AllowSubscriptionCommitment(plan: Erc20AllowSubscriptionPlan, commitment: Hex): boolean {
+  return [plan.staged.commitment, ...plan.expectedCommitments].some(
+    (expected) => expected.toLowerCase() === commitment.toLowerCase(),
+  );
+}
+
+/**
+ * Builds the calls that the subscription setup of `plan` still needs, in
+ * step order, from the facts of one block and from `paymentConfirmed`:
+ *
+ * - the `transfer` of the payment to the token, unless `paymentConfirmed`;
+ * - `approve(adapter, max)` to the token, unless the allowance is unlimited
+ *   ({@link isUnlimitedErc20Allowance});
+ * - `setCaps([plan.cap])` to the adapter, unless the cap has the limit and
+ *   the window of `plan.cap`;
+ * - the commit of `plan.staged` to `dslRegistry`, unless the chain
+ *   commitment is one that the plan expects
+ *   ({@link isExpectedErc20AllowSubscriptionCommitment}). Any other chain
+ *   commitment keeps the commit in the list.
+ */
+export function buildErc20AllowSubscriptionCalls(params: {
+  plan: Erc20AllowSubscriptionPlan;
+  dslRegistry: Hex;
+  paymentConfirmed: boolean;
+  chain: Erc20AllowSubscriptionChainFacts;
+}): Erc20AllowSubscriptionCall[] {
+  const { plan, chain } = params;
+  const { staged } = plan;
+  const calls: Erc20AllowSubscriptionCall[] = [];
+  if (!params.paymentConfirmed)
+    calls.push({ step: "payment", to: plan.token, data: buildErc20TransferCalldata(plan.payee, plan.amount) });
+  if (!isUnlimitedErc20Allowance(chain.allowance)) {
+    calls.push({
+      step: "approve",
+      to: plan.token,
+      data: buildErc20ApproveCalldata(staged.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+    });
+  }
+  if (chain.cap === null || chain.cap.limit !== plan.cap.limit || chain.cap.periodSeconds !== plan.cap.periodSeconds)
+    calls.push({ step: "cap", to: staged.adapter, data: buildErc20AllowSetCapsCalldata([plan.cap]) });
+  if (chain.commitment === null || !isExpectedErc20AllowSubscriptionCommitment(plan, chain.commitment.hash)) {
+    const commit = buildErc20AllowCommitTransaction({
+      owner: staged.account,
+      dslRegistry: params.dslRegistry,
+      commitment: staged.commitment,
+      validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
+      engineSig: staged.engineSig,
+      adapter: staged.adapter,
+    });
+    calls.push({ step: "commit", to: commit.to, data: commit.data });
+  }
+  return calls;
+}
+
+/** A step of the subscription setup that the chain confirmed: the step, the hash of its transaction and the block of its receipt. */
+export interface Erc20AllowSubscriptionConfirmedStep {
+  step: Erc20AllowSubscriptionStep;
+  /** For the payment, the hash of the mined transaction that holds the `Transfer` event; for each other step, the hash that the wallet returned. */
+  txHash: Hex;
+  blockNumber: bigint;
+}
+
+/** What `AnafiClient.setUpErc20AllowSubscription` sets up, for which payer, and what it reports while it runs. */
+export interface SetUpErc20AllowSubscriptionParams {
+  /** The account that the wallet must have connected. It must be `plan.staged.account`. */
+  payer: Hex;
+  plan: Erc20AllowSubscriptionPlan;
+  /** Whether the `Transfer` event of the first payment of `plan` is already confirmed. When it is, the setup sends no payment. */
+  paymentConfirmed: boolean;
+  /** Stops the setup before its next wallet request once it is aborted. It does not stop a submitted transaction. */
+  signal?: AbortSignal;
+  /**
+   * Runs just before the wallet is asked for `step`. An abort of `signal`
+   * from inside it still stops the request. A thrown callback does not stop
+   * the setup.
+   */
+  onRequested?: (step: Erc20AllowSubscriptionStep) => void;
+  /** Runs with the hash that the wallet returned for `step`, before the receipt wait. A thrown callback does not stop the setup. */
+  onSubmitted?: (step: Erc20AllowSubscriptionStep, txHash: Hex) => void;
+  /**
+   * Runs for each step that this setup sent, once the chain confirms it: the
+   * payment when its receipt holds its `Transfer` event, and each other step
+   * when a read at or above the block of its receipt shows its state. A
+   * thrown callback does not stop the setup.
+   */
+  onStepConfirmed?: (confirmed: Erc20AllowSubscriptionConfirmedStep) => void;
+}
+
+/**
+ * What became of a subscription setup. The steps that landed before the end
+ * stay on chain in each case.
+ *
+ * - `completed`: a read at `block` shows each step complete.
+ * - `stopped_before_request`: the wallet was not asked for `step`.
+ * - `payment_not_made`: the payment transaction `txHash` was mined with no
+ *   `Transfer` event of the payment, for `reason` as {@link Erc20PaymentOutcome}
+ *   names it. The setup asked for no later step.
+ * - `step_reverted`: the transaction `txHash` of `step` reverted. The setup
+ *   asked for no later step.
+ * - `step_without_effect`: the transaction `txHash` of `step` succeeded in
+ *   this setup, and a later read does not show the state of `step`. The
+ *   setup does not ask for that step again.
+ * - `attestation_lapsed`: the attestation of the staged document lapsed
+ *   before the commit request. Stage the document again, and run the setup
+ *   with the new staged document.
+ * - `unexpected_commitment`: the chain holds `commitment`, which the plan
+ *   does not expect. The setup asked for no later step.
+ */
+export type Erc20AllowSubscriptionOutcome =
+  | { kind: "completed"; block: bigint }
+  | { kind: "stopped_before_request"; step: Erc20AllowSubscriptionStep; reason: OwnerRequestStopReason }
+  | {
+      kind: "payment_not_made";
+      reason: Exclude<Erc20PaymentOutcome["kind"], "paid" | "stopped_before_request">;
+      txHash: Hex;
+    }
+  | { kind: "step_reverted"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
+  | { kind: "step_without_effect"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
+  | { kind: "attestation_lapsed" }
+  | { kind: "unexpected_commitment"; commitment: OnChainDsl };
 
 /** The text of an {@link Erc20AllowNotLiveError}: what stops the delegation. */
 function erc20AllowNotLiveMessage(reason: Erc20AllowNotLiveReason): string {

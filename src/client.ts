@@ -33,12 +33,15 @@ import {
   buildErc20AllowCommitTransaction,
   buildErc20AllowSetBlockedCalldata,
   buildErc20AllowSetCapsCalldata,
+  buildErc20AllowSubscriptionCalls,
   buildErc20ApproveCalldata,
   ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+  erc20AllowCapAfterSetCaps,
   Erc20AllowNotLiveError,
   type Erc20AllowSendTokenUnnamedError,
   erc20AllowNotLiveReason,
+  isExpectedErc20AllowSubscriptionCommitment,
   readErc20AllowAllowances,
   readErc20AllowDelegation as readErc20AllowDelegationAtBlock,
   readErc20AllowDocumentTokens,
@@ -46,6 +49,11 @@ import {
   type Erc20AllowCommitStep,
   type Erc20AllowDelegation,
   type Erc20AllowOwnerTransactionsResult,
+  type Erc20AllowSubscriptionChainFacts,
+  type Erc20AllowSubscriptionConfirmedStep,
+  type Erc20AllowSubscriptionOutcome,
+  type Erc20AllowSubscriptionStep,
+  type SetUpErc20AllowSubscriptionParams,
   type StagedErc20AllowDsl,
   type StageErc20AllowDslParams,
 } from "./erc20Allow";
@@ -54,6 +62,7 @@ import {
   logsHoldErc20Transfer,
   OwnerRequestCancelledError,
   type Erc20PaymentOutcome,
+  type Erc20PaymentTransfer,
   type OwnerRequestStopReason,
   type SendErc20PaymentParams,
   type TransactionLog,
@@ -150,9 +159,9 @@ export interface AnafiWalletClient {
    * client passes unknown fields of `args` on to the wallet, and it ignores a second argument.
    */
   sendTransaction(args: { account: Hex; to: Hex; data: Hex }, options?: { signal?: AbortSignal }): Promise<Hex>;
-  /** The addresses that the wallet exposes now, the connected one first. `sendErc20Payment` refuses a wallet client without it. */
+  /** The addresses that the wallet exposes now, the connected one first. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
   getAddresses?(): Promise<Hex[]>;
-  /** The id of the chain that the wallet is on now. `sendErc20Payment` refuses a wallet client without it. */
+  /** The id of the chain that the wallet is on now. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
   getChainId?(): Promise<number>;
 }
 
@@ -451,7 +460,8 @@ export interface AnafiClient {
    * `erc20s`. Then, at one tip block, it refuses an adapter that the registry
    * does not list, an account that the leg does not serve, a blocked owner
    * and a full cap on a token of the document ({@link Erc20AllowNotLiveError}).
-   * A token with allowance 0 goes to `approvals`.
+   * With `plannedCap`, the cap of its token counts as that cap after its
+   * `setCaps`. A token with allowance 0 goes to `approvals`.
    */
   stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl>;
   /**
@@ -553,6 +563,38 @@ export interface AnafiClient {
    * submitted hash from `onSubmitted`.
    */
   sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome>;
+  /**
+   * Sets up the monthly payment of `params.plan` from the payer's own wallet,
+   * one plain transaction at a time, and answers what became of it. It sends
+   * the payment at most once, and only when `paymentConfirmed` is false.
+   *
+   * Before each wallet request it reads the payer's allowance and cap of the
+   * plan's token, its block switch, its committed document and its account
+   * class, all at one block: the tip, or the block of the last receipt when
+   * the tip is below it. From these facts it builds the remaining calls again
+   * ({@link buildErc20AllowSubscriptionCalls}) and asks for the first one. So
+   * a step that the chain state already satisfies is skipped, and a step is
+   * complete by the chain state that it makes. The payment is complete when
+   * its receipt holds the token's `Transfer(payer, payee, amount)` event.
+   *
+   * Before each request it also checks that `signal` is not aborted, that the
+   * wallet is on this client's chain and that its connected account is
+   * `payer`. Before the commit request it checks the deadline of the staged
+   * attestation. A step whose transaction succeeds and whose state a later
+   * read does not show ends the setup; the setup never asks for a step twice.
+   *
+   * Before any read it refuses an adapter that is not this chain's
+   * `erc20_allow` row, a staged document of another account than `payer`, a
+   * staged document that pulls a token other than the plan's token, a cap on
+   * another token and a cap window under
+   * {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}. It also refuses a wallet client
+   * with no `getAddresses` or no `getChainId`. At each read it refuses an
+   * adapter that the registry does not list, an account that the leg does not
+   * serve and a blocked owner ({@link Erc20AllowNotLiveError}). A rejection by
+   * the payer rejects with the wallet's own error, and a receipt that does not
+   * arrive in time rejects too.
+   */
+  setUpErc20AllowSubscription(params: SetUpErc20AllowSubscriptionParams): Promise<Erc20AllowSubscriptionOutcome>;
 }
 
 /** The validated success reply from the stage route. */
@@ -584,7 +626,8 @@ const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 /**
  * How long the SDK's own reads pinned after its own write may take, retries
  * included (see {@link readAtBlock}): the deploy check after an owner-sent
- * deploy, the Safe checks after a provision, and the nonce read after one.
+ * deploy, the Safe checks after a provision, the nonce read after one, and
+ * each read of the subscription setup.
  */
 const READ_AFTER_WRITE_DEADLINE_MS = 20_000;
 /** The way out a revoke names when this client cannot send it: the owner disables the module through another wallet and pays its gas. */
@@ -681,6 +724,26 @@ interface MinedOwnerTransaction {
   submittedTxHash: Hex;
   rawReceipt: unknown;
   replacementReason: OwnerTransactionReplacementReason | null;
+}
+
+/**
+ * Answers what became of the payment `transfer` from the receipt of `mined`
+ * ({@link readErc20PaymentReceipt}). `paid` needs the `Transfer` event of
+ * `transfer` in the logs of a successful receipt, also after a cancel that
+ * the wallet reported; else a cancel replacement is `cancelled_in_wallet`, a
+ * failed receipt `reverted`, and a successful one `mined_without_transfer`.
+ */
+function readErc20PaymentOutcome(
+  mined: MinedOwnerTransaction,
+  transfer: Erc20PaymentTransfer,
+): Exclude<Erc20PaymentOutcome, { kind: "stopped_before_request" }> {
+  const receipt = readErc20PaymentReceipt(mined.rawReceipt, mined.submittedTxHash);
+  const txHash = receipt.transactionHash;
+  if (receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer))
+    return { kind: "paid", txHash, blockNumber: receipt.blockNumber };
+  if (mined.replacementReason === "cancelled") return { kind: "cancelled_in_wallet", txHash };
+  if (receipt.status !== "success") return { kind: "reverted", txHash };
+  return { kind: "mined_without_transfer", txHash };
 }
 
 /**
@@ -841,6 +904,19 @@ function invokeRequestedCallbackSafely(onRequested: (() => void) | undefined): v
     onRequested();
   } catch (error) {
     console.warn("onRequested() threw; continuing the flow", error);
+  }
+}
+
+/** Gives `confirmed`, a step that the chain confirmed, to `onStepConfirmed`; a thrown callback does not stop the flow. */
+function invokeStepConfirmedCallbackSafely(
+  onStepConfirmed: ((confirmed: Erc20AllowSubscriptionConfirmedStep) => void) | undefined,
+  confirmed: Erc20AllowSubscriptionConfirmedStep,
+): void {
+  if (!onStepConfirmed) return;
+  try {
+    onStepConfirmed(confirmed);
+  } catch (error) {
+    console.warn(`onStepConfirmed(${confirmed.step}) threw; continuing the flow`, error);
   }
 }
 
@@ -1621,9 +1697,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     };
   }
 
+  /** Whether the engine attestation that ends at `attestationValidUntilUnixSeconds` has lapsed, so that a commit of its document would revert. */
+  function hasStagedAttestationLapsed(attestationValidUntilUnixSeconds: number): boolean {
+    return attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000);
+  }
+
   /** Refuses a staged document whose engine attestation has lapsed: a commit of it would revert. `method` names the caller in the text. */
   function assertStagedAttestationNotLapsed(method: string, attestationValidUntilUnixSeconds: number): void {
-    if (attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000)) {
+    if (hasStagedAttestationLapsed(attestationValidUntilUnixSeconds)) {
       throw new Error(`${method}: the engine's attestation over this staged document has lapsed; stage it again`);
     }
   }
@@ -1701,6 +1782,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return { txHashes, confirmedBlock };
   }
 
+  /** Refuses a wallet client that cannot report its connected account and its chain. */
+  function assertWalletReportsIdentity(
+    wallet: AnafiWalletClient,
+  ): asserts wallet is AnafiWalletClient & Required<Pick<AnafiWalletClient, "getAddresses" | "getChainId">> {
+    if (wallet.getAddresses === undefined || wallet.getChainId === undefined)
+      throw new Error("this wallet client cannot report its account and chain, which a payment needs");
+  }
+
   /**
    * Answers why an owner operation for `owner` must not ask the wallet now,
    * or `null` when it can: the caller's signal is aborted, or the wallet is
@@ -1713,8 +1802,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   ): Promise<OwnerRequestStopReason | null> {
     if (signal?.aborted) return "cancelled";
     const wallet = cfg.walletClient;
-    if (wallet.getAddresses === undefined || wallet.getChainId === undefined)
-      throw new Error("this wallet client cannot report its account and chain, which a payment needs");
+    assertWalletReportsIdentity(wallet);
     const [addresses, chainId] = await Promise.all([wallet.getAddresses(), wallet.getChainId()]);
     if (signal?.aborted) return "cancelled";
     if (chainId !== cfg.chainId) return "wallet_on_other_chain";
@@ -1722,32 +1810,71 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return null;
   }
 
-  async function sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome> {
-    const stopReason = await readOwnerRequestStopReason(params.payer, params.signal);
+  /**
+   * Asks the wallet for one transaction of `data` to `to` from `owner` once
+   * {@link readOwnerRequestStopReason} answers no reason, and waits for the
+   * receipt of the transaction that is mined in its place. `onRequested` runs
+   * just before the request, and the signal is checked again after it. The
+   * wallet client gets the signal as its second argument when one is given.
+   * A wallet client that throws `OwnerRequestCancelledError` answers
+   * `stopped_before_request`; each other failure rejects.
+   */
+  async function requestOwnerTransactionAndAwaitReceipt(request: {
+    owner: Hex;
+    to: Hex;
+    data: Hex;
+    signal: AbortSignal | undefined;
+    onRequested: (() => void) | undefined;
+    onSubmitted: ((txHash: Hex) => void) | undefined;
+  }): Promise<
+    { kind: "stopped_before_request"; reason: OwnerRequestStopReason } | { kind: "mined"; mined: MinedOwnerTransaction }
+  > {
+    const stopReason = await readOwnerRequestStopReason(request.owner, request.signal);
     if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
-    invokeRequestedCallbackSafely(params.onRequested);
-    if (params.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
-    let mined: MinedOwnerTransaction;
+    invokeRequestedCallbackSafely(request.onRequested);
+    if (request.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
     try {
-      mined = await sendOwnerTransactionAndAwaitReceipt(
-        params.payer,
-        params.token,
-        buildErc20TransferCalldata(params.payee, params.amount),
-        params.onSubmitted,
-        params.signal,
+      const mined = await sendOwnerTransactionAndAwaitReceipt(
+        request.owner,
+        request.to,
+        request.data,
+        request.onSubmitted,
+        request.signal,
       );
+      return { kind: "mined", mined };
     } catch (error) {
       if (error instanceof OwnerRequestCancelledError) return { kind: "stopped_before_request", reason: "cancelled" };
       throw error;
     }
-    const receipt = readErc20PaymentReceipt(mined.rawReceipt, mined.submittedTxHash);
-    const txHash = receipt.transactionHash;
-    const transfer = { token: params.token, from: params.payer, to: params.payee, amount: params.amount };
-    if (receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer))
-      return { kind: "paid", txHash, blockNumber: receipt.blockNumber };
-    if (mined.replacementReason === "cancelled") return { kind: "cancelled_in_wallet", txHash };
-    if (receipt.status !== "success") return { kind: "reverted", txHash };
-    return { kind: "mined_without_transfer", txHash };
+  }
+
+  async function sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome> {
+    const request = await requestOwnerTransactionAndAwaitReceipt({
+      owner: params.payer,
+      to: params.token,
+      data: buildErc20TransferCalldata(params.payee, params.amount),
+      signal: params.signal,
+      onRequested: params.onRequested,
+      onSubmitted: params.onSubmitted,
+    });
+    if (request.kind === "stopped_before_request") return request;
+    return readErc20PaymentOutcome(request.mined, {
+      token: params.token,
+      from: params.payer,
+      to: params.payee,
+      amount: params.amount,
+    });
+  }
+
+  /**
+   * Refuses the class that the classifier answered for `account` under the
+   * configured `adapter`: `leg_not_live`, when the registry does not list the
+   * adapter, and each class that the leg does not serve.
+   */
+  function assertErc20AllowAccountServed(accountClass: Erc20AllowAccountClass, adapter: Hex, account: Hex): void {
+    if (accountClass === "leg_not_live") throw new Error(`${adapter} is not the live configured erc20_allow adapter`);
+    if (!isServedErc20AllowAccountClass(accountClass))
+      throw new Error(`${account} is not an address the ERC20Allow leg serves`);
   }
 
   async function stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl> {
@@ -1774,20 +1901,24 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
           }),
         ]);
         // The adapter is the configured row, so the classifier's registry read is its live check.
-        if (accountClass === "leg_not_live")
-          throw new Error(`${params.adapter} is not the live configured erc20_allow adapter`);
-        if (!isServedErc20AllowAccountClass(accountClass))
-          throw new Error(`${params.account} is not an address the ERC20Allow leg serves`);
+        assertErc20AllowAccountServed(accountClass, params.adapter, params.account);
         return delegationAtTip;
       })(),
       sealDsl(params.account, params.adapter, params.yaml, params.salt, params.parent),
     ]);
-    // The commit's approvals lift each allowance of 0, but they cannot lift the block or make room in a cap.
+    // The commit's approvals lift each allowance of 0, and the planned cap replaces the cap of its token,
+    // but neither lifts the block.
+    const { plannedCap } = params;
     const delegationAfterApprovals = {
       ...delegation,
-      tokens: delegation.tokens.map((row) =>
-        row.allowance === 0n ? { ...row, allowance: ERC20_ALLOW_UNLIMITED_ALLOWANCE } : row,
-      ),
+      tokens: delegation.tokens.map((row) => ({
+        ...row,
+        allowance: row.allowance === 0n ? ERC20_ALLOW_UNLIMITED_ALLOWANCE : row.allowance,
+        cap:
+          plannedCap !== undefined && sameAddress(row.token, plannedCap.token)
+            ? erc20AllowCapAfterSetCaps(row.cap, plannedCap)
+            : row.cap,
+      })),
     };
     const notLiveReason = erc20AllowNotLiveReason(delegationAfterApprovals, tokenAddresses);
     if (notLiveReason !== null) throw new Erc20AllowNotLiveError(notLiveReason);
@@ -1888,17 +2019,22 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }): Promise<Erc20AllowOwnerTransactionsResult> {
     assertErc20AllowAdapter(params.adapter);
     if (params.entries.length === 0) throw new Error("setCaps needs at least one cap");
-    const shortWindow = params.entries.find((entry) => entry.periodSeconds < ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS);
-    if (shortWindow !== undefined) {
-      throw new Error(
-        `the cap of ${shortWindow.token} has a window of ${shortWindow.periodSeconds} seconds, under the minimum of ${ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS} seconds`,
-      );
-    }
+    assertErc20AllowCapWindows(params.entries);
     return sendErc20AllowOwnerTransactions(
       params.account,
       [{ to: params.adapter, data: buildErc20AllowSetCapsCalldata(params.entries) }],
       params.onConfirmed,
     );
+  }
+
+  /** Refuses a cap whose window is shorter than {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}, which `setCaps` reverts on. */
+  function assertErc20AllowCapWindows(entries: readonly Erc20AllowCapEntry[]): void {
+    const shortWindow = entries.find((entry) => entry.periodSeconds < ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS);
+    if (shortWindow !== undefined) {
+      throw new Error(
+        `the cap of ${shortWindow.token} has a window of ${shortWindow.periodSeconds} seconds, under the minimum of ${ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS} seconds`,
+      );
+    }
   }
 
   async function clearErc20AllowCaps(params: {
@@ -1966,6 +2102,124 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     );
   }
 
+  /**
+   * Reads the facts of the subscription setup of `payer` on `token`, all at
+   * one block: the uncached tip, or `floor` when the tip is below it. Each read
+   * follows the retry rule of {@link readAtBlock}, so a node behind `floor`
+   * cannot answer. Refuses an adapter that the registry does not list, an
+   * account that the leg does not serve and a blocked owner.
+   */
+  async function readErc20AllowSubscriptionFacts(
+    payer: Hex,
+    token: Hex,
+    adapter: Hex,
+    floor: bigint | null,
+  ): Promise<Erc20AllowSubscriptionChainFacts & { block: bigint }> {
+    const deadline = Date.now() + READ_AFTER_WRITE_DEADLINE_MS;
+    const at: BlockReadOptions = { block: await resolveReadBlock(cfg.publicClient, floor, { deadline }), deadline };
+    const [accountClass, delegation, commitment] = await Promise.all([
+      classifyErc20AllowAccountAtBlock({
+        publicClient: cfg.publicClient,
+        registry: cfg.addresses.anafiRegistry,
+        configured: cfg.delegationAdapters,
+        account: payer,
+        at,
+      }),
+      readErc20AllowDelegationAtBlock({ publicClient: cfg.publicClient, adapter, account: payer, tokens: [token], at }),
+      readDslCommitmentAtBlock(payer, at),
+    ]);
+    // The adapter is the configured row, so the classifier's registry read is its live check.
+    assertErc20AllowAccountServed(accountClass, adapter, payer);
+    if (delegation.blocked) throw new Erc20AllowNotLiveError({ kind: "blocked" });
+    const [{ allowance, cap }] = delegation.tokens;
+    return { allowance, cap, commitment, block: at.block };
+  }
+
+  async function setUpErc20AllowSubscription(
+    params: SetUpErc20AllowSubscriptionParams,
+  ): Promise<Erc20AllowSubscriptionOutcome> {
+    const { payer, plan } = params;
+    const { staged } = plan;
+    assertErc20AllowAdapter(staged.adapter);
+    if (!sameAddress(staged.account, payer))
+      throw new Error(`the staged document belongs to ${staged.account}, not to the payer ${payer}`);
+    if (!sameAddress(plan.cap.token, plan.token))
+      throw new Error(`the cap of a subscription must be on its payment token ${plan.token}, not on ${plan.cap.token}`);
+    assertErc20AllowCapWindows([plan.cap]);
+    const otherToken = staged.tokens.find(({ address }) => !sameAddress(address, plan.token));
+    if (otherToken !== undefined) {
+      throw new Error(
+        `the staged document pulls ${otherToken.symbol} (${otherToken.address}), which the setup does not approve`,
+      );
+    }
+    assertWalletReportsIdentity(cfg.walletClient);
+    let paymentConfirmed = params.paymentConfirmed;
+    let lastReceiptBlock: bigint | null = null;
+    // Each step that this setup sent and whose receipt succeeded, with its hash. A step here that a later read
+    // still lists did not hold on chain, and the setup ends rather than ask for it again.
+    const sentStepTxHashes = new Map<Exclude<Erc20AllowSubscriptionStep, "payment">, Hex>();
+    let stepAwaitingRead: Erc20AllowSubscriptionConfirmedStep | null = null;
+    for (;;) {
+      const facts = await readErc20AllowSubscriptionFacts(payer, plan.token, staged.adapter, lastReceiptBlock);
+      if (facts.commitment !== null && !isExpectedErc20AllowSubscriptionCommitment(plan, facts.commitment.hash))
+        return { kind: "unexpected_commitment", commitment: facts.commitment };
+      const calls = buildErc20AllowSubscriptionCalls({
+        plan,
+        dslRegistry: cfg.addresses.dslRegistry,
+        paymentConfirmed,
+        chain: facts,
+      });
+      for (const { step } of calls) {
+        if (step === "payment") continue;
+        const txHash = sentStepTxHashes.get(step);
+        if (txHash !== undefined) return { kind: "step_without_effect", step, txHash };
+      }
+      if (stepAwaitingRead !== null) {
+        invokeStepConfirmedCallbackSafely(params.onStepConfirmed, stepAwaitingRead);
+        stepAwaitingRead = null;
+      }
+      const next = calls[0];
+      if (next === undefined) return { kind: "completed", block: facts.block };
+      const { step } = next;
+      // Each wait for a prompt and a receipt can take minutes, so the deadline is read just before the commit.
+      if (step === "commit" && hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds))
+        return { kind: "attestation_lapsed" };
+      const request = await requestOwnerTransactionAndAwaitReceipt({
+        owner: payer,
+        to: next.to,
+        data: next.data,
+        signal: params.signal,
+        onRequested: () => params.onRequested?.(step),
+        onSubmitted: (txHash) => params.onSubmitted?.(step, txHash),
+      });
+      if (request.kind === "stopped_before_request")
+        return { kind: "stopped_before_request", step, reason: request.reason };
+      if (step === "payment") {
+        const payment = readErc20PaymentOutcome(request.mined, {
+          token: plan.token,
+          from: payer,
+          to: plan.payee,
+          amount: plan.amount,
+        });
+        if (payment.kind !== "paid") return { kind: "payment_not_made", reason: payment.kind, txHash: payment.txHash };
+        paymentConfirmed = true;
+        lastReceiptBlock = payment.blockNumber;
+        invokeStepConfirmedCallbackSafely(params.onStepConfirmed, {
+          step,
+          txHash: payment.txHash,
+          blockNumber: payment.blockNumber,
+        });
+        continue;
+      }
+      const { submittedTxHash } = request.mined;
+      const receipt = readOwnerTransactionReceipt(request.mined.rawReceipt, submittedTxHash);
+      if (receipt.status !== "success") return { kind: "step_reverted", step, txHash: submittedTxHash };
+      sentStepTxHashes.set(step, submittedTxHash);
+      lastReceiptBlock = receipt.blockNumber;
+      stepAwaitingRead = { step, txHash: submittedTxHash, blockNumber: receipt.blockNumber };
+    }
+  }
+
   return {
     readEngineEncKey,
     predictSafe,
@@ -2006,5 +2260,6 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     approveErc20AllowTokens,
     revokeErc20Allowances,
     sendErc20Payment,
+    setUpErc20AllowSubscription,
   };
 }

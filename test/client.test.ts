@@ -29,6 +29,9 @@ import {
   Erc20AllowNotLiveError,
   Erc20AllowSendTokenUnnamedError,
   type Erc20AllowCommitStep,
+  type Erc20AllowSubscriptionConfirmedStep,
+  type Erc20AllowSubscriptionPlan,
+  type Erc20AllowSubscriptionStep,
   type StagedErc20AllowDsl,
 } from "../src/erc20Allow";
 import { buildErc20TransferCalldata, OwnerRequestCancelledError } from "../src/erc20Payment";
@@ -1769,6 +1772,88 @@ describe("ERC20Allow owner operations", () => {
     expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "cap_exhausted", token: USDC });
   });
 
+  /** A full USDT0 cap of 10 units in each hour, which each planned-cap test starts from. */
+  const FULL_USDT0_CAP = new Map<Hex, [boolean, bigint, number, bigint]>([[USDT0, [true, 10n, 3600, 10n]]]);
+  /** Allowances above 0 on both tokens of the document. */
+  const BOTH_TOKENS_APPROVED = new Map([
+    [USDC, 5n],
+    [USDT0, 5n],
+  ]);
+
+  /** A planned cap replaces the full cap in the local check, so the stage posts the document. */
+  it("stageErc20AllowDsl accepts a full cap that the planned cap replaces", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      { caps: FULL_USDT0_CAP, allowances: BOTH_TOKENS_APPROVED },
+      USDT0_SEND_USDC_FEE,
+    );
+    const staged = await client.stageErc20AllowDsl({
+      ...stageParams(USDT0_SEND_USDC_FEE),
+      plannedCap: { token: USDT0, limit: 30n, periodSeconds: 3600 },
+    });
+    expect(staged.commitment).toBe(dslCommitment(SALT, USDT0_SEND_USDC_FEE));
+    expect(fetchedUrls(fetchImpl)).toEqual([STAGE_URL]);
+  });
+
+  /** The adapter keeps the spent amount when only the limit changes, so a planned limit at the spent amount still has no room. */
+  it("stageErc20AllowDsl keeps the spent amount under a planned cap with the same window", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      { caps: FULL_USDT0_CAP, allowances: BOTH_TOKENS_APPROVED },
+      USDT0_SEND_USDC_FEE,
+    );
+    const error = await rejectionOf(
+      client.stageErc20AllowDsl({
+        ...stageParams(USDT0_SEND_USDC_FEE),
+        plannedCap: { token: USDT0, limit: 10n, periodSeconds: 3600 },
+      }),
+    );
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "cap_exhausted", token: USDT0 });
+    expect(postedBodies(fetchImpl)).toEqual([]);
+  });
+
+  /** A planned cap with another window starts with nothing spent, so a small limit has room. */
+  it("stageErc20AllowDsl starts a planned cap with another window at nothing spent", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      { caps: FULL_USDT0_CAP, allowances: BOTH_TOKENS_APPROVED },
+      USDT0_SEND_USDC_FEE,
+    );
+    await client.stageErc20AllowDsl({
+      ...stageParams(USDT0_SEND_USDC_FEE),
+      plannedCap: { token: USDT0, limit: 5n, periodSeconds: 7200 },
+    });
+    expect(fetchedUrls(fetchImpl)).toEqual([STAGE_URL]);
+  });
+
+  /** A planned cap on one token does not lift the full cap of another token. */
+  it("stageErc20AllowDsl still refuses a full cap that the planned cap does not name", async () => {
+    const { client } = makeErc20AllowClient(
+      { caps: FULL_USDT0_CAP, allowances: BOTH_TOKENS_APPROVED },
+      USDT0_SEND_USDC_FEE,
+    );
+    const error = await rejectionOf(
+      client.stageErc20AllowDsl({
+        ...stageParams(USDT0_SEND_USDC_FEE),
+        plannedCap: { token: USDC, limit: 30n, periodSeconds: 3600 },
+      }),
+    );
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "cap_exhausted", token: USDT0 });
+  });
+
+  /** A cap cannot lift the block switch, so a blocked owner still gets the refusal. */
+  it("stageErc20AllowDsl still refuses a blocked owner with a planned cap", async () => {
+    const { client, fetchImpl } = makeErc20AllowClient(
+      { blocked: true, caps: FULL_USDT0_CAP, allowances: BOTH_TOKENS_APPROVED },
+      USDT0_SEND_USDC_FEE,
+    );
+    const error = await rejectionOf(
+      client.stageErc20AllowDsl({
+        ...stageParams(USDT0_SEND_USDC_FEE),
+        plannedCap: { token: USDT0, limit: 30n, periodSeconds: 3600 },
+      }),
+    );
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "blocked" });
+    expect(postedBodies(fetchImpl)).toEqual([]);
+  });
+
   /** The send token comes first and the new fee token last; only the token with allowance 0 needs an approval, and no sponsorship is read. */
   it("stageErc20AllowDsl lists only the tokens with allowance 0 as approvals", async () => {
     const { client, wallet, fetchImpl } = makeErc20AllowClient(
@@ -2505,5 +2590,542 @@ describe("ERC-20 payment", () => {
     const { client } = makePaymentClient({ ...buildPaidReceipt(), transactionHash: "0x1234" });
 
     await expect(client.sendErc20Payment(PAYMENT)).rejects.toThrow("transactionHash");
+  });
+});
+
+describe("ERC20Allow subscription setup", () => {
+  /** The address that each test subscription pays. */
+  const PAYEE = `0x${"44".repeat(20)}` as Hex;
+  /** The amount of each monthly payment: 10 USDC in base units. */
+  const AMOUNT = 10_000_000n;
+  /** The target cap: 3 payments in each window of 30 days. */
+  const CAP = { token: USDC, limit: 3n * AMOUNT, periodSeconds: 30 * 86_400 };
+  const STAGED_COMMITMENT = dslCommitment(SALT, EMPTY_RULES_YAML);
+  /** A commitment that the caller staged for the same subscription before. */
+  const EARLIER_COMMITMENT = `0x${"99".repeat(32)}` as Hex;
+  /** The commitment of a document that the caller did not stage. */
+  const OTHER_COMMITMENT = `0x${"98".repeat(32)}` as Hex;
+  /** The block of the first receipt; each later receipt is one block higher, and the fake tip stays below them all. */
+  const FIRST_RECEIPT_BLOCK = 101n;
+  /** The steps in the order of the setup. */
+  const STEPS: readonly Erc20AllowSubscriptionStep[] = ["payment", "approve", "cap", "commit"];
+
+  /** A staged monthly document of {@link EOA} in USDC, whose attestation is valid until `validUntil`. */
+  function buildStaged(validUntil = Math.floor(Date.now() / 1000) + 600): StagedErc20AllowDsl {
+    return {
+      account: EOA,
+      adapter: ERC20_ALLOW_ADAPTER,
+      yaml: EMPTY_RULES_YAML,
+      salt: SALT,
+      commitment: STAGED_COMMITMENT,
+      engineSig: ENGINE_SIG,
+      attestationValidUntilUnixSeconds: validUntil,
+      warnings: [],
+      tokens: [{ symbol: "USDC", address: USDC }],
+      approvals: [{ symbol: "USDC", address: USDC }],
+    };
+  }
+
+  /** The monthly payment of {@link AMOUNT} USDC to {@link PAYEE} with the cap {@link CAP}. */
+  function buildPlan(overrides: Partial<Erc20AllowSubscriptionPlan> = {}): Erc20AllowSubscriptionPlan {
+    return {
+      token: USDC,
+      payee: PAYEE,
+      amount: AMOUNT,
+      cap: CAP,
+      staged: buildStaged(),
+      expectedCommitments: [EARLIER_COMMITMENT],
+      ...overrides,
+    };
+  }
+
+  /** The transaction that the wallet must get for `step` of a plan with `staged`, built by the builders that the vectors pin. */
+  function expectedTransaction(step: Erc20AllowSubscriptionStep, staged: StagedErc20AllowDsl) {
+    switch (step) {
+      case "payment":
+        return { account: EOA, to: USDC, data: buildErc20TransferCalldata(PAYEE, AMOUNT) };
+      case "approve":
+        return {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        };
+      case "cap":
+        return { account: EOA, to: ERC20_ALLOW_ADAPTER, data: buildErc20AllowSetCapsCalldata([CAP]) };
+      case "commit": {
+        const commit = buildErc20AllowCommitTransaction({
+          owner: EOA,
+          dslRegistry: DSL_REGISTRY,
+          commitment: staged.commitment,
+          validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
+          engineSig: staged.engineSig,
+          adapter: ERC20_ALLOW_ADAPTER,
+        });
+        return { account: EOA, to: commit.to, data: commit.data };
+      }
+    }
+  }
+
+  /** The hash that the fake wallet returns for its `index`-th transaction, counted from 1. */
+  function txHashOfSend(index: number): Hex {
+    return numberToHex(index, { size: 32 });
+  }
+
+  /** The state of the fake chain that the setup reads. */
+  interface SubscriptionChainState {
+    allowance: bigint;
+    /** The `capOf` answer: `[isSet, limit, periodSeconds, spentInPeriod]`. */
+    cap: [boolean, bigint, number, bigint];
+    /** The `commitments` answer: `[hash, version]`. */
+    commitment: [Hex, bigint];
+    blocked: boolean;
+  }
+
+  /** What a test may change about the fake chain. */
+  interface SubscriptionChainOptions {
+    initial?: Partial<SubscriptionChainState>;
+    /** The steps whose transaction succeeds and changes nothing; a payment among them emits no `Transfer` event. */
+    inertSteps?: readonly Erc20AllowSubscriptionStep[];
+    /** The steps whose transaction reverts. */
+    revertedSteps?: readonly Erc20AllowSubscriptionStep[];
+  }
+
+  /** The step that a transaction of the fake wallet does, read from its target and its calldata. */
+  function stepOfTransaction(to: Hex, data: Hex): Erc20AllowSubscriptionStep {
+    if (to === DSL_REGISTRY) return "commit";
+    if (to === ERC20_ALLOW_ADAPTER) return "cap";
+    if (to === USDC && data === buildErc20TransferCalldata(PAYEE, AMOUNT)) return "payment";
+    if (to === USDC && data === buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE))
+      return "approve";
+    throw new Error(`unexpected transaction to ${to}`);
+  }
+
+  /**
+   * A fake chain and a wallet of {@link EOA} on it. Each transaction of the
+   * wallet changes the chain state as its step does on the real chain,
+   * unless `options` makes it inert or reverted. `events` logs each tip read
+   * as `tip` and each transaction as `send <step>`; `readBlocks` lists the
+   * block of each chain read.
+   */
+  function buildSubscriptionChain(options: SubscriptionChainOptions = {}) {
+    const state: SubscriptionChainState = {
+      allowance: 0n,
+      cap: [false, 0n, 0, 0n],
+      commitment: [`0x${"00".repeat(32)}`, 0n],
+      blocked: false,
+      ...options.initial,
+    };
+    const events: string[] = [];
+    const readBlocks: (bigint | undefined)[] = [];
+    const receipts = new Map<Hex, Record<string, unknown>>();
+    let tip = 9n;
+    let sends = 0;
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient(),
+      getBlockNumber: vi.fn(async () => {
+        events.push("tip");
+        tip += 1n;
+        return tip;
+      }),
+      readContract: vi.fn(async ({ address, functionName, blockNumber }) => {
+        readBlocks.push(blockNumber);
+        if (functionName === "delegationAdapters") return [SAFE_ADAPTER, ERC20_ALLOW_ADAPTER];
+        if (functionName === "isBlocked") return state.blocked;
+        if (functionName === "allowance") return state.allowance;
+        if (functionName === "capOf") return state.cap;
+        if (functionName === "commitments") return state.commitment;
+        throw new Error(`unexpected read ${address}.${functionName}`);
+      }),
+      getCode: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => {
+        readBlocks.push(blockNumber);
+        return undefined;
+      }),
+      waitForTransactionReceipt: vi.fn(async ({ hash }: { hash: Hex }) => receipts.get(hash)),
+    };
+    const wallet = {
+      signTypedData: vi.fn(),
+      signMessage: vi.fn(),
+      sendTransaction: vi.fn(async ({ to, data }: { account: Hex; to: Hex; data: Hex }) => {
+        const step = stepOfTransaction(to, data);
+        sends += 1;
+        events.push(`send ${step}`);
+        const txHash = txHashOfSend(sends);
+        const reverted = options.revertedSteps?.includes(step) ?? false;
+        const changesState = !reverted && !(options.inertSteps?.includes(step) ?? false);
+        if (changesState && step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
+        if (changesState && step === "cap") {
+          const spentKept = state.cap[0] && state.cap[2] === CAP.periodSeconds ? state.cap[3] : 0n;
+          state.cap = [true, CAP.limit, CAP.periodSeconds, spentKept];
+        }
+        if (changesState && step === "commit") state.commitment = [STAGED_COMMITMENT, state.commitment[1] + 1n];
+        const transferLog = {
+          address: USDC,
+          topics: [toEventSelector("Transfer(address,address,uint256)"), pad(EOA), pad(PAYEE)],
+          data: numberToHex(AMOUNT, { size: 32 }),
+        };
+        receipts.set(txHash, {
+          status: reverted ? "reverted" : "success",
+          transactionHash: txHash,
+          logs: changesState && step === "payment" ? [transferLog] : [],
+          blockNumber: FIRST_RECEIPT_BLOCK + BigInt(sends - 1),
+        });
+        return txHash;
+      }),
+      getAddresses: vi.fn().mockResolvedValue([EOA]),
+      getChainId: vi.fn().mockResolvedValue(31337),
+    };
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), wallet, {
+      safe: SAFE_ADAPTER,
+      erc20_allow: ERC20_ALLOW_ADAPTER,
+    });
+    return { client, wallet, publicClient, events, readBlocks };
+  }
+
+  /** Callbacks that log each request, each submission and each confirmed step into `log`. */
+  function buildLoggingCallbacks(log: string[]) {
+    return {
+      onRequested: (step: Erc20AllowSubscriptionStep) => log.push(`requested ${step}`),
+      onSubmitted: (step: Erc20AllowSubscriptionStep, txHash: Hex) => log.push(`submitted ${step} ${txHash}`),
+      onStepConfirmed: ({ step, txHash, blockNumber }: Erc20AllowSubscriptionConfirmedStep) =>
+        log.push(`confirmed ${step} ${txHash} ${blockNumber}`),
+    };
+  }
+
+  /** An unlimited allowance that pulls lowered, and the target cap with some of it spent. */
+  const APPROVED_AND_CAPPED: Partial<SubscriptionChainState> = {
+    allowance: ERC20_ALLOW_UNLIMITED_ALLOWANCE - 25n,
+    cap: [true, CAP.limit, CAP.periodSeconds, 5n],
+  };
+
+  /** A fresh wallet gets the 4 requests in their order, each after a tip read, and each callback in order. */
+  it("sends the payment, the approval, the cap and the commit in order, each after a tip read", async () => {
+    const chain = buildSubscriptionChain();
+    const plan = buildPlan();
+    const signal = new AbortController().signal;
+    const log: string[] = [];
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan,
+      paymentConfirmed: false,
+      signal,
+      ...buildLoggingCallbacks(log),
+    });
+
+    expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK + 3n });
+    expect(chain.events).toEqual([
+      "tip",
+      "send payment",
+      "tip",
+      "send approve",
+      "tip",
+      "send cap",
+      "tip",
+      "send commit",
+      "tip",
+    ]);
+    expect(chain.wallet.sendTransaction.mock.calls).toEqual(
+      STEPS.map((step) => [expectedTransaction(step, plan.staged), { signal }]),
+    );
+    expect(log).toEqual(
+      STEPS.flatMap((step, index) => [
+        `requested ${step}`,
+        `submitted ${step} ${txHashOfSend(index + 1)}`,
+        `confirmed ${step} ${txHashOfSend(index + 1)} ${FIRST_RECEIPT_BLOCK + BigInt(index)}`,
+      ]),
+    );
+  });
+
+  /** A read after a receipt is pinned at the receipt's block, so a node behind it cannot hide the step's state. */
+  it("reads the chain state after each step at or above the block of its receipt", async () => {
+    const chain = buildSubscriptionChain();
+
+    await chain.client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false });
+
+    expect([...new Set(chain.readBlocks)]).toEqual([10n, 101n, 102n, 103n, 104n]);
+  });
+
+  /** A confirmed payment, an unlimited allowance and the target cap leave only the commit. */
+  it("skips each step that the chain state and the confirmed payment already satisfy", async () => {
+    const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: true,
+    });
+
+    expect(chain.events).toEqual(["tip", "send commit", "tip"]);
+    expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK });
+  });
+
+  /** A setup that is complete on chain asks the wallet nothing, so a second run is safe. */
+  it("completes with no wallet request when every step is on chain", async () => {
+    const chain = buildSubscriptionChain({
+      initial: { ...APPROVED_AND_CAPPED, commitment: [STAGED_COMMITMENT, 1n] },
+    });
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: true,
+    });
+
+    expect(outcome).toEqual({ kind: "completed", block: 10n });
+    expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(chain.wallet.getAddresses).not.toHaveBeenCalled();
+  });
+
+  /** An earlier commitment of the plan is this caller's own document, so the setup sends no commit. */
+  it("skips the commit when the chain holds an earlier commitment of the plan", async () => {
+    const chain = buildSubscriptionChain({ initial: { commitment: [EARLIER_COMMITMENT, 1n] } });
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: true,
+    });
+
+    expect(chain.events).toEqual(["tip", "send approve", "tip", "send cap", "tip"]);
+    expect(outcome.kind).toBe("completed");
+  });
+
+  /** A commitment that the plan does not expect is another document, and the setup stops before any request. */
+  it("stops on a chain commitment that the plan does not expect", async () => {
+    const chain = buildSubscriptionChain({ initial: { commitment: [OTHER_COMMITMENT, 3n] } });
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+    });
+
+    expect(outcome).toEqual({ kind: "unexpected_commitment", commitment: { hash: OTHER_COMMITMENT, version: 3 } });
+    expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** Each stop reason, set just before a request, ends the setup before that request and after the ones before it. */
+  it.each(
+    STEPS.flatMap((step, index) =>
+      (["cancelled", "wallet_on_other_chain", "wallet_on_other_account"] as const).map(
+        (reason) => [step, reason, index] as const,
+      ),
+    ),
+  )("stops before the %s request for %s", async (step, reason, index) => {
+    const chain = buildSubscriptionChain();
+    const controller = new AbortController();
+    const stop = () => {
+      if (reason === "cancelled") controller.abort();
+      if (reason === "wallet_on_other_chain") chain.wallet.getChainId.mockResolvedValue(137);
+      if (reason === "wallet_on_other_account") chain.wallet.getAddresses.mockResolvedValue([PAYEE]);
+    };
+    if (index === 0) stop();
+    const onRequested = vi.fn();
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+      signal: controller.signal,
+      onRequested,
+      onStepConfirmed: (confirmed) => {
+        if (confirmed.step === STEPS[index - 1]) stop();
+      },
+    });
+
+    expect(outcome).toEqual({ kind: "stopped_before_request", step, reason });
+    expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(index);
+    expect(onRequested.mock.calls.map(([requested]) => requested)).toEqual(STEPS.slice(0, index));
+  });
+
+  /** A wallet client that saw the signal aborted before it asked the wallet stops the setup at that step. */
+  it("stops when the wallet client reports the request cancelled", async () => {
+    const chain = buildSubscriptionChain();
+    chain.wallet.sendTransaction.mockRejectedValueOnce(new OwnerRequestCancelledError());
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+      signal: new AbortController().signal,
+    });
+
+    expect(outcome).toEqual({ kind: "stopped_before_request", step: "payment", reason: "cancelled" });
+  });
+
+  /** A rejection by the payer stays the wallet's own error. */
+  it("rejects with the wallet's error when the payer rejects a request", async () => {
+    const chain = buildSubscriptionChain();
+    const walletError = new Error("User rejected the request.");
+    chain.wallet.sendTransaction.mockRejectedValueOnce(walletError);
+
+    await expect(
+      chain.client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+    ).rejects.toBe(walletError);
+  });
+
+  /** A wallet client that cannot say its account and chain cannot be checked, so the setup refuses it before any read. */
+  it("refuses a wallet client with no identity readers before any read", async () => {
+    const chain = buildSubscriptionChain();
+    const { client, wallet } = makeClient(
+      chain.publicClient,
+      makeSpyRoutedFetch({}),
+      { signTypedData: vi.fn(), signMessage: vi.fn(), sendTransaction: vi.fn() },
+      { safe: SAFE_ADAPTER, erc20_allow: ERC20_ALLOW_ADAPTER },
+    );
+
+    await expect(
+      client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+    ).rejects.toThrow("this wallet client cannot report its account and chain");
+    expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** An attestation that lapses during the earlier steps stops the setup before the commit, with the outcome to stage again. */
+  it("checks the deadline before the commit and asks the caller to stage again", async () => {
+    const chain = buildSubscriptionChain();
+    const staged = buildStaged();
+    try {
+      const outcome = await chain.client.setUpErc20AllowSubscription({
+        payer: EOA,
+        plan: buildPlan({ staged }),
+        paymentConfirmed: false,
+        onSubmitted: (step) => {
+          if (step === "cap") vi.setSystemTime((staged.attestationValidUntilUnixSeconds + 1) * 1000);
+        },
+      });
+
+      expect(outcome).toEqual({ kind: "attestation_lapsed" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(chain.events).toEqual(["tip", "send payment", "tip", "send approve", "tip", "send cap", "tip"]);
+  });
+
+  /** A payment with no `Transfer` event, or a reverted one, ends the setup, and no later step is asked. */
+  it.each([
+    ["a payment with no transfer event", { inertSteps: ["payment"] }, "mined_without_transfer"],
+    ["a reverted payment", { revertedSteps: ["payment"] }, "reverted"],
+  ] as const)("reports %s as a payment that is not made", async (_label, options, reason) => {
+    const chain = buildSubscriptionChain(options);
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+    });
+
+    expect(outcome).toEqual({ kind: "payment_not_made", reason, txHash: txHashOfSend(1) });
+    expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  /** A reverted step ends the setup with that step and its hash, and the steps before it stay. */
+  it("reports a step that reverts, and asks for no later step", async () => {
+    const chain = buildSubscriptionChain({ revertedSteps: ["cap"] });
+    const onStepConfirmed = vi.fn();
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+      onStepConfirmed,
+    });
+
+    expect(outcome).toEqual({ kind: "step_reverted", step: "cap", txHash: txHashOfSend(3) });
+    expect(chain.events).toEqual(["tip", "send payment", "tip", "send approve", "tip", "send cap"]);
+    expect(onStepConfirmed.mock.calls.map(([confirmed]) => confirmed.step)).toEqual(["payment", "approve"]);
+  });
+
+  /** A step whose receipt lands but whose chain state stays the same ends the setup; the wallet is not asked again. */
+  it.each(["approve", "cap", "commit"] as const)(
+    "ends a %s whose receipt lands and whose chain state does not change",
+    async (step) => {
+      const chain = buildSubscriptionChain({ inertSteps: [step] });
+      const onStepConfirmed = vi.fn();
+      const index = STEPS.indexOf(step);
+
+      const outcome = await chain.client.setUpErc20AllowSubscription({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        onStepConfirmed,
+      });
+
+      expect(outcome).toEqual({ kind: "step_without_effect", step, txHash: txHashOfSend(index + 1) });
+      expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(index + 1);
+      expect(onStepConfirmed.mock.calls.map(([confirmed]) => confirmed.step)).toEqual(STEPS.slice(0, index));
+    },
+  );
+
+  /** A blocked owner gets the not-live refusal before any request. */
+  it("refuses a blocked owner before any request", async () => {
+    const chain = buildSubscriptionChain({ initial: { blocked: true } });
+
+    const error = await chain.client
+      .setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false })
+      .catch((rejection: unknown) => rejection);
+
+    expect(error).toBeInstanceOf(Erc20AllowNotLiveError);
+    expect((error as Erc20AllowNotLiveError).reason).toEqual({ kind: "blocked" });
+    expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** A plan that the setup cannot carry out is refused before any read and any request. */
+  it.each([
+    [
+      "an adapter that is not the configured row",
+      buildPlan({ staged: { ...buildStaged(), adapter: SAFE_ADAPTER } }),
+      "is not this chain's configured ERC20Allow adapter",
+    ],
+    ["a cap on another token", buildPlan({ cap: { ...CAP, token: USDT0 } }), "must be on its payment token"],
+    [
+      "a cap window under one hour",
+      buildPlan({ cap: { ...CAP, periodSeconds: 3599 } }),
+      "under the minimum of 3600 seconds",
+    ],
+    ["a document of another account", buildPlan({ staged: { ...buildStaged(), account: PAYEE } }), "not to the payer"],
+    [
+      "a document that pulls another token",
+      buildPlan({
+        staged: {
+          ...buildStaged(),
+          tokens: [
+            { symbol: "USDC", address: USDC },
+            { symbol: "USDT0", address: USDT0 },
+          ],
+        },
+      }),
+      "which the setup does not approve",
+    ],
+  ] as const)("refuses %s", async (_label, plan, message) => {
+    const chain = buildSubscriptionChain();
+
+    await expect(
+      chain.client.setUpErc20AllowSubscription({ payer: EOA, plan, paymentConfirmed: false }),
+    ).rejects.toThrow(message);
+    expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** A thrown callback does not stop the setup. */
+  it("continues when a callback throws", async () => {
+    const chain = buildSubscriptionChain();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const thrower = () => {
+      throw new Error("callback failed");
+    };
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+      onRequested: thrower,
+      onSubmitted: thrower,
+      onStepConfirmed: thrower,
+    });
+
+    expect(outcome.kind).toBe("completed");
+    expect(warn).toHaveBeenCalledTimes(12);
+    warn.mockRestore();
   });
 });

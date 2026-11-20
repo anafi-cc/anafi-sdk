@@ -6,15 +6,22 @@ import {
   buildErc20AllowCommitTransaction,
   buildErc20AllowSetBlockedCalldata,
   buildErc20AllowSetCapsCalldata,
+  buildErc20AllowSubscriptionCalls,
   buildErc20ApproveCalldata,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+  erc20AllowCapAfterSetCaps,
   erc20AllowDocumentTokenSymbols,
   erc20AllowNotLiveReason,
   isUnlimitedErc20Allowance,
   readErc20AllowDelegation,
+  type Erc20AllowCap,
   type Erc20AllowDelegation,
+  type Erc20AllowSubscriptionCall,
+  type Erc20AllowSubscriptionPlan,
+  type Erc20AllowSubscriptionStep,
 } from "../src/erc20Allow";
-import type { Hex } from "../src/types";
+import { buildErc20TransferCalldata } from "../src/erc20Payment";
+import type { Hex, OnChainDsl } from "../src/types";
 
 const ADAPTER = `0x${"23".repeat(20)}` as Hex;
 const ACCOUNT = `0x${"ee".repeat(20)}` as Hex;
@@ -230,5 +237,162 @@ describe("erc20AllowDocumentTokenSymbols", () => {
       "USDT0",
     ]);
     expect(erc20AllowDocumentTokenSymbols({ feeToken: null, sendTokens: ["USDT0"] })).toEqual(["USDT0"]);
+  });
+});
+
+describe("erc20AllowCapAfterSetCaps", () => {
+  /** The cap that each test sets: 30 units in each window of 30 days. */
+  const ENTRY = { token: USDC, limit: 30n, periodSeconds: 30 * 86_400 };
+
+  /** A token with no cap gets the new cap with nothing spent. */
+  it("answers the new cap with nothing spent where no cap is set", () => {
+    expect(erc20AllowCapAfterSetCaps(null, ENTRY)).toEqual({
+      limit: 30n,
+      periodSeconds: 30 * 86_400,
+      spentInPeriod: 0n,
+    });
+  });
+
+  /** The adapter keeps the spent amount when only the limit changes, so a lower limit can leave no room. */
+  it("keeps the spent amount when the window length stays the same", () => {
+    const current: Erc20AllowCap = { limit: 10n, periodSeconds: 30 * 86_400, spentInPeriod: 10n };
+    expect(erc20AllowCapAfterSetCaps(current, ENTRY)).toEqual({
+      limit: 30n,
+      periodSeconds: 30 * 86_400,
+      spentInPeriod: 10n,
+    });
+  });
+
+  /** A new window length starts a new window, with nothing spent. */
+  it("starts with nothing spent when the window length changes", () => {
+    const current: Erc20AllowCap = { limit: 10n, periodSeconds: 3_600, spentInPeriod: 10n };
+    expect(erc20AllowCapAfterSetCaps(current, ENTRY)).toEqual({
+      limit: 30n,
+      periodSeconds: 30 * 86_400,
+      spentInPeriod: 0n,
+    });
+  });
+});
+
+describe("buildErc20AllowSubscriptionCalls", () => {
+  const PAYEE = `0x${"66".repeat(20)}` as Hex;
+  const DSL_REGISTRY = `0x${"12".repeat(20)}` as Hex;
+  const AMOUNT = 10_000_000n;
+  const STAGED_COMMITMENT = `0x${"ab".repeat(32)}` as Hex;
+  const EARLIER_COMMITMENT = `0x${"78".repeat(32)}` as Hex;
+  const OTHER_COMMITMENT = `0x${"79".repeat(32)}` as Hex;
+  const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
+  const VALID_UNTIL = 2_000_000_000;
+  /** The target cap: 3 payments in each window of 30 days. */
+  const CAP = { token: USDC, limit: 3n * AMOUNT, periodSeconds: 30 * 86_400 };
+
+  /** A monthly payment of 10 USDC from {@link ACCOUNT}, with an earlier commitment that the caller staged for it. */
+  const PLAN: Erc20AllowSubscriptionPlan = {
+    token: USDC,
+    payee: PAYEE,
+    amount: AMOUNT,
+    cap: CAP,
+    staged: {
+      account: ACCOUNT,
+      adapter: ADAPTER,
+      yaml: "rules: {}",
+      salt: `0x${"44".repeat(32)}` as Hex,
+      commitment: STAGED_COMMITMENT,
+      engineSig: ENGINE_SIG,
+      attestationValidUntilUnixSeconds: VALID_UNTIL,
+      warnings: [],
+      tokens: [{ symbol: "USDC", address: USDC }],
+      approvals: [],
+    },
+    expectedCommitments: [EARLIER_COMMITMENT],
+  };
+
+  /** Each call of the setup, built by the calldata builders that the vectors pin. */
+  const CALL_OF_STEP: Record<Erc20AllowSubscriptionStep, Erc20AllowSubscriptionCall> = {
+    payment: { step: "payment", to: USDC, data: buildErc20TransferCalldata(PAYEE, AMOUNT) },
+    approve: {
+      step: "approve",
+      to: USDC,
+      data: buildErc20ApproveCalldata(ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+    },
+    cap: { step: "cap", to: ADAPTER, data: buildErc20AllowSetCapsCalldata([CAP]) },
+    commit: {
+      step: "commit",
+      to: DSL_REGISTRY,
+      data: buildErc20AllowCommitTransaction({
+        owner: ACCOUNT,
+        dslRegistry: DSL_REGISTRY,
+        commitment: STAGED_COMMITMENT,
+        validUntil: BigInt(VALID_UNTIL),
+        engineSig: ENGINE_SIG,
+        adapter: ADAPTER,
+      }).data,
+    },
+  };
+
+  /** Each allowance case, and whether it needs the approval. */
+  const ALLOWANCE_CASES = [
+    ["allowance zero", 0n, true],
+    ["a finite allowance", 5_000_000n, true],
+    ["an unlimited allowance lowered by pulls", ERC20_ALLOW_UNLIMITED_ALLOWANCE - 25_000_000n, false],
+  ] as const;
+  /** Each cap case, and whether it needs the cap call. */
+  const CAP_CASES = [
+    ["no cap", null, true],
+    ["the target cap", { limit: CAP.limit, periodSeconds: CAP.periodSeconds, spentInPeriod: 7n }, false],
+    ["another limit", { limit: AMOUNT, periodSeconds: CAP.periodSeconds, spentInPeriod: 0n }, true],
+    ["another window", { limit: CAP.limit, periodSeconds: 86_400, spentInPeriod: 0n }, true],
+  ] as const;
+  const COMBINATIONS = ALLOWANCE_CASES.flatMap(([allowanceLabel, allowance, needsApprove]) =>
+    CAP_CASES.flatMap(([capLabel, cap, needsCap]) =>
+      [false, true].map(
+        (paymentConfirmed) =>
+          [
+            `${allowanceLabel}, ${capLabel}, payment ${paymentConfirmed ? "confirmed" : "not confirmed"}`,
+            allowance,
+            cap as Erc20AllowCap | null,
+            paymentConfirmed,
+            [
+              ...(paymentConfirmed ? [] : (["payment"] as const)),
+              ...(needsApprove ? (["approve"] as const) : []),
+              ...(needsCap ? (["cap"] as const) : []),
+              "commit" as const,
+            ],
+          ] as const,
+      ),
+    ),
+  );
+
+  /** The list keeps the fixed order and leaves out each step that the facts already satisfy. */
+  it.each(COMBINATIONS)("lists the calls for %s", (_label, allowance, cap, paymentConfirmed, steps) => {
+    expect(
+      buildErc20AllowSubscriptionCalls({
+        plan: PLAN,
+        dslRegistry: DSL_REGISTRY,
+        paymentConfirmed,
+        chain: { allowance, cap, commitment: null },
+      }),
+    ).toEqual(steps.map((step) => CALL_OF_STEP[step]));
+  });
+
+  /** A chain commitment of the plan leaves out the commit; any other commitment keeps it, and the caller refuses that case. */
+  it.each([
+    ["no commitment", null, true],
+    ["the staged commitment", { hash: STAGED_COMMITMENT, version: 1 }, false],
+    ["an earlier commitment of the plan", { hash: EARLIER_COMMITMENT, version: 1 }, false],
+    ["the staged commitment in upper case", { hash: `0x${"AB".repeat(32)}` as Hex, version: 2 }, false],
+    ["another commitment", { hash: OTHER_COMMITMENT, version: 1 }, true],
+  ] as const)("lists the commit for %s", (_label, commitment, listsCommit) => {
+    const calls = buildErc20AllowSubscriptionCalls({
+      plan: PLAN,
+      dslRegistry: DSL_REGISTRY,
+      paymentConfirmed: true,
+      chain: {
+        allowance: ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+        cap: { limit: CAP.limit, periodSeconds: CAP.periodSeconds, spentInPeriod: 0n },
+        commitment: commitment as OnChainDsl | null,
+      },
+    });
+    expect(calls).toEqual(listsCommit ? [CALL_OF_STEP.commit] : []);
   });
 });
