@@ -1,5 +1,11 @@
 import { bytesToHex, encodeFunctionData, hexToBytes, isAddress, isHex, toEventSelector, zeroAddress } from "viem";
-import { ANAFI_DSL_REGISTRY_ABI, ANAFI_REGISTRY_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "./abi";
+import {
+  ANAFI_DSL_REGISTRY_ABI,
+  ANAFI_REGISTRY_ABI,
+  ERC20_TRANSFER_EVENT_ABI,
+  SAFE_ABI,
+  SAFE_PROXY_FACTORY_ABI,
+} from "./abi";
 import {
   accountMatchesSafeAdapter,
   classifyErc20AllowAccount as classifyErc20AllowAccountAtBlock,
@@ -67,11 +73,17 @@ import {
 } from "./erc20Allow";
 import {
   buildErc20TransferCalldata,
+  ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS,
   logsHoldErc20Transfer,
   OwnerRequestCancelledError,
   type Erc20PaymentOutcome,
+  type Erc20PaymentTransactionState,
   type Erc20PaymentTransfer,
+  type Erc20PaymentTransferLocation,
+  type Erc20PaymentTransferScan,
   type OwnerRequestStopReason,
+  type ReadErc20PaymentTransactionStateParams,
+  type ScanErc20PaymentTransfersParams,
   type SendErc20PaymentParams,
   type TransactionLog,
 } from "./erc20Payment";
@@ -153,6 +165,18 @@ export interface AnafiPublicClient extends AdapterPublicClient {
   }): Promise<unknown>;
   /** The native balance of `address` in wei. */
   getBalance(args: { address: Hex }): Promise<bigint>;
+  /** The receipt of `hash`, as viem's `getTransactionReceipt` answers it; it throws `TransactionReceiptNotFoundError` when the node has none. */
+  getTransactionReceipt?(args: { hash: Hex }): Promise<unknown>;
+  /** The transaction `hash`, as viem's `getTransaction` answers it; it throws `TransactionNotFoundError` when the node does not know it. */
+  getTransaction?(args: { hash: Hex }): Promise<unknown>;
+  /** The `Transfer` logs of `address` from `args.from` to `args.to` in the blocks `fromBlock` to `toBlock`, as viem's `getLogs` answers them. */
+  getLogs?(args: {
+    address: Hex;
+    event: typeof ERC20_TRANSFER_EVENT_ABI;
+    args: { from: Hex; to: Hex };
+    fromBlock: bigint;
+    toBlock: bigint;
+  }): Promise<unknown[]>;
 }
 
 /** The wallet methods the SDK uses: signatures for writes and SIWE sign-ins, the owner's own transactions, and the wallet's present account and chain. */
@@ -667,6 +691,28 @@ export interface AnafiClient {
    * answer mean no batch. It never rejects.
    */
   readWalletAtomicBatchSupport(account: Hex): Promise<boolean>;
+  /**
+   * Reads what the chain shows now of the stored payment transaction
+   * `params.txHash`, with no wallet request. `paid` needs the token's
+   * `Transfer(payer, payee, amount)` event in a successful receipt
+   * ({@link logsHoldErc20Transfer}). With no receipt it asks the node for the
+   * transaction: `pending` when the node knows it, `not_found` when it does
+   * not. The result has no block time. A failed read, a receipt that names
+   * no mined transaction, and a public client with no `getTransactionReceipt`
+   * or no `getTransaction` reject.
+   */
+  readErc20PaymentTransactionState(
+    params: ReadErc20PaymentTransactionStateParams,
+  ): Promise<Erc20PaymentTransactionState>;
+  /**
+   * Scans the token's `Transfer(payer, payee, amount)` events from
+   * `params.fromBlock` to the uncached tip, at most
+   * {@link ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS} blocks in one log read, with
+   * no wallet request. The amount must be exact, and a removed log does not
+   * count. A log with a malformed field, a failed read and a public client
+   * with no `getLogs` reject. A start above the tip reads no logs.
+   */
+  scanErc20PaymentTransfers(params: ScanErc20PaymentTransfersParams): Promise<Erc20PaymentTransferScan>;
 }
 
 /** The validated success reply from the stage route. */
@@ -711,8 +757,8 @@ const USER_REJECTED_REQUEST_CODE = 4001;
  * identifier exists.
  */
 const BATCH_REFUSAL_CODES: ReadonlySet<number> = new Set([4100, 4200, -32601, -32602, 5700, 5710, 5740, 5750, 5760]);
-/** How deep {@link readWalletErrorCode} follows an error's `cause` chain. */
-const MAX_WALLET_ERROR_CAUSE_DEPTH = 16;
+/** How deep {@link readWalletErrorCode} and {@link hasErrorNamed} follow an error's `cause` chain. */
+const MAX_ERROR_CAUSE_DEPTH = 16;
 /**
  * How long the SDK's own reads pinned after its own write may take, retries
  * included (see {@link readAtBlock}): the deploy check after an owner-sent
@@ -817,23 +863,68 @@ interface MinedOwnerTransaction {
 }
 
 /**
+ * Answers what the receipt `rawReceipt` of the transaction submitted as
+ * `submittedTxHash` says of the payment `transfer`
+ * ({@link readErc20PaymentReceipt}): `paid` when a successful receipt holds
+ * the `Transfer` event of `transfer`, else `reverted` for a failed receipt and
+ * `mined_without_transfer` for a successful one.
+ */
+function readErc20PaymentReceiptVerdict(
+  rawReceipt: unknown,
+  submittedTxHash: Hex,
+  transfer: Erc20PaymentTransfer,
+): Extract<Erc20PaymentOutcome, { kind: "paid" | "reverted" | "mined_without_transfer" }> {
+  const receipt = readErc20PaymentReceipt(rawReceipt, submittedTxHash);
+  const txHash = receipt.transactionHash;
+  if (receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer))
+    return { kind: "paid", txHash, blockNumber: receipt.blockNumber };
+  return receipt.status === "success" ? { kind: "mined_without_transfer", txHash } : { kind: "reverted", txHash };
+}
+
+/**
  * Answers what became of the payment `transfer` from the receipt of `mined`
- * ({@link readErc20PaymentReceipt}). `paid` needs the `Transfer` event of
- * `transfer` in the logs of a successful receipt, also after a cancel that
- * the wallet reported; else a cancel replacement is `cancelled_in_wallet`, a
- * failed receipt `reverted`, and a successful one `mined_without_transfer`.
+ * ({@link readErc20PaymentReceiptVerdict}). `paid` stands also after a cancel
+ * that the wallet reported; each other verdict after a cancel replacement is
+ * `cancelled_in_wallet`.
  */
 function readErc20PaymentOutcome(
   mined: MinedOwnerTransaction,
   transfer: Erc20PaymentTransfer,
 ): Exclude<Erc20PaymentOutcome, { kind: "stopped_before_request" }> {
-  const receipt = readErc20PaymentReceipt(mined.rawReceipt, mined.submittedTxHash);
-  const txHash = receipt.transactionHash;
-  if (receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer))
-    return { kind: "paid", txHash, blockNumber: receipt.blockNumber };
-  if (mined.replacementReason === "cancelled") return { kind: "cancelled_in_wallet", txHash };
-  if (receipt.status !== "success") return { kind: "reverted", txHash };
-  return { kind: "mined_without_transfer", txHash };
+  const verdict = readErc20PaymentReceiptVerdict(mined.rawReceipt, mined.submittedTxHash, transfer);
+  if (verdict.kind !== "paid" && mined.replacementReason === "cancelled")
+    return { kind: "cancelled_in_wallet", txHash: verdict.txHash };
+  return verdict;
+}
+
+/** One `Transfer` log that a scan read: the log, where it is, and whether the node removed it in a reorganization. */
+interface ScannedTransferLog extends Erc20PaymentTransferLocation {
+  log: TransactionLog;
+  removed: boolean;
+}
+
+/** Reads log `index` of a scan in viem's form, and throws on a missing or malformed field. */
+function readScannedTransferLog(value: unknown, index: number): ScannedTransferLog {
+  const label = `Transfer scan log ${index}`;
+  const entry = responseRecord(value, label);
+  const { address, topics, data, transactionHash, blockNumber, logIndex, removed } = entry;
+  if (typeof address !== "string" || !isAddress(address, { strict: false }))
+    throw new Error(`${label}: invalid address`);
+  if (!Array.isArray(topics) || !topics.every((topic) => typeof topic === "string" && isHex(topic)))
+    throw new Error(`${label}: invalid topics`);
+  if (typeof data !== "string" || !isHex(data)) throw new Error(`${label}: invalid data`);
+  if (typeof transactionHash !== "string") throw new Error(`${label}: invalid transactionHash`);
+  assertBytes32Hex(transactionHash as Hex, `${label} transactionHash`);
+  if (typeof blockNumber !== "bigint" || blockNumber < 0n) throw new Error(`${label}: invalid blockNumber`);
+  if (typeof logIndex !== "number" || !Number.isSafeInteger(logIndex) || logIndex < 0)
+    throw new Error(`${label}: invalid logIndex`);
+  return {
+    log: { address: address as Hex, topics: topics as Hex[], data },
+    txHash: transactionHash as Hex,
+    blockNumber,
+    logIndex,
+    removed: removed === true,
+  };
 }
 
 /**
@@ -993,11 +1084,21 @@ function invokeSubmittedCallbackSafely<Submitted extends string>(
 /** The first numeric `code` on `error` or on its `cause` chain: the EIP-1193, JSON-RPC or EIP-5792 code of a wallet error; `null` when none is there. */
 function readWalletErrorCode(error: unknown): number | null {
   let link: unknown = error;
-  for (let depth = 0; typeof link === "object" && link !== null && depth < MAX_WALLET_ERROR_CAUSE_DEPTH; depth += 1) {
+  for (let depth = 0; typeof link === "object" && link !== null && depth < MAX_ERROR_CAUSE_DEPTH; depth += 1) {
     if ("code" in link && typeof link.code === "number") return link.code;
     link = "cause" in link ? link.cause : undefined;
   }
   return null;
+}
+
+/** Whether `error` or an error on its `cause` chain has the name `name`, the way to know a viem error class without `instanceof`. */
+function hasErrorNamed(error: unknown, name: string): boolean {
+  let link: unknown = error;
+  for (let depth = 0; typeof link === "object" && link !== null && depth < MAX_ERROR_CAUSE_DEPTH; depth += 1) {
+    if ("name" in link && link.name === name) return true;
+    link = "cause" in link ? link.cause : undefined;
+  }
+  return false;
 }
 
 /** Runs `onRequested` just before a wallet request; a thrown callback does not stop the flow. */
@@ -2522,6 +2623,63 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return status === "supported" || status === "ready";
   }
 
+  async function readErc20PaymentTransactionState(
+    params: ReadErc20PaymentTransactionStateParams,
+  ): Promise<Erc20PaymentTransactionState> {
+    const { publicClient } = cfg;
+    if (publicClient.getTransactionReceipt === undefined || publicClient.getTransaction === undefined)
+      throw new Error("this public client cannot read transactions and receipts, which a stored payment needs");
+    let rawReceipt: unknown;
+    try {
+      rawReceipt = await publicClient.getTransactionReceipt({ hash: params.txHash });
+    } catch (receiptError) {
+      if (!hasErrorNamed(receiptError, "TransactionReceiptNotFoundError")) throw receiptError;
+      try {
+        await publicClient.getTransaction({ hash: params.txHash });
+        return { kind: "pending" };
+      } catch (transactionError) {
+        if (hasErrorNamed(transactionError, "TransactionNotFoundError")) return { kind: "not_found" };
+        throw transactionError;
+      }
+    }
+    return readErc20PaymentReceiptVerdict(rawReceipt, params.txHash, {
+      token: params.token,
+      from: params.payer,
+      to: params.payee,
+      amount: params.amount,
+    });
+  }
+
+  async function scanErc20PaymentTransfers(params: ScanErc20PaymentTransfersParams): Promise<Erc20PaymentTransferScan> {
+    const { publicClient } = cfg;
+    if (publicClient.getLogs === undefined)
+      throw new Error("this public client cannot read logs, which a scan for a payment needs");
+    const tip = await publicClient.getBlockNumber({ cacheTime: 0 });
+    if (params.fromBlock > tip) return { transfers: [], toBlock: tip, reachedTip: true };
+    const lastAllowedBlock = params.fromBlock + ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS - 1n;
+    const toBlock = tip < lastAllowedBlock ? tip : lastAllowedBlock;
+    const logs = await publicClient.getLogs({
+      address: params.token,
+      event: ERC20_TRANSFER_EVENT_ABI,
+      args: { from: params.payer, to: params.payee },
+      fromBlock: params.fromBlock,
+      toBlock,
+    });
+    const transfer = { token: params.token, from: params.payer, to: params.payee, amount: params.amount };
+    const transfers = logs
+      .map(readScannedTransferLog)
+      .filter((scanned) => !scanned.removed && logsHoldErc20Transfer([scanned.log], transfer))
+      .map(({ txHash, blockNumber, logIndex }) => ({ txHash, blockNumber, logIndex }))
+      .sort((left, right) =>
+        left.blockNumber === right.blockNumber
+          ? left.logIndex - right.logIndex
+          : left.blockNumber < right.blockNumber
+            ? -1
+            : 1,
+      );
+    return { transfers, toBlock, reachedTip: toBlock === tip };
+  }
+
   return {
     readEngineEncKey,
     predictSafe,
@@ -2566,5 +2724,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     setUpErc20AllowSubscriptionInBatch,
     readErc20AllowSubscriptionBatchResult,
     readWalletAtomicBatchSupport,
+    readErc20PaymentTransactionState,
+    scanErc20PaymentTransfers,
   };
 }

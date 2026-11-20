@@ -13,10 +13,12 @@ import {
   size,
   slice,
   toEventSelector,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
 } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
-import { SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
+import { ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
@@ -34,7 +36,11 @@ import {
   type Erc20AllowSubscriptionStep,
   type StagedErc20AllowDsl,
 } from "../src/erc20Allow";
-import { buildErc20TransferCalldata, OwnerRequestCancelledError } from "../src/erc20Payment";
+import {
+  buildErc20TransferCalldata,
+  ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS,
+  OwnerRequestCancelledError,
+} from "../src/erc20Payment";
 import {
   buildSafeEnableModuleLeg,
   predictSafeAddress,
@@ -3680,6 +3686,256 @@ describe("ERC20Allow subscription setup", () => {
 
       await expect(failing.client.readWalletAtomicBatchSupport(EOA)).resolves.toBe(false);
       await expect(absent.client.readWalletAtomicBatchSupport(EOA)).resolves.toBe(false);
+    });
+  });
+});
+
+describe("reads of an earlier payment", () => {
+  const PAYEE = `0x${"44".repeat(20)}` as Hex;
+  /** The amount of the stored payment: 10 USDC in base units. */
+  const AMOUNT = 10_000_000n;
+  /** The stored payment, as the page's record names it. */
+  const STORED_PAYMENT = { token: USDC, payer: EOA, payee: PAYEE, amount: AMOUNT };
+
+  /** The log that `token` emits for `Transfer(from, to, amount)`, at `blockNumber` and `logIndex`, in transaction `txHash`. */
+  function buildTransferLog(
+    options: { amount?: bigint; from?: Hex; blockNumber?: bigint; logIndex?: number; txHash?: Hex } = {},
+  ) {
+    return {
+      address: USDC,
+      topics: [toEventSelector("Transfer(address,address,uint256)"), pad(options.from ?? EOA), pad(PAYEE)],
+      data: numberToHex(options.amount ?? AMOUNT, { size: 32 }),
+      blockNumber: options.blockNumber ?? RECEIPT_BLOCK,
+      logIndex: options.logIndex ?? 0,
+      transactionHash: options.txHash ?? OWNER_TX_HASH,
+      removed: false,
+    };
+  }
+
+  /**
+   * A client whose chain answers the earlier-payment readers with `readers`,
+   * and a wallet that must stay unasked. `getTransaction` answers a mined
+   * transaction unless `readers` replaces it; the other readers are absent
+   * unless `readers` names them.
+   */
+  function makeReadClient(
+    readers: Partial<Pick<AnafiPublicClient, "getTransactionReceipt" | "getTransaction" | "getLogs">>,
+  ) {
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient(),
+      getTransaction: vi.fn().mockResolvedValue({ hash: OWNER_TX_HASH, blockNumber: RECEIPT_BLOCK }),
+      ...readers,
+    };
+    const { client, wallet } = makeClient(publicClient, makeSpyRoutedFetch({}));
+    return { client, wallet, publicClient };
+  }
+
+  describe("readErc20PaymentTransactionState", () => {
+    /** A successful receipt with the transfer event proves the payment, with the mined hash and block. */
+    it("answers paid for a receipt that holds the transfer event", async () => {
+      const { client, wallet } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockResolvedValue({
+          status: "success",
+          transactionHash: OWNER_TX_HASH,
+          logs: [buildTransferLog()],
+          blockNumber: RECEIPT_BLOCK,
+        }),
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).resolves.toEqual({ kind: "paid", txHash: OWNER_TX_HASH, blockNumber: RECEIPT_BLOCK });
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(wallet.signTypedData).not.toHaveBeenCalled();
+    });
+
+    /** A reverted receipt and a successful receipt with no exact transfer are their own results. */
+    it.each([
+      ["reverted", "reverted", [buildTransferLog()]],
+      ["mined_without_transfer", "success", []],
+      ["mined_without_transfer", "success", [buildTransferLog({ amount: AMOUNT - 1n })]],
+    ] as const)("answers %s for a %s receipt that holds no proof", async (kind, status, logs) => {
+      const { client } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockResolvedValue({
+          status,
+          transactionHash: OWNER_TX_HASH,
+          logs,
+          blockNumber: RECEIPT_BLOCK,
+        }),
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).resolves.toEqual({ kind, txHash: OWNER_TX_HASH });
+    });
+
+    /** A transaction that the node knows with no receipt is still pending. */
+    it("answers pending for a known transaction with no receipt", async () => {
+      const getTransaction = vi.fn().mockResolvedValue({ hash: OWNER_TX_HASH, blockNumber: null });
+      const { client } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockRejectedValue(new TransactionReceiptNotFoundError({ hash: OWNER_TX_HASH })),
+        getTransaction,
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).resolves.toEqual({ kind: "pending" });
+      expect(getTransaction).toHaveBeenCalledWith({ hash: OWNER_TX_HASH });
+    });
+
+    /** A replaced transaction never gets a receipt, and the node can forget it. */
+    it("answers not_found for a transaction that the node does not know", async () => {
+      const { client } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockRejectedValue(new TransactionReceiptNotFoundError({ hash: OWNER_TX_HASH })),
+        getTransaction: vi.fn().mockRejectedValue(new TransactionNotFoundError({ hash: OWNER_TX_HASH })),
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).resolves.toEqual({ kind: "not_found" });
+    });
+
+    /** A failed read is not an answer about the transaction, so it rejects. */
+    it.each([
+      ["the receipt read", { getTransactionReceipt: vi.fn().mockRejectedValue(new Error("fetch failed")) }],
+      [
+        "the transaction read",
+        {
+          getTransactionReceipt: vi
+            .fn()
+            .mockRejectedValue(new TransactionReceiptNotFoundError({ hash: OWNER_TX_HASH })),
+          getTransaction: vi.fn().mockRejectedValue(new Error("fetch failed")),
+        },
+      ],
+    ] as const)("rejects when %s fails", async (_label, readers) => {
+      const { client } = makeReadClient(readers);
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).rejects.toThrow("fetch failed");
+    });
+
+    /** The result names the mined transaction, so a receipt that names none is refused, as in the payment. */
+    it("rejects a receipt with no transaction hash", async () => {
+      const { client } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockResolvedValue({
+          status: "success",
+          logs: [buildTransferLog()],
+          blockNumber: RECEIPT_BLOCK,
+        }),
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).rejects.toThrow("transactionHash");
+    });
+
+    /** A public client with no transaction readers cannot answer. */
+    it("refuses a public client with no transaction readers", async () => {
+      const { client } = makeReadClient({});
+
+      await expect(
+        client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
+      ).rejects.toThrow("this public client cannot read transactions and receipts");
+    });
+  });
+
+  describe("scanErc20PaymentTransfers", () => {
+    /** A second transaction of the payment. */
+    const OTHER_TX_HASH = `0x${"79".repeat(32)}` as Hex;
+
+    /** The scan asks for the token's `Transfer(payer, payee)` logs and keeps only the exact amount, oldest first. */
+    it("lists each exact transfer from the block to the tip, oldest first", async () => {
+      const getLogs = vi
+        .fn()
+        .mockResolvedValue([
+          buildTransferLog({ blockNumber: 105n, logIndex: 1, txHash: OTHER_TX_HASH }),
+          buildTransferLog({ blockNumber: 103n, logIndex: 4 }),
+          buildTransferLog({ blockNumber: 104n, amount: AMOUNT + 1n }),
+          buildTransferLog({ blockNumber: 104n, from: PAYEE }),
+          { ...buildTransferLog({ blockNumber: 104n }), removed: true },
+          buildTransferLog({ blockNumber: 105n, logIndex: 0 }),
+        ]);
+      const { client, publicClient, wallet } = makeReadClient({ getLogs });
+      vi.mocked(publicClient.getBlockNumber).mockResolvedValue(110n);
+
+      await expect(client.scanErc20PaymentTransfers({ ...STORED_PAYMENT, fromBlock: 100n })).resolves.toEqual({
+        transfers: [
+          { txHash: OWNER_TX_HASH, blockNumber: 103n, logIndex: 4 },
+          { txHash: OWNER_TX_HASH, blockNumber: 105n, logIndex: 0 },
+          { txHash: OTHER_TX_HASH, blockNumber: 105n, logIndex: 1 },
+        ],
+        toBlock: 110n,
+        reachedTip: true,
+      });
+      expect(getLogs.mock.calls).toEqual([
+        [
+          {
+            address: USDC,
+            event: ERC20_TRANSFER_EVENT_ABI,
+            args: { from: EOA, to: PAYEE },
+            fromBlock: 100n,
+            toBlock: 110n,
+          },
+        ],
+      ]);
+      expect(vi.mocked(publicClient.getBlockNumber).mock.calls).toEqual([[{ cacheTime: 0 }]]);
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    /** A tip beyond the limit ends the scan at the limit, and the result says that the tip was not reached. */
+    it("stops at the block limit when the tip is farther", async () => {
+      const getLogs = vi.fn().mockResolvedValue([]);
+      const { client, publicClient } = makeReadClient({ getLogs });
+      vi.mocked(publicClient.getBlockNumber).mockResolvedValue(100n + ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS * 3n);
+
+      await expect(client.scanErc20PaymentTransfers({ ...STORED_PAYMENT, fromBlock: 100n })).resolves.toEqual({
+        transfers: [],
+        toBlock: 100n + ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS - 1n,
+        reachedTip: false,
+      });
+      expect(getLogs.mock.calls[0][0]).toMatchObject({
+        fromBlock: 100n,
+        toBlock: 100n + ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS - 1n,
+      });
+    });
+
+    /** A start above the tip has nothing to scan yet. */
+    it("reads no logs for a start above the tip", async () => {
+      const getLogs = vi.fn();
+      const { client, publicClient } = makeReadClient({ getLogs });
+      vi.mocked(publicClient.getBlockNumber).mockResolvedValue(99n);
+
+      await expect(client.scanErc20PaymentTransfers({ ...STORED_PAYMENT, fromBlock: 100n })).resolves.toEqual({
+        transfers: [],
+        toBlock: 99n,
+        reachedTip: true,
+      });
+      expect(getLogs).not.toHaveBeenCalled();
+    });
+
+    /** A log with a malformed field is refused rather than read as no transfer. */
+    it.each([
+      ["no transaction hash", { transactionHash: null }],
+      ["no block number", { blockNumber: null }],
+      ["no log index", { logIndex: null }],
+      ["data that is not hex", { data: 7 }],
+    ] as const)("rejects a log with %s", async (_label, field) => {
+      const { client, publicClient } = makeReadClient({
+        getLogs: vi.fn().mockResolvedValue([{ ...buildTransferLog({ blockNumber: 103n }), ...field }]),
+      });
+      vi.mocked(publicClient.getBlockNumber).mockResolvedValue(110n);
+
+      await expect(client.scanErc20PaymentTransfers({ ...STORED_PAYMENT, fromBlock: 100n })).rejects.toThrow(/log 0/);
+    });
+
+    /** A public client with no log reader cannot scan. */
+    it("refuses a public client with no log reader", async () => {
+      const { client } = makeReadClient({});
+
+      await expect(client.scanErc20PaymentTransfers({ ...STORED_PAYMENT, fromBlock: 100n })).rejects.toThrow(
+        "this public client cannot read logs",
+      );
     });
   });
 });

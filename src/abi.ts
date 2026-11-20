@@ -1,4 +1,4 @@
-import { parseAbi } from "viem";
+import { parseAbi, parseAbiItem } from "viem";
 
 /** Anafi registry reads: the engine's keys and the live adapter list. */
 export const ANAFI_REGISTRY_ABI = parseAbi([
@@ -61,6 +61,11 @@ export const ERC20_TRANSFER_ABI = parseAbi([
   "function transfer(address to, uint256 amount) returns (bool)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 ]);
+
+/** The ERC-20 `Transfer` event alone: the event filter of a log read for the transfers of a payment. */
+export const ERC20_TRANSFER_EVENT_ABI = parseAbiItem(
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+);
 
 /** Safe MultiSend's single batch entry point. */
 export const SAFE_MULTI_SEND_ABI = parseAbi(["function multiSend(bytes transactions) payable"]);

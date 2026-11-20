@@ -117,3 +117,68 @@ export type Erc20PaymentOutcome =
   | { kind: "reverted"; txHash: Hex }
   | { kind: "mined_without_transfer"; txHash: Hex }
   | { kind: "stopped_before_request"; reason: OwnerRequestStopReason };
+
+/** What `AnafiClient.readErc20PaymentTransactionState` reads: the transaction `txHash` of a payment of `amount` base units of `token` from `payer` to `payee`. */
+export interface ReadErc20PaymentTransactionStateParams {
+  txHash: Hex;
+  token: Hex;
+  payer: Hex;
+  payee: Hex;
+  amount: bigint;
+}
+
+/**
+ * What the chain shows of the transaction of a payment now. `txHash` is the
+ * hash of the mined transaction that the receipt names.
+ *
+ * - `paid`: the receipt is successful and holds the payment's `Transfer`
+ *   event; `blockNumber` is the block of the receipt.
+ * - `reverted`: the transaction reverted.
+ * - `mined_without_transfer`: the receipt is successful and holds no such event.
+ * - `pending`: the node knows the transaction and has no receipt for it.
+ * - `not_found`: the node knows neither the transaction nor a receipt. A
+ *   transaction that the wallet replaced never gets a receipt under its hash.
+ */
+export type Erc20PaymentTransactionState =
+  | { kind: "paid"; txHash: Hex; blockNumber: bigint }
+  | { kind: "reverted"; txHash: Hex }
+  | { kind: "mined_without_transfer"; txHash: Hex }
+  | { kind: "pending" }
+  | { kind: "not_found" };
+
+/**
+ * The most blocks that one scan for the transfers of a payment reads, in one
+ * `eth_getLogs` call. Paid plans of the providers of the dapp's chains accept
+ * 10,000 blocks on X Layer and more on Polygon, so 2,000 blocks stays well
+ * inside each limit. It covers about 33 minutes of X Layer, which has 1-second
+ * blocks, and about 67 minutes of Polygon. A caller goes on from the end of
+ * a scan that did not reach the tip.
+ */
+export const ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS = 2_000n;
+
+/** What `AnafiClient.scanErc20PaymentTransfers` looks for: each `Transfer(payer, payee, amount)` of `token`, from `fromBlock` on. */
+export interface ScanErc20PaymentTransfersParams {
+  token: Hex;
+  payer: Hex;
+  payee: Hex;
+  amount: bigint;
+  fromBlock: bigint;
+}
+
+/** Where one `Transfer` event of a payment is: its transaction, its block and its index in that block. */
+export interface Erc20PaymentTransferLocation {
+  txHash: Hex;
+  blockNumber: bigint;
+  logIndex: number;
+}
+
+/**
+ * The result of one scan: each matching transfer, oldest first, read up to
+ * and including `toBlock`. `reachedTip` is false when the scan stopped at
+ * {@link ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS} below the tip.
+ */
+export interface Erc20PaymentTransferScan {
+  transfers: Erc20PaymentTransferLocation[];
+  toBlock: bigint;
+  reachedTip: boolean;
+}
