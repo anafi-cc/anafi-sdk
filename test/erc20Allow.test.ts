@@ -1,3 +1,4 @@
+import { numberToHex, pad, toEventSelector } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import vectors from "./vectors.json";
 import type { AdapterPublicClient } from "../src/adapters";
@@ -9,6 +10,7 @@ import {
   buildErc20AllowSubscriptionCalls,
   buildErc20ApproveCalldata,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
+  classifyErc20AllowSubscriptionBatchStatus,
   erc20AllowCapAfterSetCaps,
   erc20AllowDocumentTokenSymbols,
   erc20AllowNotLiveReason,
@@ -394,5 +396,114 @@ describe("buildErc20AllowSubscriptionCalls", () => {
       },
     });
     expect(calls).toEqual(listsCommit ? [CALL_OF_STEP.commit] : []);
+  });
+});
+
+describe("classifyErc20AllowSubscriptionBatchStatus", () => {
+  const PAYEE = `0x${"66".repeat(20)}` as Hex;
+  const AMOUNT = 10_000_000n;
+  const BATCH_TX_HASH = `0x${"88".repeat(32)}` as Hex;
+  /** The payment that the batch holds: 10 USDC from {@link ACCOUNT} to the payee. */
+  const TRANSFER = { token: USDC, from: ACCOUNT, to: PAYEE, amount: AMOUNT };
+
+  /** The log that USDC emits for `Transfer(from, to, amount)`. */
+  function buildTransferLog(to: Hex = PAYEE) {
+    return {
+      address: USDC,
+      topics: [toEventSelector("Transfer(address,address,uint256)"), pad(ACCOUNT), pad(to)],
+      data: numberToHex(AMOUNT, { size: 32 }),
+    };
+  }
+
+  /** A receipt of the batch in viem's form, at `blockNumber`, with `logs`. */
+  function buildReceipt(options: { status?: "success" | "reverted"; logs?: unknown[]; blockNumber?: bigint } = {}) {
+    return {
+      status: options.status ?? "success",
+      logs: options.logs ?? [],
+      blockNumber: options.blockNumber ?? 40n,
+      blockHash: `0x${"99".repeat(32)}`,
+      gasUsed: 21_000n,
+      transactionHash: BATCH_TX_HASH,
+    };
+  }
+
+  /** A calls status in the form of viem's `getCallsStatus`. */
+  function buildStatus(statusCode: number, atomic: boolean, receipts: unknown[]) {
+    const status = statusCode < 200 ? "pending" : statusCode < 300 ? "success" : "failure";
+    return { id: "0x01", chainId: 31337, version: "2.0.0", statusCode, status, atomic, receipts };
+  }
+
+  const PROOF = buildReceipt({ logs: [buildTransferLog()], blockNumber: 41n });
+
+  /** Rule 1 comes first: a pending batch is pending, also with a receipt that holds the proof. */
+  it("answers pending for a pending status", () => {
+    expect(classifyErc20AllowSubscriptionBatchStatus(buildStatus(100, true, []), TRANSFER)).toEqual({
+      kind: "pending",
+    });
+    expect(classifyErc20AllowSubscriptionBatchStatus(buildStatus(100, false, [PROOF]), TRANSFER)).toEqual({
+      kind: "pending",
+    });
+  });
+
+  /** Rule 2: a receipt that holds the proof proves the payment, also in a batch that failed in part or was not atomic. */
+  it.each([
+    ["a confirmed atomic batch", 200, true],
+    ["a partial failure", 600, false],
+    ["a complete failure that is not atomic", 500, false],
+  ] as const)("answers payment_proven for %s with the proof", (_label, statusCode, atomic) => {
+    const later = buildReceipt({ blockNumber: 45n });
+    expect(
+      classifyErc20AllowSubscriptionBatchStatus(buildStatus(statusCode, atomic, [PROOF, later]), TRANSFER),
+    ).toEqual({ kind: "payment_proven", txHash: BATCH_TX_HASH, blockNumber: 41n, lastReceiptBlock: 45n });
+  });
+
+  /** Rule 3: a complete failure of an atomic batch with no proof means that nothing landed. */
+  it.each([400, 500])("answers nothing_landed for an atomic batch with status %s and no proof", (statusCode) => {
+    const revertedWithLog = buildReceipt({ status: "reverted", logs: [buildTransferLog()] });
+    expect(
+      classifyErc20AllowSubscriptionBatchStatus(buildStatus(statusCode, true, [revertedWithLog]), TRANSFER),
+    ).toEqual({ kind: "nothing_landed" });
+  });
+
+  /** Rule 4: each other case is unknown, and unknown never reads as not paid. */
+  it.each([
+    ["a complete failure that is not atomic", buildStatus(500, false, [])],
+    ["a partial failure with no proof", buildStatus(600, false, [buildReceipt()])],
+    ["a success with no proof", buildStatus(200, true, [buildReceipt()])],
+    [
+      "a success whose transfer pays another address",
+      buildStatus(200, true, [buildReceipt({ logs: [buildTransferLog(ACCOUNT)] })]),
+    ],
+    ["a status code outside the known ranges", buildStatus(300, true, [])],
+    ["no answer", undefined],
+    ["an answer that is not an object", "0x01"],
+    ["an answer with no status code", { atomic: true, receipts: [] }],
+    ["an answer with no atomic flag", { statusCode: 500, receipts: [] }],
+    ["a receipt with no block number", buildStatus(200, true, [{ ...PROOF, blockNumber: undefined }])],
+    ["a receipt with a malformed transaction hash", buildStatus(200, true, [{ ...PROOF, transactionHash: "0x12" }])],
+    [
+      "a receipt whose log has no data",
+      buildStatus(200, true, [{ ...PROOF, logs: [{ ...buildTransferLog(), data: null }] }]),
+    ],
+  ])("answers unknown for %s", (_label, status) => {
+    expect(classifyErc20AllowSubscriptionBatchStatus(status, TRANSFER)).toEqual({ kind: "unknown" });
+  });
+
+  /** A batch with no payment moves no money, so each final status leaves the decision to the chain state. */
+  it.each([
+    ["a success", buildStatus(200, true, [buildReceipt({ blockNumber: 43n })]), 43n],
+    ["a complete failure", buildStatus(500, true, []), null],
+    ["a partial failure", buildStatus(600, false, [buildReceipt({ blockNumber: 44n })]), 44n],
+  ] as const)("answers final_without_payment for %s of a batch with no payment", (_label, status, lastReceiptBlock) => {
+    expect(classifyErc20AllowSubscriptionBatchStatus(status, null)).toEqual({
+      kind: "final_without_payment",
+      lastReceiptBlock,
+    });
+  });
+
+  /** A batch with no payment is still pending or unknown by the same rules. */
+  it("answers pending and unknown for a batch with no payment", () => {
+    expect(classifyErc20AllowSubscriptionBatchStatus(buildStatus(100, true, []), null)).toEqual({ kind: "pending" });
+    expect(classifyErc20AllowSubscriptionBatchStatus({ receipts: [] }, null)).toEqual({ kind: "unknown" });
   });
 });

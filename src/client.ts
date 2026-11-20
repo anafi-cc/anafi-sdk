@@ -41,6 +41,7 @@ import {
   Erc20AllowNotLiveError,
   type Erc20AllowSendTokenUnnamedError,
   erc20AllowNotLiveReason,
+  classifyErc20AllowSubscriptionBatchStatus,
   isExpectedErc20AllowSubscriptionCommitment,
   readErc20AllowAllowances,
   readErc20AllowDelegation as readErc20AllowDelegationAtBlock,
@@ -49,10 +50,17 @@ import {
   type Erc20AllowCommitStep,
   type Erc20AllowDelegation,
   type Erc20AllowOwnerTransactionsResult,
+  type Erc20AllowSubscriptionBatchOutcome,
+  type Erc20AllowSubscriptionBatchResult,
+  type Erc20AllowSubscriptionBatchStatusClass,
+  type Erc20AllowSubscriptionCall,
   type Erc20AllowSubscriptionChainFacts,
   type Erc20AllowSubscriptionConfirmedStep,
   type Erc20AllowSubscriptionOutcome,
+  type Erc20AllowSubscriptionPlan,
   type Erc20AllowSubscriptionStep,
+  type ReadErc20AllowSubscriptionBatchResultParams,
+  type SetUpErc20AllowSubscriptionInBatchParams,
   type SetUpErc20AllowSubscriptionParams,
   type StagedErc20AllowDsl,
   type StageErc20AllowDslParams,
@@ -163,6 +171,23 @@ export interface AnafiWalletClient {
   getAddresses?(): Promise<Hex[]>;
   /** The id of the chain that the wallet is on now. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
   getChainId?(): Promise<number>;
+  /**
+   * The EIP-5792 capabilities of the wallet for `account` on the chain
+   * `chainId`, as viem's `getCapabilities` answers them. A wallet client
+   * without it, or without `sendCalls` and `getCallsStatus`, has no batch.
+   */
+  getCapabilities?(args: { account: Hex; chainId: number }): Promise<unknown>;
+  /**
+   * Sends `calls` from `account` as one EIP-5792 batch under the identifier
+   * `id`, with the atomic requirement, and answers `{ id }` once the wallet
+   * accepted it. `options.signal` works as for `sendTransaction`.
+   */
+  sendCalls?(
+    args: { account: Hex; calls: readonly { to: Hex; data: Hex }[]; id: string; forceAtomic: true },
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+  /** The calls status of the batch `id`, as viem's `getCallsStatus` answers it. */
+  getCallsStatus?(args: { id: string }): Promise<unknown>;
 }
 
 /** Complete chain and transport configuration for one SDK client. */
@@ -596,6 +621,52 @@ export interface AnafiClient {
    * arrive in time rejects too.
    */
   setUpErc20AllowSubscription(params: SetUpErc20AllowSubscriptionParams): Promise<Erc20AllowSubscriptionOutcome>;
+  /**
+   * Sets up the monthly payment of `params.plan` with one atomic EIP-5792
+   * batch of the remaining calls, and answers what became of it.
+   *
+   * It reads the facts of the payer as `setUpErc20AllowSubscription` does,
+   * builds the same call list ({@link buildErc20AllowSubscriptionCalls}) and
+   * puts it in one `sendCalls` request under a new identifier. The identifier
+   * goes to `onRequested` before the request. It runs the stop checks of
+   * `setUpErc20AllowSubscription` before the request and, for a batch with the
+   * commit, the deadline of the attestation as the last check. After the
+   * wallet accepted the batch, it reads the calls status until it is final or
+   * until a bounded wait ends, classifies it
+   * ({@link classifyErc20AllowSubscriptionBatchStatus}), and with the proof of
+   * the payment, or with a final batch that holds no payment, reads the chain
+   * for the other steps.
+   *
+   * A wallet error that proves a refusal before acceptance (an unsupported
+   * method or capability, an unsupported chain, atomicity not supported, a
+   * rejected account upgrade, invalid parameters, an unauthorized request)
+   * answers `batch_refused`. A wallet client with no `sendCalls` or no
+   * `getCallsStatus` answers it too. Any other wallet error can hide an
+   * accepted batch, so the setup reads the status of its identifier. A
+   * rejection by the payer rejects with the wallet's own error. It refuses
+   * a plan, a wallet client and an account as `setUpErc20AllowSubscription`
+   * does.
+   */
+  setUpErc20AllowSubscriptionInBatch(
+    params: SetUpErc20AllowSubscriptionInBatchParams,
+  ): Promise<Erc20AllowSubscriptionBatchOutcome>;
+  /**
+   * Reads the calls status of the earlier batch `params.batchId` one time,
+   * with no prompt, and answers its result as
+   * `setUpErc20AllowSubscriptionInBatch` classifies it. A status that the
+   * wallet client cannot read, or a wallet client with no `getCallsStatus`,
+   * answers `unknown`. It refuses a plan as `setUpErc20AllowSubscription` does.
+   */
+  readErc20AllowSubscriptionBatchResult(
+    params: ReadErc20AllowSubscriptionBatchResultParams,
+  ): Promise<Erc20AllowSubscriptionBatchResult>;
+  /**
+   * Whether the connected wallet supports an atomic batch for `account` on
+   * this client's chain: its `atomic` capability is `supported` or `ready`.
+   * A wallet client with no `getCapabilities`, a failed read and each other
+   * answer mean no batch. It never rejects.
+   */
+  readWalletAtomicBatchSupport(account: Hex): Promise<boolean>;
 }
 
 /** The validated success reply from the stage route. */
@@ -624,6 +695,24 @@ const SAFE_MODULE_PAGE_LIMIT = 20;
 const RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS = 60_000;
 /** How long an owner-sent transaction may take to return its receipt: the bound that a relayed request gets, {@link REQUEST_TIMEOUT_MS}. */
 const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
+/** How long a subscription batch may stay pending after the wallet accepted it: the bound of an owner-sent receipt. */
+const BATCH_STATUS_WAIT_MS = OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS;
+/** The wait between 2 reads of the calls status of a pending batch. */
+const BATCH_STATUS_POLL_INTERVAL_MS = 2_000;
+/** The EIP-1193 code of a request that the user rejected. */
+const USER_REJECTED_REQUEST_CODE = 4001;
+/**
+ * The wallet error codes that prove a refusal of a batch before the wallet
+ * accepted it: EIP-1193 unauthorized (4100) and unsupported method (4200),
+ * JSON-RPC method not found (-32601) and invalid parameters (-32602), and
+ * EIP-5792 unsupported capability (5700), unsupported chain (5710), batch too
+ * large (5740), rejected upgrade (5750) and atomicity not supported (5760).
+ * The duplicate identifier (5720) is not here: it says that a batch with this
+ * identifier exists.
+ */
+const BATCH_REFUSAL_CODES: ReadonlySet<number> = new Set([4100, 4200, -32601, -32602, 5700, 5710, 5740, 5750, 5760]);
+/** How deep {@link readWalletErrorCode} follows an error's `cause` chain. */
+const MAX_WALLET_ERROR_CAUSE_DEPTH = 16;
 /**
  * How long the SDK's own reads pinned after its own write may take, retries
  * included (see {@link readAtBlock}): the deploy check after an owner-sent
@@ -888,14 +977,27 @@ function invokeSignedCallbackSafely(onSigned: (() => void) | undefined): void {
   }
 }
 
-/** Gives `txHash`, the hash that the wallet returned, to `onSubmitted`; a thrown callback does not stop the flow. */
-function invokeSubmittedCallbackSafely(onSubmitted: ((txHash: Hex) => void) | undefined, txHash: Hex): void {
+/** Gives `submitted`, the hash or the batch identifier that the wallet returned, to `onSubmitted`; a thrown callback does not stop the flow. */
+function invokeSubmittedCallbackSafely<Submitted extends string>(
+  onSubmitted: ((submitted: Submitted) => void) | undefined,
+  submitted: Submitted,
+): void {
   if (!onSubmitted) return;
   try {
-    onSubmitted(txHash);
+    onSubmitted(submitted);
   } catch (error) {
-    console.warn(`onSubmitted(${txHash}) threw; continuing the flow`, error);
+    console.warn(`onSubmitted(${submitted}) threw; continuing the flow`, error);
   }
+}
+
+/** The first numeric `code` on `error` or on its `cause` chain: the EIP-1193, JSON-RPC or EIP-5792 code of a wallet error; `null` when none is there. */
+function readWalletErrorCode(error: unknown): number | null {
+  let link: unknown = error;
+  for (let depth = 0; typeof link === "object" && link !== null && depth < MAX_WALLET_ERROR_CAUSE_DEPTH; depth += 1) {
+    if ("code" in link && typeof link.code === "number") return link.code;
+    link = "cause" in link ? link.cause : undefined;
+  }
+  return null;
 }
 
 /** Runs `onRequested` just before a wallet request; a thrown callback does not stop the flow. */
@@ -1812,29 +1914,24 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * Asks the wallet for one transaction of `data` to `to` from `owner` once
-   * {@link readOwnerRequestStopReason} answers no reason, and waits for the
-   * receipt of the transaction that is mined in its place. After the stop
-   * checks, `lastCheckBeforeRequest` runs as the last condition before the
-   * request: a refusal that it answers is the answer, and nothing is
-   * requested. `onRequested` runs just before the request, and the signal is
-   * checked again after it. The wallet client gets the signal as its second
-   * argument when one is given. A wallet client that throws
-   * `OwnerRequestCancelledError` answers `stopped_before_request`; each other
-   * failure rejects.
+   * Runs one wallet request of `owner` once {@link readOwnerRequestStopReason}
+   * answers no reason. After the stop checks, `lastCheckBeforeRequest` runs as
+   * the last condition before the request: a refusal that it answers is the
+   * answer, and nothing is requested. `onRequested` runs just before the
+   * request, the signal is checked again after it, and then `ask` asks the
+   * wallet. An `ask` that throws `OwnerRequestCancelledError` answers
+   * `stopped_before_request`; each other failure rejects.
    */
-  async function requestOwnerTransactionAndAwaitReceipt<LastCheckRefusal = never>(request: {
+  async function runOwnerWalletRequest<Answer, LastCheckRefusal = never>(request: {
     owner: Hex;
-    to: Hex;
-    data: Hex;
     signal: AbortSignal | undefined;
     lastCheckBeforeRequest?: () => LastCheckRefusal | null;
     onRequested: (() => void) | undefined;
-    onSubmitted: ((txHash: Hex) => void) | undefined;
+    ask: () => Promise<Answer>;
   }): Promise<
     | { kind: "stopped_before_request"; reason: OwnerRequestStopReason }
     | LastCheckRefusal
-    | { kind: "mined"; mined: MinedOwnerTransaction }
+    | { kind: "answered"; answer: Answer }
   > {
     const stopReason = await readOwnerRequestStopReason(request.owner, request.signal);
     if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
@@ -1843,14 +1940,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     invokeRequestedCallbackSafely(request.onRequested);
     if (request.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
     try {
-      const mined = await sendOwnerTransactionAndAwaitReceipt(
-        request.owner,
-        request.to,
-        request.data,
-        request.onSubmitted,
-        request.signal,
-      );
-      return { kind: "mined", mined };
+      return { kind: "answered", answer: await request.ask() };
     } catch (error) {
       if (error instanceof OwnerRequestCancelledError) return { kind: "stopped_before_request", reason: "cancelled" };
       throw error;
@@ -1858,16 +1948,21 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome> {
-    const request = await requestOwnerTransactionAndAwaitReceipt({
+    const request = await runOwnerWalletRequest({
       owner: params.payer,
-      to: params.token,
-      data: buildErc20TransferCalldata(params.payee, params.amount),
       signal: params.signal,
       onRequested: params.onRequested,
-      onSubmitted: params.onSubmitted,
+      ask: () =>
+        sendOwnerTransactionAndAwaitReceipt(
+          params.payer,
+          params.token,
+          buildErc20TransferCalldata(params.payee, params.amount),
+          params.onSubmitted,
+          params.signal,
+        ),
     });
     if (request.kind === "stopped_before_request") return request;
-    return readErc20PaymentOutcome(request.mined, {
+    return readErc20PaymentOutcome(request.answer, {
       token: params.token,
       from: params.payer,
       to: params.payee,
@@ -2144,10 +2239,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return { allowance, cap, commitment, block: at.block };
   }
 
-  async function setUpErc20AllowSubscription(
-    params: SetUpErc20AllowSubscriptionParams,
-  ): Promise<Erc20AllowSubscriptionOutcome> {
-    const { payer, plan } = params;
+  /**
+   * Refuses a subscription plan that the setup cannot carry out for `payer`:
+   * an adapter that is not this chain's `erc20_allow` row, a staged document
+   * of another account, a cap on another token than the plan's token, a cap
+   * window under {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}, and a staged
+   * document that pulls another token.
+   */
+  function assertErc20AllowSubscriptionPlan(payer: Hex, plan: Erc20AllowSubscriptionPlan): void {
     const { staged } = plan;
     assertErc20AllowAdapter(staged.adapter);
     if (!sameAddress(staged.account, payer))
@@ -2161,6 +2260,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         `the staged document pulls ${otherToken.symbol} (${otherToken.address}), which the setup does not approve`,
       );
     }
+  }
+
+  /** The last check before a request that holds the commit of `staged`: `attestation_lapsed` once its attestation lapsed, else `null`. */
+  function readAttestationLapsedRefusal(staged: StagedErc20AllowDsl): { kind: "attestation_lapsed" } | null {
+    return hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds) ? { kind: "attestation_lapsed" } : null;
+  }
+
+  async function setUpErc20AllowSubscription(
+    params: SetUpErc20AllowSubscriptionParams,
+  ): Promise<Erc20AllowSubscriptionOutcome> {
+    const { payer, plan } = params;
+    const { staged } = plan;
+    assertErc20AllowSubscriptionPlan(payer, plan);
     assertWalletReportsIdentity(cfg.walletClient);
     let paymentConfirmed = params.paymentConfirmed;
     let lastReceiptBlock: bigint | null = null;
@@ -2190,28 +2302,28 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       const next = calls[0];
       if (next === undefined) return { kind: "completed", block: facts.block };
       const { step } = next;
-      const request = await requestOwnerTransactionAndAwaitReceipt({
+      const request = await runOwnerWalletRequest({
         owner: payer,
-        to: next.to,
-        data: next.data,
         signal: params.signal,
         // Each wait for a prompt, a receipt or a wallet read can take minutes, so the deadline of the
         // attestation is the last check before the commit request.
-        lastCheckBeforeRequest:
-          step === "commit"
-            ? () =>
-                hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds)
-                  ? ({ kind: "attestation_lapsed" } as const)
-                  : null
-            : undefined,
+        lastCheckBeforeRequest: step === "commit" ? () => readAttestationLapsedRefusal(staged) : undefined,
         onRequested: () => params.onRequested?.(step),
-        onSubmitted: (txHash) => params.onSubmitted?.(step, txHash),
+        ask: () =>
+          sendOwnerTransactionAndAwaitReceipt(
+            payer,
+            next.to,
+            next.data,
+            (txHash) => params.onSubmitted?.(step, txHash),
+            params.signal,
+          ),
       });
       if (request.kind === "stopped_before_request")
         return { kind: "stopped_before_request", step, reason: request.reason };
       if (request.kind === "attestation_lapsed") return request;
+      const mined = request.answer;
       if (step === "payment") {
-        const payment = readErc20PaymentOutcome(request.mined, {
+        const payment = readErc20PaymentOutcome(mined, {
           token: plan.token,
           from: payer,
           to: plan.payee,
@@ -2227,13 +2339,187 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         });
         continue;
       }
-      const { submittedTxHash } = request.mined;
-      const receipt = readOwnerTransactionReceipt(request.mined.rawReceipt, submittedTxHash);
+      const { submittedTxHash } = mined;
+      const receipt = readOwnerTransactionReceipt(mined.rawReceipt, submittedTxHash);
       if (receipt.status !== "success") return { kind: "step_reverted", step, txHash: submittedTxHash };
       sentStepTxHashes.set(step, submittedTxHash);
       lastReceiptBlock = receipt.blockNumber;
       stepAwaitingRead = { step, txHash: submittedTxHash, blockNumber: receipt.blockNumber };
     }
+  }
+
+  /** The payment of `plan` from `payer`, as its `Transfer` event names it. */
+  function subscriptionPaymentTransfer(payer: Hex, plan: Erc20AllowSubscriptionPlan): Erc20PaymentTransfer {
+    return { token: plan.token, from: payer, to: plan.payee, amount: plan.amount };
+  }
+
+  /**
+   * Asks the wallet for the batch of `calls` from `payer` under `batchId`.
+   * Answers `accepted` with the identifier that the wallet answered, or
+   * `batchId` when its answer names none; `refused` for an error whose code
+   * proves a refusal before acceptance ({@link BATCH_REFUSAL_CODES}); and
+   * `unclear` for each other error, which can hide an accepted batch. It
+   * rethrows a rejection by the payer and `OwnerRequestCancelledError`.
+   */
+  async function askWalletForBatch(
+    sendCalls: NonNullable<AnafiWalletClient["sendCalls"]>,
+    payer: Hex,
+    calls: readonly Erc20AllowSubscriptionCall[],
+    batchId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<{ kind: "accepted"; batchId: string } | { kind: "refused"; code: number } | { kind: "unclear" }> {
+    const args = {
+      account: payer,
+      calls: calls.map(({ to, data }) => ({ to, data })),
+      id: batchId,
+      forceAtomic: true as const,
+    };
+    try {
+      const answer = await (signal === undefined ? sendCalls(args) : sendCalls(args, { signal }));
+      const answeredId = typeof answer === "object" && answer !== null && "id" in answer ? answer.id : undefined;
+      return { kind: "accepted", batchId: typeof answeredId === "string" && answeredId !== "" ? answeredId : batchId };
+    } catch (error) {
+      if (error instanceof OwnerRequestCancelledError) throw error;
+      const code = readWalletErrorCode(error);
+      if (code === USER_REJECTED_REQUEST_CODE) throw error;
+      if (code !== null && BATCH_REFUSAL_CODES.has(code)) return { kind: "refused", code };
+      return { kind: "unclear" };
+    }
+  }
+
+  /** Reads the calls status of `batchId` one time and classifies it; a failed read, or no `getCallsStatus`, is `unknown`. */
+  async function readBatchStatusClass(
+    batchId: string,
+    transfer: Erc20PaymentTransfer | null,
+  ): Promise<Erc20AllowSubscriptionBatchStatusClass> {
+    const wallet = cfg.walletClient;
+    if (wallet.getCallsStatus === undefined) return { kind: "unknown" };
+    let callsStatus: unknown;
+    try {
+      callsStatus = await wallet.getCallsStatus({ id: batchId });
+    } catch {
+      return { kind: "unknown" };
+    }
+    return classifyErc20AllowSubscriptionBatchStatus(callsStatus, transfer);
+  }
+
+  /** Reads the class of `batchId` every {@link BATCH_STATUS_POLL_INTERVAL_MS} while it is `pending`, for at most {@link BATCH_STATUS_WAIT_MS}. */
+  async function waitForBatchStatusClass(
+    batchId: string,
+    transfer: Erc20PaymentTransfer | null,
+  ): Promise<Erc20AllowSubscriptionBatchStatusClass> {
+    const deadline = Date.now() + BATCH_STATUS_WAIT_MS;
+    for (;;) {
+      const statusClass = await readBatchStatusClass(batchId, transfer);
+      if (statusClass.kind !== "pending" || Date.now() >= deadline) return statusClass;
+      await new Promise((resolve) => setTimeout(resolve, BATCH_STATUS_POLL_INTERVAL_MS));
+    }
+  }
+
+  /**
+   * Turns the class of the batch `batchId` into its result. With the proof of
+   * the payment, or a final batch with no payment, it reads the facts of the
+   * payer at or above the last receipt of the batch and lists the steps that
+   * are still absent, the payment counted as confirmed.
+   */
+  async function settleErc20AllowSubscriptionBatch(
+    payer: Hex,
+    plan: Erc20AllowSubscriptionPlan,
+    batchId: string,
+    statusClass: Erc20AllowSubscriptionBatchStatusClass,
+  ): Promise<Erc20AllowSubscriptionBatchResult> {
+    if (statusClass.kind === "pending" || statusClass.kind === "nothing_landed" || statusClass.kind === "unknown")
+      return { kind: statusClass.kind, batchId };
+    const payment: Erc20AllowSubscriptionConfirmedStep | null =
+      statusClass.kind === "payment_proven"
+        ? { step: "payment", txHash: statusClass.txHash, blockNumber: statusClass.blockNumber }
+        : null;
+    const facts = await readErc20AllowSubscriptionFacts(
+      payer,
+      plan.token,
+      plan.staged.adapter,
+      statusClass.lastReceiptBlock,
+    );
+    if (facts.commitment !== null && !isExpectedErc20AllowSubscriptionCommitment(plan, facts.commitment.hash))
+      return { kind: "unexpected_commitment", commitment: facts.commitment, payment };
+    const absentSteps = buildErc20AllowSubscriptionCalls({
+      plan,
+      dslRegistry: cfg.addresses.dslRegistry,
+      paymentConfirmed: true,
+      chain: facts,
+    }).flatMap(({ step }) => (step === "payment" ? [] : [step]));
+    return absentSteps.length === 0
+      ? { kind: "completed", block: facts.block, payment }
+      : { kind: "steps_absent", block: facts.block, payment, absentSteps };
+  }
+
+  async function setUpErc20AllowSubscriptionInBatch(
+    params: SetUpErc20AllowSubscriptionInBatchParams,
+  ): Promise<Erc20AllowSubscriptionBatchOutcome> {
+    const { payer, plan } = params;
+    assertErc20AllowSubscriptionPlan(payer, plan);
+    const wallet = cfg.walletClient;
+    assertWalletReportsIdentity(wallet);
+    if (wallet.sendCalls === undefined || wallet.getCallsStatus === undefined)
+      return { kind: "batch_refused", code: null };
+    const sendCalls = wallet.sendCalls.bind(wallet);
+    const facts = await readErc20AllowSubscriptionFacts(payer, plan.token, plan.staged.adapter, null);
+    if (facts.commitment !== null && !isExpectedErc20AllowSubscriptionCommitment(plan, facts.commitment.hash))
+      return { kind: "unexpected_commitment", commitment: facts.commitment, payment: null };
+    const calls = buildErc20AllowSubscriptionCalls({
+      plan,
+      dslRegistry: cfg.addresses.dslRegistry,
+      paymentConfirmed: params.paymentConfirmed,
+      chain: facts,
+    });
+    if (calls.length === 0) return { kind: "completed", block: facts.block, payment: null };
+    const batchId = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    const request = await runOwnerWalletRequest({
+      owner: payer,
+      signal: params.signal,
+      // The prompt of a batch can wait for minutes, so the deadline of the attestation is the last check.
+      lastCheckBeforeRequest: calls.some(({ step }) => step === "commit")
+        ? () => readAttestationLapsedRefusal(plan.staged)
+        : undefined,
+      onRequested: () => params.onRequested?.(batchId),
+      ask: () => askWalletForBatch(sendCalls, payer, calls, batchId, params.signal),
+    });
+    if (request.kind === "stopped_before_request" || request.kind === "attestation_lapsed") return request;
+    const sent = request.answer;
+    if (sent.kind === "refused") return { kind: "batch_refused", code: sent.code };
+    const transfer = calls.some(({ step }) => step === "payment") ? subscriptionPaymentTransfer(payer, plan) : null;
+    // After an unclear failure the batch can still be accepted under the requested identifier.
+    const statusId = sent.kind === "accepted" ? sent.batchId : batchId;
+    if (sent.kind === "accepted") invokeSubmittedCallbackSafely(params.onSubmitted, statusId);
+    const statusClass = await waitForBatchStatusClass(statusId, transfer);
+    return settleErc20AllowSubscriptionBatch(payer, plan, statusId, statusClass);
+  }
+
+  async function readErc20AllowSubscriptionBatchResult(
+    params: ReadErc20AllowSubscriptionBatchResultParams,
+  ): Promise<Erc20AllowSubscriptionBatchResult> {
+    assertErc20AllowSubscriptionPlan(params.payer, params.plan);
+    const transfer = params.batchHoldsPayment ? subscriptionPaymentTransfer(params.payer, params.plan) : null;
+    const statusClass = await readBatchStatusClass(params.batchId, transfer);
+    return settleErc20AllowSubscriptionBatch(params.payer, params.plan, params.batchId, statusClass);
+  }
+
+  async function readWalletAtomicBatchSupport(account: Hex): Promise<boolean> {
+    const wallet = cfg.walletClient;
+    if (wallet.getCapabilities === undefined) return false;
+    // A capability that cannot be read leaves the step transport, which needs no capability.
+    let capabilities: unknown;
+    try {
+      capabilities = await wallet.getCapabilities({ account, chainId: cfg.chainId });
+    } catch {
+      return false;
+    }
+    const atomic =
+      typeof capabilities === "object" && capabilities !== null && "atomic" in capabilities
+        ? capabilities.atomic
+        : undefined;
+    const status = typeof atomic === "object" && atomic !== null && "status" in atomic ? atomic.status : undefined;
+    return status === "supported" || status === "ready";
   }
 
   return {
@@ -2277,5 +2563,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     revokeErc20Allowances,
     sendErc20Payment,
     setUpErc20AllowSubscription,
+    setUpErc20AllowSubscriptionInBatch,
+    readErc20AllowSubscriptionBatchResult,
+    readWalletAtomicBatchSupport,
   };
 }

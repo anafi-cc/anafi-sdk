@@ -15,15 +15,24 @@
  * The operation types and the errors of the client methods of this kind
  * (`stageErc20AllowDsl` and the others in `client.ts`) are here too, and so
  * is the call list of the subscription setup, which
- * {@link buildErc20AllowSubscriptionCalls} builds from the chain facts.
+ * {@link buildErc20AllowSubscriptionCalls} builds from the chain facts, and
+ * the classifier of the calls status of its batch,
+ * {@link classifyErc20AllowSubscriptionBatchStatus}.
  */
-import { encodeFunctionData, maxUint256 } from "viem";
+import { encodeFunctionData, isAddress, isHex, maxUint256 } from "viem";
 import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_APPROVAL_ABI } from "./abi";
 import type { AdapterPublicClient } from "./adapters";
 import { readAtBlock, type BlockReadOptions } from "./blockRead";
 import { documentSendTokens } from "./document";
 import { buildDslCommitCalldata } from "./dslCommit";
-import { buildErc20TransferCalldata, type Erc20PaymentOutcome, type OwnerRequestStopReason } from "./erc20Payment";
+import {
+  buildErc20TransferCalldata,
+  logsHoldErc20Transfer,
+  type Erc20PaymentOutcome,
+  type Erc20PaymentTransfer,
+  type OwnerRequestStopReason,
+  type TransactionLog,
+} from "./erc20Payment";
 import type { Erc20Token, Hex, OnChainDsl, RoutingToken } from "./types";
 
 /** The allowance that the dapp asks the owner to approve: `approve(adapter, max)`. */
@@ -519,6 +528,204 @@ export type Erc20AllowSubscriptionOutcome =
   | { kind: "step_without_effect"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
   | { kind: "attestation_lapsed" }
   | { kind: "unexpected_commitment"; commitment: OnChainDsl };
+
+/** One receipt of a batch, as the calls status names it. */
+interface Erc20AllowSubscriptionBatchReceipt {
+  status: "success" | "reverted";
+  logs: TransactionLog[];
+  blockNumber: bigint;
+  transactionHash: Hex;
+}
+
+/** The fields of a calls status that decide its class: the EIP-5792 status code, the atomic flag and the receipts. */
+interface Erc20AllowSubscriptionBatchStatus {
+  statusCode: number;
+  atomic: boolean;
+  receipts: Erc20AllowSubscriptionBatchReceipt[];
+}
+
+/** Whether `value` is a non-null object, so that its fields can be read. */
+function isFieldRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Reads one log of a batch receipt, or `null` when a field is missing or malformed. */
+function readBatchReceiptLog(value: unknown): TransactionLog | null {
+  if (!isFieldRecord(value)) return null;
+  const { address, topics, data } = value;
+  if (typeof address !== "string" || !isAddress(address, { strict: false })) return null;
+  if (!Array.isArray(topics) || !topics.every((topic) => typeof topic === "string" && isHex(topic))) return null;
+  if (typeof data !== "string" || !isHex(data)) return null;
+  return { address: address as Hex, topics: topics as Hex[], data };
+}
+
+/** Reads one receipt of a calls status in viem's form, or `null` when a field is missing or malformed. */
+function readBatchReceipt(value: unknown): Erc20AllowSubscriptionBatchReceipt | null {
+  if (!isFieldRecord(value)) return null;
+  const { status, logs, blockNumber, transactionHash } = value;
+  if (status !== "success" && status !== "reverted") return null;
+  if (typeof blockNumber !== "bigint" || blockNumber < 0n) return null;
+  if (typeof transactionHash !== "string" || !isHex(transactionHash) || transactionHash.length !== 66) return null;
+  if (!Array.isArray(logs)) return null;
+  const readLogs = logs.map(readBatchReceiptLog);
+  if (readLogs.some((log) => log === null)) return null;
+  return { status, logs: readLogs as TransactionLog[], blockNumber, transactionHash };
+}
+
+/** Reads a calls status in the form of viem's `getCallsStatus`, or `null` when a field that decides its class is missing or malformed. */
+function readBatchStatus(value: unknown): Erc20AllowSubscriptionBatchStatus | null {
+  if (!isFieldRecord(value)) return null;
+  const { statusCode, atomic, receipts } = value;
+  if (typeof statusCode !== "number" || !Number.isInteger(statusCode)) return null;
+  if (typeof atomic !== "boolean" || !Array.isArray(receipts)) return null;
+  const readReceipts = receipts.map(readBatchReceipt);
+  if (readReceipts.some((receipt) => receipt === null)) return null;
+  return { statusCode, atomic, receipts: readReceipts as Erc20AllowSubscriptionBatchReceipt[] };
+}
+
+/**
+ * The class of the calls status of a subscription batch:
+ * - `pending`: the batch is not final yet;
+ * - `payment_proven`: the receipt `txHash` at `blockNumber` holds the
+ *   `Transfer` event of the payment; `lastReceiptBlock` is the highest block
+ *   of a receipt of the batch;
+ * - `final_without_payment`: a batch that holds no payment is final;
+ *   `lastReceiptBlock` is `null` when the status names no receipt;
+ * - `nothing_landed`: an atomic batch failed completely, with no proof;
+ * - `unknown`: each other status, an unreadable one included.
+ */
+export type Erc20AllowSubscriptionBatchStatusClass =
+  | { kind: "pending" }
+  | { kind: "payment_proven"; txHash: Hex; blockNumber: bigint; lastReceiptBlock: bigint }
+  | { kind: "final_without_payment"; lastReceiptBlock: bigint | null }
+  | { kind: "nothing_landed" }
+  | { kind: "unknown" };
+
+/**
+ * Classifies `callsStatus`, a calls status in the form of viem's
+ * `getCallsStatus`, of a batch that holds the payment `transfer`, or no
+ * payment when `transfer` is `null`. The first rule that fits decides:
+ *
+ * 1. A status code from 100 to 199 is `pending`.
+ * 2. A successful receipt that holds the `Transfer` event of `transfer`
+ *    ({@link logsHoldErc20Transfer}) is `payment_proven`, whatever the status
+ *    code and the atomic flag say.
+ * 3. A status code from 400 to 599 of an atomic batch is `nothing_landed`.
+ * 4. Each other status is `unknown`.
+ *
+ * For a batch with no payment, a final status code (200 to 299, or 400 to
+ * 699) is `final_without_payment` in place of rules 2 to 4. A status with a
+ * field that decides its class missing or malformed is `unknown`.
+ */
+export function classifyErc20AllowSubscriptionBatchStatus(
+  callsStatus: unknown,
+  transfer: Erc20PaymentTransfer | null,
+): Erc20AllowSubscriptionBatchStatusClass {
+  const status = readBatchStatus(callsStatus);
+  if (status === null) return { kind: "unknown" };
+  const { statusCode, atomic, receipts } = status;
+  if (statusCode >= 100 && statusCode < 200) return { kind: "pending" };
+  const lastReceiptBlock = receipts.reduce<bigint | null>(
+    (highest, receipt) => (highest === null || receipt.blockNumber > highest ? receipt.blockNumber : highest),
+    null,
+  );
+  if (transfer === null) {
+    const final = (statusCode >= 200 && statusCode < 300) || (statusCode >= 400 && statusCode < 700);
+    return final ? { kind: "final_without_payment", lastReceiptBlock } : { kind: "unknown" };
+  }
+  const proof = receipts.find(
+    (receipt) => receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer),
+  );
+  if (proof !== undefined && lastReceiptBlock !== null) {
+    return {
+      kind: "payment_proven",
+      txHash: proof.transactionHash,
+      blockNumber: proof.blockNumber,
+      lastReceiptBlock,
+    };
+  }
+  if (atomic && statusCode >= 400 && statusCode < 600) return { kind: "nothing_landed" };
+  return { kind: "unknown" };
+}
+
+/** What `AnafiClient.setUpErc20AllowSubscriptionInBatch` sets up, for which payer, and what it reports while it runs. */
+export interface SetUpErc20AllowSubscriptionInBatchParams {
+  /** The account that the wallet must have connected. It must be `plan.staged.account`. */
+  payer: Hex;
+  plan: Erc20AllowSubscriptionPlan;
+  /** Whether the `Transfer` event of the first payment of `plan` is already confirmed. When it is, the batch holds no payment. */
+  paymentConfirmed: boolean;
+  /** Stops the setup before the batch request once it is aborted. It does not stop an accepted batch. */
+  signal?: AbortSignal;
+  /**
+   * Runs with the identifier of the batch just before the wallet is asked
+   * for it, so that the caller can store it first. An abort of `signal` from
+   * inside it still stops the request. A thrown callback does not stop the setup.
+   */
+  onRequested?: (batchId: string) => void;
+  /** Runs with the identifier that the wallet answered once it accepted the batch, before the status wait. A thrown callback does not stop the setup. */
+  onSubmitted?: (batchId: string) => void;
+}
+
+/** What `AnafiClient.readErc20AllowSubscriptionBatchResult` reads: the batch `batchId` of the subscription of `plan` for `payer`. */
+export interface ReadErc20AllowSubscriptionBatchResultParams {
+  payer: Hex;
+  plan: Erc20AllowSubscriptionPlan;
+  batchId: string;
+  /** Whether the batch holds the first payment of `plan`: false when the payment was confirmed before the batch. */
+  batchHoldsPayment: boolean;
+}
+
+/**
+ * The result of a subscription batch that the wallet accepted, or may have
+ * accepted. `payment` is the payment that a receipt of the batch proves, and
+ * `null` when the batch holds no payment.
+ *
+ * - `completed`: a read at `block` shows each step complete.
+ * - `steps_absent`: a read at `block` shows `absentSteps` still absent. The
+ *   payment is confirmed: go on with the step transport, with no payment.
+ * - `pending`: the batch `batchId` is not final yet.
+ * - `nothing_landed`: the atomic batch `batchId` failed completely, and no
+ *   receipt proves the payment. The chain is as it was before the batch.
+ * - `unknown`: no rule gives a definite result for the batch `batchId`. This
+ *   never means that the payment was not made.
+ * - `unexpected_commitment`: after a final batch the chain holds
+ *   `commitment`, which the plan does not expect.
+ */
+export type Erc20AllowSubscriptionBatchResult =
+  | { kind: "completed"; block: bigint; payment: Erc20AllowSubscriptionConfirmedStep | null }
+  | {
+      kind: "steps_absent";
+      block: bigint;
+      payment: Erc20AllowSubscriptionConfirmedStep | null;
+      absentSteps: Exclude<Erc20AllowSubscriptionStep, "payment">[];
+    }
+  | { kind: "pending"; batchId: string }
+  | { kind: "nothing_landed"; batchId: string }
+  | { kind: "unknown"; batchId: string }
+  | { kind: "unexpected_commitment"; commitment: OnChainDsl; payment: Erc20AllowSubscriptionConfirmedStep | null };
+
+/**
+ * What became of a subscription setup in one batch: an
+ * {@link Erc20AllowSubscriptionBatchResult}, or an end before the wallet
+ * accepted any batch.
+ *
+ * - `batch_refused`: the wallet refused the batch before it accepted it, for
+ *   a reason other than the payer's rejection, with the error `code` of the
+ *   wallet; `null` when the wallet client has no batch methods. Nothing was
+ *   sent: the step transport can run.
+ * - `stopped_before_request`: the wallet was not asked.
+ * - `attestation_lapsed`: the attestation of the staged document lapsed
+ *   before the request of a batch that holds the commit. Stage the document
+ *   again, and run the setup with the new staged document.
+ * - `completed` and `unexpected_commitment` can also come before any
+ *   request, from the first read, with `payment` `null`.
+ */
+export type Erc20AllowSubscriptionBatchOutcome =
+  | Erc20AllowSubscriptionBatchResult
+  | { kind: "batch_refused"; code: number | null }
+  | { kind: "stopped_before_request"; reason: OwnerRequestStopReason }
+  | { kind: "attestation_lapsed" };
 
 /** The text of an {@link Erc20AllowNotLiveError}: what stops the delegation. */
 function erc20AllowNotLiveMessage(reason: Erc20AllowNotLiveReason): string {

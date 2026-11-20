@@ -2681,6 +2681,22 @@ describe("ERC20Allow subscription setup", () => {
     blocked: boolean;
   }
 
+  /** How the fake wallet answers a batch. */
+  interface SubscriptionBatchOptions {
+    /** The error that `sendCalls` throws in place of an accepted batch. */
+    sendError?: unknown;
+    /** The identifier that `sendCalls` answers; the requested one when absent. */
+    answeredId?: string;
+    /** The steps of the batch that change the chain; each step by default. */
+    landedSteps?: readonly Erc20AllowSubscriptionStep[];
+    /** The status codes that the status reads answer in order, the last one again after them; 200 by default. */
+    statusCodes?: readonly number[];
+    /** The `atomic` field of each status; true by default. */
+    atomic?: boolean;
+    /** The error that each status read throws. */
+    statusError?: unknown;
+  }
+
   /** What a test may change about the fake chain. */
   interface SubscriptionChainOptions {
     initial?: Partial<SubscriptionChainState>;
@@ -2688,6 +2704,7 @@ describe("ERC20Allow subscription setup", () => {
     inertSteps?: readonly Erc20AllowSubscriptionStep[];
     /** The steps whose transaction reverts. */
     revertedSteps?: readonly Erc20AllowSubscriptionStep[];
+    batch?: SubscriptionBatchOptions;
   }
 
   /** The step that a transaction of the fake wallet does, read from its target and its calldata. */
@@ -2700,12 +2717,21 @@ describe("ERC20Allow subscription setup", () => {
     throw new Error(`unexpected transaction to ${to}`);
   }
 
+  /** The `Transfer` log of the payment of each test plan. */
+  const PAYMENT_TRANSFER_LOG = {
+    address: USDC,
+    topics: [toEventSelector("Transfer(address,address,uint256)"), pad(EOA), pad(PAYEE)],
+    data: numberToHex(AMOUNT, { size: 32 }),
+  };
+
   /**
    * A fake chain and a wallet of {@link EOA} on it. Each transaction of the
    * wallet changes the chain state as its step does on the real chain,
-   * unless `options` makes it inert or reverted. `events` logs each tip read
-   * as `tip` and each transaction as `send <step>`; `readBlocks` lists the
-   * block of each chain read.
+   * unless `options` makes it inert or reverted. A batch changes the chain by
+   * each of its `landedSteps` and answers its status as `options.batch` sets
+   * it. `events` logs each tip read as `tip`, each transaction as
+   * `send <step>` and each batch as `batch <step>,<step>`; `readBlocks` lists
+   * the block of each chain read.
    */
   function buildSubscriptionChain(options: SubscriptionChainOptions = {}) {
     const state: SubscriptionChainState = {
@@ -2715,11 +2741,22 @@ describe("ERC20Allow subscription setup", () => {
       blocked: false,
       ...options.initial,
     };
+    const batch = options.batch ?? {};
     const events: string[] = [];
     const readBlocks: (bigint | undefined)[] = [];
     const receipts = new Map<Hex, Record<string, unknown>>();
     let tip = 9n;
     let sends = 0;
+    let statusReads = 0;
+    let batchReceipts: Record<string, unknown>[] = [];
+    function applyStepEffect(step: Erc20AllowSubscriptionStep): void {
+      if (step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
+      if (step === "cap") {
+        const spentKept = state.cap[0] && state.cap[2] === CAP.periodSeconds ? state.cap[3] : 0n;
+        state.cap = [true, CAP.limit, CAP.periodSeconds, spentKept];
+      }
+      if (step === "commit") state.commitment = [STAGED_COMMITMENT, state.commitment[1] + 1n];
+    }
     const publicClient: AnafiPublicClient = {
       ...buildFakeSafePublicClient(),
       getBlockNumber: vi.fn(async () => {
@@ -2752,27 +2789,61 @@ describe("ERC20Allow subscription setup", () => {
         const txHash = txHashOfSend(sends);
         const reverted = options.revertedSteps?.includes(step) ?? false;
         const changesState = !reverted && !(options.inertSteps?.includes(step) ?? false);
-        if (changesState && step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
-        if (changesState && step === "cap") {
-          const spentKept = state.cap[0] && state.cap[2] === CAP.periodSeconds ? state.cap[3] : 0n;
-          state.cap = [true, CAP.limit, CAP.periodSeconds, spentKept];
-        }
-        if (changesState && step === "commit") state.commitment = [STAGED_COMMITMENT, state.commitment[1] + 1n];
-        const transferLog = {
-          address: USDC,
-          topics: [toEventSelector("Transfer(address,address,uint256)"), pad(EOA), pad(PAYEE)],
-          data: numberToHex(AMOUNT, { size: 32 }),
-        };
+        if (changesState) applyStepEffect(step);
         receipts.set(txHash, {
           status: reverted ? "reverted" : "success",
           transactionHash: txHash,
-          logs: changesState && step === "payment" ? [transferLog] : [],
+          logs: changesState && step === "payment" ? [PAYMENT_TRANSFER_LOG] : [],
           blockNumber: FIRST_RECEIPT_BLOCK + BigInt(sends - 1),
         });
         return txHash;
       }),
       getAddresses: vi.fn().mockResolvedValue([EOA]),
       getChainId: vi.fn().mockResolvedValue(31337),
+      getCapabilities: vi.fn().mockResolvedValue({ atomic: { status: "supported" } }),
+      sendCalls: vi.fn(
+        async (
+          { calls, id }: { account: Hex; calls: readonly { to: Hex; data: Hex }[]; id: string; forceAtomic: true },
+          _options?: { signal?: AbortSignal },
+        ) => {
+          const steps = calls.map(({ to, data }) => stepOfTransaction(to, data));
+          events.push(`batch ${steps.join(",")}`);
+          if (batch.sendError !== undefined) throw batch.sendError;
+          sends += 1;
+          const landed = steps.filter((step) => batch.landedSteps?.includes(step) ?? true);
+          for (const step of landed) applyStepEffect(step);
+          batchReceipts =
+            landed.length === 0
+              ? []
+              : [
+                  {
+                    status: "success",
+                    logs: landed.includes("payment") ? [PAYMENT_TRANSFER_LOG] : [],
+                    blockNumber: FIRST_RECEIPT_BLOCK + BigInt(sends - 1),
+                    blockHash: `0x${"bb".repeat(32)}`,
+                    gasUsed: 90_000n,
+                    transactionHash: txHashOfSend(sends),
+                  },
+                ];
+          return { id: batch.answeredId ?? id };
+        },
+      ),
+      getCallsStatus: vi.fn(async ({ id }: { id: string }) => {
+        if (batch.statusError !== undefined) throw batch.statusError;
+        const codes = batch.statusCodes ?? [200];
+        const statusCode = codes[Math.min(statusReads, codes.length - 1)];
+        statusReads += 1;
+        const status = statusCode < 200 ? "pending" : statusCode < 300 ? "success" : "failure";
+        return {
+          id,
+          chainId: 31337,
+          version: "2.0.0",
+          atomic: batch.atomic ?? true,
+          statusCode,
+          status,
+          receipts: batchReceipts,
+        };
+      }),
     };
     const { client } = makeClient(publicClient, makeSpyRoutedFetch({}), wallet, {
       safe: SAFE_ADAPTER,
@@ -3153,5 +3224,462 @@ describe("ERC20Allow subscription setup", () => {
     expect(outcome.kind).toBe("completed");
     expect(warn).toHaveBeenCalledTimes(12);
     warn.mockRestore();
+  });
+
+  describe("in one batch", () => {
+    /** The calls of `steps` for a plan with `staged`, in the form that `sendCalls` gets. */
+    function expectedBatchCalls(steps: readonly Erc20AllowSubscriptionStep[], staged: StagedErc20AllowDsl) {
+      return steps.map((step) => {
+        const { to, data } = expectedTransaction(step, staged);
+        return { to, data };
+      });
+    }
+
+    /** An error of a wallet that carries an EIP-1193 or EIP-5792 code. */
+    function buildWalletError(message: string, code: number): Error {
+      return Object.assign(new Error(message), { code });
+    }
+
+    /** The payment of each test plan, confirmed by the receipt of the first batch. */
+    const BATCH_PAYMENT = { step: "payment", txHash: txHashOfSend(1), blockNumber: FIRST_RECEIPT_BLOCK };
+
+    /** The identifier that the setup gave the wallet in its one batch request. */
+    function requestedBatchId(chain: ReturnType<typeof buildSubscriptionChain>): string {
+      return chain.wallet.sendCalls.mock.calls[0][0].id;
+    }
+
+    /** All calls go in one atomic request, and the page gets the identifier before the wallet gets the request. */
+    it("sends the remaining calls in one atomic batch, with the identifier reported before the request", async () => {
+      const chain = buildSubscriptionChain();
+      const plan = buildPlan();
+      const signal = new AbortController().signal;
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan,
+        paymentConfirmed: false,
+        signal,
+        onRequested: (batchId) => chain.events.push(`requested ${batchId}`),
+        onSubmitted: (batchId) => chain.events.push(`submitted ${batchId}`),
+      });
+
+      const [[request, options]] = chain.wallet.sendCalls.mock.calls;
+      expect(request).toEqual({
+        account: EOA,
+        calls: expectedBatchCalls(STEPS, plan.staged),
+        id: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+        forceAtomic: true,
+      });
+      expect(options).toEqual({ signal });
+      expect(chain.events).toEqual([
+        "tip",
+        `requested ${request.id}`,
+        "batch payment,approve,cap,commit",
+        `submitted ${request.id}`,
+        "tip",
+      ]);
+      expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+      expect(chain.wallet.getCallsStatus).toHaveBeenCalledWith({ id: request.id });
+      expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    /** The batch holds the call list of the step transport, so the steps on chain and a confirmed payment stay out. */
+    it("batches only the steps that the chain does not hold", async () => {
+      const chain = buildSubscriptionChain({ initial: { allowance: ERC20_ALLOW_UNLIMITED_ALLOWANCE } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: true,
+      });
+
+      expect(chain.events).toEqual(["tip", "batch cap,commit", "tip"]);
+      expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null });
+    });
+
+    /** A setup that is complete on chain asks the wallet nothing. */
+    it("completes with no request when every step is on chain", async () => {
+      const chain = buildSubscriptionChain({
+        initial: { ...APPROVED_AND_CAPPED, commitment: [STAGED_COMMITMENT, 1n] },
+      });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: true,
+      });
+
+      expect(outcome).toEqual({ kind: "completed", block: 10n, payment: null });
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
+
+    /** Each stop reason ends the setup before the batch request. */
+    it.each([
+      ["an aborted signal", "cancelled"],
+      ["a wallet on another chain", "wallet_on_other_chain"],
+      ["a wallet on another account", "wallet_on_other_account"],
+    ] as const)("stops before the batch request for %s", async (_label, reason) => {
+      const chain = buildSubscriptionChain();
+      if (reason === "wallet_on_other_chain") chain.wallet.getChainId.mockResolvedValue(137);
+      if (reason === "wallet_on_other_account") chain.wallet.getAddresses.mockResolvedValue([PAYEE]);
+      const onRequested = vi.fn();
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        signal: reason === "cancelled" ? AbortSignal.abort() : undefined,
+        onRequested,
+      });
+
+      expect(outcome).toEqual({ kind: "stopped_before_request", reason });
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+      expect(onRequested).not.toHaveBeenCalled();
+    });
+
+    /** A wallet client that saw the signal aborted before it asked the wallet stops the setup. */
+    it("stops when the wallet client reports the request cancelled", async () => {
+      const chain = buildSubscriptionChain({ batch: { sendError: new OwnerRequestCancelledError() } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        signal: new AbortController().signal,
+      });
+
+      expect(outcome).toEqual({ kind: "stopped_before_request", reason: "cancelled" });
+    });
+
+    /** The deadline of the attestation is the last check before a batch that holds the commit. */
+    it("checks the deadline after the identity reads of a batch with the commit", async () => {
+      const chain = buildSubscriptionChain();
+      const staged = buildStaged();
+      chain.wallet.getChainId.mockImplementation(async () => {
+        vi.setSystemTime((staged.attestationValidUntilUnixSeconds + 1) * 1000);
+        return 31337;
+      });
+      try {
+        const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan({ staged }),
+          paymentConfirmed: false,
+        });
+
+        expect(outcome).toEqual({ kind: "attestation_lapsed" });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
+
+    /** Another document on chain stops the setup before the batch request. */
+    it("stops on a chain commitment that the plan does not expect", async () => {
+      const chain = buildSubscriptionChain({ initial: { commitment: [OTHER_COMMITMENT, 3n] } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({
+        kind: "unexpected_commitment",
+        commitment: { hash: OTHER_COMMITMENT, version: 3 },
+        payment: null,
+      });
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
+
+    /** A refusal before acceptance, other than the payer's rejection, lets the page fall back to the steps. */
+    it.each([4100, 4200, -32601, -32602, 5700, 5710, 5740, 5750, 5760])(
+      "answers batch_refused for a refusal with code %s",
+      async (code) => {
+        const chain = buildSubscriptionChain({
+          batch: { sendError: new Error("the request failed", { cause: buildWalletError("refused", code) }) },
+        });
+        const onSubmitted = vi.fn();
+
+        const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+          onSubmitted,
+        });
+
+        expect(outcome).toEqual({ kind: "batch_refused", code });
+        expect(chain.wallet.getCallsStatus).not.toHaveBeenCalled();
+        expect(onSubmitted).not.toHaveBeenCalled();
+      },
+    );
+
+    /** A wallet client with no batch methods has no batch, and the setup reads nothing. */
+    it("answers batch_refused for a wallet client with no batch methods", async () => {
+      const chain = buildSubscriptionChain();
+      Reflect.deleteProperty(chain.wallet, "sendCalls");
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind: "batch_refused", code: null });
+      expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+    });
+
+    /** A rejection by the payer stays the wallet's own error. */
+    it("rejects with the wallet's error when the payer rejects the batch", async () => {
+      const rejection = buildWalletError("User rejected the request.", 4001);
+      const chain = buildSubscriptionChain({ batch: { sendError: rejection } });
+
+      await expect(
+        chain.client.setUpErc20AllowSubscriptionInBatch({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+      ).rejects.toBe(rejection);
+      expect(chain.wallet.getCallsStatus).not.toHaveBeenCalled();
+    });
+
+    /** A failure that does not prove a refusal can hide an accepted batch, so the setup reads its status. */
+    it("reads the status after a failure that does not prove a refusal", async () => {
+      const chain = buildSubscriptionChain();
+      const accept = chain.wallet.sendCalls.getMockImplementation();
+      chain.wallet.sendCalls.mockImplementationOnce(async (args, options) => {
+        await accept?.(args, options);
+        throw new Error("the reply was lost");
+      });
+      const onSubmitted = vi.fn();
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        onSubmitted,
+      });
+
+      expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+      expect(chain.wallet.getCallsStatus).toHaveBeenCalledWith({ id: requestedBatchId(chain) });
+      expect(onSubmitted).not.toHaveBeenCalled();
+    });
+
+    /** With the proof and a step absent, the page goes on with the steps and sends no transfer. */
+    it("answers steps_absent with the payment when a later step did not land", async () => {
+      const chain = buildSubscriptionChain({ batch: { landedSteps: ["payment"], statusCodes: [600], atomic: false } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({
+        kind: "steps_absent",
+        block: FIRST_RECEIPT_BLOCK,
+        payment: BATCH_PAYMENT,
+        absentSteps: ["approve", "cap", "commit"],
+      });
+    });
+
+    /** A complete failure of an atomic batch with no proof means that nothing landed. */
+    it("answers nothing_landed for an atomic batch that failed completely", async () => {
+      const chain = buildSubscriptionChain({ batch: { landedSteps: [], statusCodes: [500] } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind: "nothing_landed", batchId: requestedBatchId(chain) });
+    });
+
+    /** Each case with no definite result is unknown, never "not paid". */
+    it.each([
+      ["a complete failure that is not atomic", { landedSteps: [], statusCodes: [500], atomic: false }],
+      ["a success with no proof", { landedSteps: [], statusCodes: [200] }],
+      ["a status that cannot be read", { statusError: buildWalletError("unknown bundle id", 5730) }],
+    ] as const)("answers unknown for %s", async (_label, batch) => {
+      const chain = buildSubscriptionChain({ batch });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+    });
+
+    /** The status is read again while it is pending, and the wallet's own identifier is the one read. */
+    it("waits while the batch is pending, under the identifier that the wallet answered", async () => {
+      const chain = buildSubscriptionChain({ batch: { statusCodes: [100, 100, 200], answeredId: "0xabc" } });
+      const onSubmitted = vi.fn();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const settled = chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+          onSubmitted,
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(await settled).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(onSubmitted.mock.calls).toEqual([["0xabc"]]);
+      expect(chain.wallet.getCallsStatus.mock.calls).toEqual([[{ id: "0xabc" }], [{ id: "0xabc" }], [{ id: "0xabc" }]]);
+    });
+
+    /** A batch still pending at the end of the wait is pending, and the page reads it again later. */
+    it("answers pending when the batch is still pending at the end of the wait", async () => {
+      const chain = buildSubscriptionChain({ batch: { statusCodes: [100] } });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const settled = chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+        });
+        await vi.advanceTimersByTimeAsync(200_000);
+
+        expect(await settled).toEqual({ kind: "pending", batchId: requestedBatchId(chain) });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /** A batch with no payment moves no money, so the chain state decides after any final status. */
+    it.each([
+      ["a success", { statusCodes: [200] }, { kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null }],
+      [
+        "a complete failure",
+        { landedSteps: [], statusCodes: [500] },
+        { kind: "steps_absent", block: 11n, payment: null, absentSteps: ["approve", "cap", "commit"] },
+      ],
+    ] as const)("lets the chain decide after %s of a batch with no payment", async (_label, batch, expected) => {
+      const chain = buildSubscriptionChain({ batch });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: true,
+      });
+
+      expect(chain.events[1]).toBe("batch approve,cap,commit");
+      expect(outcome).toEqual(expected);
+    });
+
+    describe("readErc20AllowSubscriptionBatchResult", () => {
+      /** Sends the batch of a fresh setup as an earlier page did, and answers its identifier. */
+      async function sendEarlierBatch(chain: ReturnType<typeof buildSubscriptionChain>, steps = STEPS) {
+        const id = "0x5792";
+        await chain.wallet.sendCalls({
+          account: EOA,
+          calls: expectedBatchCalls(steps, buildPlan().staged),
+          id,
+          forceAtomic: true,
+        });
+        chain.wallet.sendCalls.mockClear();
+        return id;
+      }
+
+      /** The result of an earlier batch is read with one status read and no wallet request. */
+      it("classifies an earlier batch with no wallet request", async () => {
+        const chain = buildSubscriptionChain();
+        const batchId = await sendEarlierBatch(chain);
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId,
+          batchHoldsPayment: true,
+        });
+
+        expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+        expect(chain.wallet.getCallsStatus.mock.calls).toEqual([[{ id: batchId }]]);
+        expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+        expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+      });
+
+      /** Each rule applies to an earlier batch as to a new one, with one status read. */
+      it.each([
+        ["pending", { statusCodes: [100] }, "pending"],
+        ["an atomic complete failure", { landedSteps: [], statusCodes: [500] }, "nothing_landed"],
+        ["a status that cannot be read", { statusError: new Error("unknown bundle id") }, "unknown"],
+      ] as const)("answers %s", async (_label, batch, kind) => {
+        const chain = buildSubscriptionChain({ batch });
+        const batchId = await sendEarlierBatch(chain);
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId,
+          batchHoldsPayment: true,
+        });
+
+        expect(result).toEqual({ kind, batchId });
+        expect(chain.wallet.getCallsStatus).toHaveBeenCalledOnce();
+      });
+
+      /** A wallet client that cannot read a calls status leaves the result unknown. */
+      it("answers unknown for a wallet client with no status reader", async () => {
+        const chain = buildSubscriptionChain();
+        Reflect.deleteProperty(chain.wallet, "getCallsStatus");
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId: "0x5792",
+          batchHoldsPayment: true,
+        });
+
+        expect(result).toEqual({ kind: "unknown", batchId: "0x5792" });
+      });
+
+      /** An earlier batch with no payment is decided by the chain state. */
+      it("lets the chain decide for an earlier batch with no payment", async () => {
+        const chain = buildSubscriptionChain();
+        const batchId = await sendEarlierBatch(chain, ["approve", "cap", "commit"]);
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId,
+          batchHoldsPayment: false,
+        });
+
+        expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null });
+      });
+    });
+  });
+
+  describe("readWalletAtomicBatchSupport", () => {
+    /** Only `supported` and `ready` mean an atomic batch; each other answer means no batch. */
+    it.each([
+      ["supported", { atomic: { status: "supported" } }, true],
+      ["ready", { atomic: { status: "ready" } }, true],
+      ["unsupported", { atomic: { status: "unsupported" } }, false],
+      ["no atomic capability", { paymasterService: { supported: true } }, false],
+      ["a status that is not text", { atomic: { status: 1 } }, false],
+      ["no answer", null, false],
+    ] as const)("answers %s with %s", async (_label, capabilities, supported) => {
+      const chain = buildSubscriptionChain();
+      chain.wallet.getCapabilities.mockResolvedValue(capabilities);
+
+      await expect(chain.client.readWalletAtomicBatchSupport(EOA)).resolves.toBe(supported);
+      expect(chain.wallet.getCapabilities).toHaveBeenCalledWith({ account: EOA, chainId: 31337 });
+    });
+
+    /** A failed read and a wallet client with no capability reader mean no batch, and nothing rejects. */
+    it("answers false for a failed read and for a wallet client with no capability reader", async () => {
+      const failing = buildSubscriptionChain();
+      failing.wallet.getCapabilities.mockRejectedValue(new Error("method not found"));
+      const absent = buildSubscriptionChain();
+      Reflect.deleteProperty(absent.wallet, "getCapabilities");
+
+      await expect(failing.client.readWalletAtomicBatchSupport(EOA)).resolves.toBe(false);
+      await expect(absent.client.readWalletAtomicBatchSupport(EOA)).resolves.toBe(false);
+    });
   });
 });
