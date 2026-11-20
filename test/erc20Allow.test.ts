@@ -465,6 +465,13 @@ describe("classifyErc20AllowSubscriptionBatchStatus", () => {
     ).toEqual({ kind: "nothing_landed" });
   });
 
+  /** Only the complete-failure codes 400 and 500 carry the guarantee; each other failure code of an atomic batch is unknown. */
+  it.each([401, 499, 501, 599])("answers unknown for an atomic batch with status %s and no receipts", (statusCode) => {
+    expect(classifyErc20AllowSubscriptionBatchStatus(buildStatus(statusCode, true, []), TRANSFER)).toEqual({
+      kind: "unknown",
+    });
+  });
+
   /** Rule 4: each other case is unknown, and unknown never reads as not paid. */
   it.each([
     ["a complete failure that is not atomic", buildStatus(500, false, [])],

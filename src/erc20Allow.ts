@@ -591,7 +591,7 @@ function readBatchStatus(value: unknown): Erc20AllowSubscriptionBatchStatus | nu
  *   of a receipt of the batch;
  * - `final_without_payment`: a batch that holds no payment is final;
  *   `lastReceiptBlock` is `null` when the status names no receipt;
- * - `nothing_landed`: an atomic batch failed completely, with no proof;
+ * - `nothing_landed`: an atomic batch failed completely (status 400 or 500), with no proof;
  * - `unknown`: each other status, an unreadable one included.
  */
 export type Erc20AllowSubscriptionBatchStatusClass =
@@ -610,7 +610,8 @@ export type Erc20AllowSubscriptionBatchStatusClass =
  * 2. A successful receipt that holds the `Transfer` event of `transfer`
  *    ({@link logsHoldErc20Transfer}) is `payment_proven`, whatever the status
  *    code and the atomic flag say.
- * 3. A status code from 400 to 599 of an atomic batch is `nothing_landed`.
+ * 3. The status code 400 or 500 of an atomic batch is `nothing_landed`: a
+ *    complete failure. Each other failure code gives no such guarantee.
  * 4. Each other status is `unknown`.
  *
  * For a batch with no payment, a final status code (200 to 299, or 400 to
@@ -644,9 +645,22 @@ export function classifyErc20AllowSubscriptionBatchStatus(
       lastReceiptBlock,
     };
   }
-  if (atomic && statusCode >= 400 && statusCode < 600) return { kind: "nothing_landed" };
+  if (atomic && (statusCode === 400 || statusCode === 500)) return { kind: "nothing_landed" };
   return { kind: "unknown" };
 }
+
+/**
+ * The time, in seconds, that the subscription setup keeps free before the
+ * deadline of the staged attestation: at its last check before a request
+ * that holds the commit, it counts the attestation as lapsed when less than
+ * this remains. The engine signs an attestation for 30 minutes from the
+ * stage (`COMMIT_DEADLINE_SECS` in `core/common/src/dsl.rs`). The payer can
+ * look at the wallet prompt for minutes after the last check, and the
+ * transaction must then land in a block. 5 minutes covers that time and stays
+ * well inside the window; a lapsed attestation makes the commit revert and
+ * costs the payer gas.
+ */
+export const ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS = 300;
 
 /** What `AnafiClient.setUpErc20AllowSubscriptionInBatch` sets up, for which payer, and what it reports while it runs. */
 export interface SetUpErc20AllowSubscriptionInBatchParams {

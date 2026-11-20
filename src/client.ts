@@ -18,7 +18,7 @@ import {
   type DelegationAdapters,
   type Erc20AllowAccountClass,
 } from "./adapters";
-import { readAtBlock, resolveReadBlock, type BlockReadOptions } from "./blockRead";
+import { readAtBlock, resolveReadBlock, settleWithinBounds, type BlockReadOptions } from "./blockRead";
 import {
   discoverAccounts as fetchAccountSuggestions,
   type AccountKind,
@@ -42,6 +42,7 @@ import {
   buildErc20AllowSubscriptionCalls,
   buildErc20ApproveCalldata,
   ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS,
+  ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
   erc20AllowCapAfterSetCaps,
   Erc20AllowNotLiveError,
@@ -629,9 +630,10 @@ export interface AnafiClient {
    * Before each request it also checks that `signal` is not aborted, that the
    * wallet is on this client's chain and that its connected account is
    * `payer`. After these checks, as the last check before the commit request,
-   * it checks the deadline of the staged attestation. A step whose transaction
-   * succeeds and whose state a later read does not show ends the setup; the
-   * setup never asks for a step twice.
+   * it counts the staged attestation as lapsed when less than
+   * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
+   * deadline. A step whose transaction succeeds and whose state a later read
+   * does not show ends the setup; the setup never asks for a step twice.
    *
    * Before any read it refuses an adapter that is not this chain's
    * `erc20_allow` row, a staged document of another account than `payer`, a
@@ -654,9 +656,10 @@ export interface AnafiClient {
    * puts it in one `sendCalls` request under a new identifier. The identifier
    * goes to `onRequested` before the request. It runs the stop checks of
    * `setUpErc20AllowSubscription` before the request and, for a batch with the
-   * commit, the deadline of the attestation as the last check. After the
-   * wallet accepted the batch, it reads the calls status until it is final or
-   * until a bounded wait ends, classifies it
+   * commit, the deadline of the attestation with the same margin as the last
+   * check. After the wallet accepted the batch, it reads the calls status
+   * until it is final or until a bounded wait ends (a read still open then is
+   * `unknown`), classifies it
    * ({@link classifyErc20AllowSubscriptionBatchStatus}), and with the proof of
    * the payment, or with a final batch that holds no payment, reads the chain
    * for the other steps.
@@ -745,6 +748,8 @@ const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 const BATCH_STATUS_WAIT_MS = OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS;
 /** The wait between 2 reads of the calls status of a pending batch. */
 const BATCH_STATUS_POLL_INTERVAL_MS = 2_000;
+/** How long one read of the calls status of an earlier batch may take before its result is `unknown`. */
+const BATCH_STATUS_READ_TIMEOUT_MS = 20_000;
 /** The EIP-1193 code of a request that the user rejected. */
 const USER_REJECTED_REQUEST_CODE = 4001;
 /**
@@ -1901,14 +1906,18 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     };
   }
 
-  /** Whether the engine attestation that ends at `attestationValidUntilUnixSeconds` has lapsed, so that a commit of its document would revert. */
-  function hasStagedAttestationLapsed(attestationValidUntilUnixSeconds: number): boolean {
-    return attestationValidUntilUnixSeconds <= Math.floor(Date.now() / 1000);
+  /**
+   * Whether the engine attestation that ends at `attestationValidUntilUnixSeconds`
+   * counts as lapsed: when no more than `marginSeconds` remain, so that a
+   * commit sent now could revert.
+   */
+  function hasStagedAttestationLapsed(attestationValidUntilUnixSeconds: number, marginSeconds: number): boolean {
+    return attestationValidUntilUnixSeconds - marginSeconds <= Math.floor(Date.now() / 1000);
   }
 
   /** Refuses a staged document whose engine attestation has lapsed: a commit of it would revert. `method` names the caller in the text. */
   function assertStagedAttestationNotLapsed(method: string, attestationValidUntilUnixSeconds: number): void {
-    if (hasStagedAttestationLapsed(attestationValidUntilUnixSeconds)) {
+    if (hasStagedAttestationLapsed(attestationValidUntilUnixSeconds, 0)) {
       throw new Error(`${method}: the engine's attestation over this staged document has lapsed; stage it again`);
     }
   }
@@ -2363,9 +2372,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  /** The last check before a request that holds the commit of `staged`: `attestation_lapsed` once its attestation lapsed, else `null`. */
+  /**
+   * The last check before a request that holds the commit of `staged`:
+   * `attestation_lapsed` once less than
+   * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
+   * deadline, else `null`.
+   */
   function readAttestationLapsedRefusal(staged: StagedErc20AllowDsl): { kind: "attestation_lapsed" } | null {
-    return hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds) ? { kind: "attestation_lapsed" } : null;
+    return hasStagedAttestationLapsed(
+      staged.attestationValidUntilUnixSeconds,
+      ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS,
+    )
+      ? { kind: "attestation_lapsed" }
+      : null;
   }
 
   async function setUpErc20AllowSubscription(
@@ -2488,31 +2507,40 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     }
   }
 
-  /** Reads the calls status of `batchId` one time and classifies it; a failed read, or no `getCallsStatus`, is `unknown`. */
+  /**
+   * Reads the calls status of `batchId` one time and classifies it. A failed
+   * read, no `getCallsStatus`, and a read that does not answer by `deadline`
+   * (a status that cannot be read) are `unknown`.
+   */
   async function readBatchStatusClass(
     batchId: string,
     transfer: Erc20PaymentTransfer | null,
+    deadline: number,
   ): Promise<Erc20AllowSubscriptionBatchStatusClass> {
     const wallet = cfg.walletClient;
     if (wallet.getCallsStatus === undefined) return { kind: "unknown" };
-    let callsStatus: unknown;
     try {
-      callsStatus = await wallet.getCallsStatus({ id: batchId });
+      const settled = await settleWithinBounds(wallet.getCallsStatus({ id: batchId }), { deadline });
+      return settled.inTime ? classifyErc20AllowSubscriptionBatchStatus(settled.value, transfer) : { kind: "unknown" };
     } catch {
       return { kind: "unknown" };
     }
-    return classifyErc20AllowSubscriptionBatchStatus(callsStatus, transfer);
   }
 
-  /** Reads the class of `batchId` every {@link BATCH_STATUS_POLL_INTERVAL_MS} while it is `pending`, for at most {@link BATCH_STATUS_WAIT_MS}. */
+  /**
+   * Reads the class of `batchId` every {@link BATCH_STATUS_POLL_INTERVAL_MS}
+   * while it is `pending`, for at most {@link BATCH_STATUS_WAIT_MS}: a read
+   * still open at that bound is `unknown`, and a batch that is pending when
+   * no later read can start before the bound is `pending`.
+   */
   async function waitForBatchStatusClass(
     batchId: string,
     transfer: Erc20PaymentTransfer | null,
   ): Promise<Erc20AllowSubscriptionBatchStatusClass> {
     const deadline = Date.now() + BATCH_STATUS_WAIT_MS;
     for (;;) {
-      const statusClass = await readBatchStatusClass(batchId, transfer);
-      if (statusClass.kind !== "pending" || Date.now() >= deadline) return statusClass;
+      const statusClass = await readBatchStatusClass(batchId, transfer, deadline);
+      if (statusClass.kind !== "pending" || Date.now() + BATCH_STATUS_POLL_INTERVAL_MS >= deadline) return statusClass;
       await new Promise((resolve) => setTimeout(resolve, BATCH_STATUS_POLL_INTERVAL_MS));
     }
   }
@@ -2601,7 +2629,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   ): Promise<Erc20AllowSubscriptionBatchResult> {
     assertErc20AllowSubscriptionPlan(params.payer, params.plan);
     const transfer = params.batchHoldsPayment ? subscriptionPaymentTransfer(params.payer, params.plan) : null;
-    const statusClass = await readBatchStatusClass(params.batchId, transfer);
+    const statusClass = await readBatchStatusClass(params.batchId, transfer, Date.now() + BATCH_STATUS_READ_TIMEOUT_MS);
     return settleErc20AllowSubscriptionBatch(params.payer, params.plan, params.batchId, statusClass);
   }
 

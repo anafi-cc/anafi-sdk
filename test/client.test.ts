@@ -27,6 +27,7 @@ import {
   buildErc20AllowSetBlockedCalldata,
   buildErc20AllowSetCapsCalldata,
   buildErc20ApproveCalldata,
+  ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
   Erc20AllowNotLiveError,
   Erc20AllowSendTokenUnnamedError,
@@ -3105,6 +3106,34 @@ describe("ERC20Allow subscription setup", () => {
     expect(onRequested).not.toHaveBeenCalled();
   });
 
+  /** The setup leaves the payer time for the commit prompt: inside the margin it asks nothing, outside it asks for the commit. */
+  it.each([
+    ["just inside the margin", 0, "attestation_lapsed", 0],
+    ["just outside the margin", 1, "completed", 1],
+  ] as const)(
+    "treats an attestation %s before its deadline as lapsed or live",
+    async (_label, extra, kind, requests) => {
+      const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-11-20T12:00:00Z"));
+        const now = Math.floor(Date.now() / 1000);
+        const staged = buildStaged(now + ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS + extra);
+
+        const outcome = await chain.client.setUpErc20AllowSubscription({
+          payer: EOA,
+          plan: buildPlan({ staged }),
+          paymentConfirmed: true,
+        });
+
+        expect(outcome.kind).toBe(kind);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(requests);
+    },
+  );
+
   /** A payment with no `Transfer` event, or a reverted one, ends the setup, and no later step is asked. */
   it.each([
     ["a payment with no transfer event", { inertSteps: ["payment"] }, "mined_without_transfer"],
@@ -3379,6 +3408,34 @@ describe("ERC20Allow subscription setup", () => {
       expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
     });
 
+    /** The batch leaves the payer time for its prompt: inside the margin it asks nothing, outside it asks for the batch. */
+    it.each([
+      ["just inside the margin", 0, "attestation_lapsed", 0],
+      ["just outside the margin", 1, "completed", 1],
+    ] as const)(
+      "treats an attestation %s before its deadline as lapsed or live",
+      async (_label, extra, kind, requests) => {
+        const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+          vi.setSystemTime(new Date("2026-11-20T12:00:00Z"));
+          const now = Math.floor(Date.now() / 1000);
+          const staged = buildStaged(now + ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS + extra);
+
+          const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+            payer: EOA,
+            plan: buildPlan({ staged }),
+            paymentConfirmed: true,
+          });
+
+          expect(outcome.kind).toBe(kind);
+        } finally {
+          vi.useRealTimers();
+        }
+        expect(chain.wallet.sendCalls).toHaveBeenCalledTimes(requests);
+      },
+    );
+
     /** Another document on chain stops the setup before the batch request. */
     it("stops on a chain commitment that the plan does not expect", async () => {
       const chain = buildSubscriptionChain({ initial: { commitment: [OTHER_COMMITMENT, 3n] } });
@@ -3555,6 +3612,25 @@ describe("ERC20Allow subscription setup", () => {
       }
     });
 
+    /** A status read that never answers cannot hold the setup open: at the end of the wait the result is unknown. */
+    it("answers unknown when a status read never answers", async () => {
+      const chain = buildSubscriptionChain();
+      chain.wallet.getCallsStatus.mockImplementation(() => new Promise(() => {}));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const settled = chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+        });
+        await vi.advanceTimersByTimeAsync(200_000);
+
+        expect(await settled).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     /** A batch with no payment moves no money, so the chain state decides after any final status. */
     it.each([
       ["a success", { statusCodes: [200] }, { kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null }],
@@ -3641,6 +3717,26 @@ describe("ERC20Allow subscription setup", () => {
         });
 
         expect(result).toEqual({ kind: "unknown", batchId: "0x5792" });
+      });
+
+      /** A status read that never answers ends as unknown at its own bound. */
+      it("answers unknown when the status read never answers", async () => {
+        const chain = buildSubscriptionChain();
+        chain.wallet.getCallsStatus.mockImplementation(() => new Promise(() => {}));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+          const settled = chain.client.readErc20AllowSubscriptionBatchResult({
+            payer: EOA,
+            plan: buildPlan(),
+            batchId: "0x5792",
+            batchHoldsPayment: true,
+          });
+          await vi.advanceTimersByTimeAsync(200_000);
+
+          expect(await settled).toEqual({ kind: "unknown", batchId: "0x5792" });
+        } finally {
+          vi.useRealTimers();
+        }
       });
 
       /** An earlier batch with no payment is decided by the chain state. */

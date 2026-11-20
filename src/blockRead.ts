@@ -107,8 +107,8 @@ export async function readAtBlock<Answer>(
   }
 }
 
-/** One attempt's outcome: its answer when it came before the deadline and the abort, else none. */
-type SettledWithinBounds<Answer> = { inTime: true; value: Answer } | { inTime: false };
+/** One bounded wait's outcome: its answer when it came before the deadline and the abort, else none. */
+export type SettledWithinBounds<Answer> = { inTime: true; value: Answer } | { inTime: false };
 
 /**
  * Settles with `work`'s answer when it arrives before `bounds`' deadline and
@@ -116,7 +116,7 @@ type SettledWithinBounds<Answer> = { inTime: true; value: Answer } | { inTime: f
  * pending. A rejection before them rejects; anything `work` does later is
  * ignored.
  */
-function settleWithinBounds<Answer>(
+export function settleWithinBounds<Answer>(
   work: Promise<Answer>,
   bounds: Pick<BlockReadOptions, "deadline" | "signal">,
 ): Promise<SettledWithinBounds<Answer>> {
