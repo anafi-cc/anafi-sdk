@@ -682,7 +682,9 @@ export interface AnafiClient {
    * with no prompt, and answers its result as
    * `setUpErc20AllowSubscriptionInBatch` classifies it. A status that the
    * wallet client cannot read, or a wallet client with no `getCallsStatus`,
-   * answers `unknown`. It refuses a plan as `setUpErc20AllowSubscription` does.
+   * answers `unknown`; a wallet that does not know the identifier (EIP-5792
+   * code 5730) answers `unknown_to_wallet`. It refuses a plan as
+   * `setUpErc20AllowSubscription` does.
    */
   readErc20AllowSubscriptionBatchResult(
     params: ReadErc20AllowSubscriptionBatchResultParams,
@@ -762,6 +764,8 @@ const USER_REJECTED_REQUEST_CODE = 4001;
  * identifier exists.
  */
 const BATCH_REFUSAL_CODES: ReadonlySet<number> = new Set([4100, 4200, -32601, -32602, 5700, 5710, 5740, 5750, 5760]);
+/** The EIP-5792 wallet error code of a calls status read for a batch identifier that the wallet does not know. */
+const UNKNOWN_BATCH_ID_CODE = 5730;
 /** How deep {@link readWalletErrorCode} and {@link hasErrorNamed} follow an error's `cause` chain. */
 const MAX_ERROR_CAUSE_DEPTH = 16;
 /**
@@ -2510,7 +2514,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   /**
    * Reads the calls status of `batchId` one time and classifies it. A failed
    * read, no `getCallsStatus`, and a read that does not answer by `deadline`
-   * (a status that cannot be read) are `unknown`.
+   * (a status that cannot be read) are `unknown`. A read that the wallet
+   * refuses with {@link UNKNOWN_BATCH_ID_CODE} is `unknown_to_wallet`.
    */
   async function readBatchStatusClass(
     batchId: string,
@@ -2522,8 +2527,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     try {
       const settled = await settleWithinBounds(wallet.getCallsStatus({ id: batchId }), { deadline });
       return settled.inTime ? classifyErc20AllowSubscriptionBatchStatus(settled.value, transfer) : { kind: "unknown" };
-    } catch {
-      return { kind: "unknown" };
+    } catch (error) {
+      return readWalletErrorCode(error) === UNKNOWN_BATCH_ID_CODE ? { kind: "unknown_to_wallet" } : { kind: "unknown" };
     }
   }
 
@@ -2557,7 +2562,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     batchId: string,
     statusClass: Erc20AllowSubscriptionBatchStatusClass,
   ): Promise<Erc20AllowSubscriptionBatchResult> {
-    if (statusClass.kind === "pending" || statusClass.kind === "nothing_landed" || statusClass.kind === "unknown")
+    if (
+      statusClass.kind === "pending" ||
+      statusClass.kind === "nothing_landed" ||
+      statusClass.kind === "unknown" ||
+      statusClass.kind === "unknown_to_wallet"
+    )
       return { kind: statusClass.kind, batchId };
     const payment: Erc20AllowSubscriptionConfirmedStep | null =
       statusClass.kind === "payment_proven"

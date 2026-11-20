@@ -592,14 +592,18 @@ function readBatchStatus(value: unknown): Erc20AllowSubscriptionBatchStatus | nu
  * - `final_without_payment`: a batch that holds no payment is final;
  *   `lastReceiptBlock` is `null` when the status names no receipt;
  * - `nothing_landed`: an atomic batch failed completely (status 400 or 500), with no proof;
- * - `unknown`: each other status, an unreadable one included.
+ * - `unknown`: each other status, an unreadable one included;
+ * - `unknown_to_wallet`: the wallet answered that it does not know the
+ *   batch identifier (EIP-5792 code 5730). Only a status read gives it,
+ *   never {@link classifyErc20AllowSubscriptionBatchStatus}.
  */
 export type Erc20AllowSubscriptionBatchStatusClass =
   | { kind: "pending" }
   | { kind: "payment_proven"; txHash: Hex; blockNumber: bigint; lastReceiptBlock: bigint }
   | { kind: "final_without_payment"; lastReceiptBlock: bigint | null }
   | { kind: "nothing_landed" }
-  | { kind: "unknown" };
+  | { kind: "unknown" }
+  | { kind: "unknown_to_wallet" };
 
 /**
  * Classifies `callsStatus`, a calls status in the form of viem's
@@ -703,6 +707,9 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
  *   receipt proves the payment. The chain is as it was before the batch.
  * - `unknown`: no rule gives a definite result for the batch `batchId`. This
  *   never means that the payment was not made.
+ * - `unknown_to_wallet`: the wallet answered that it does not know the
+ *   identifier `batchId` (EIP-5792 code 5730). A wallet can lose a batch that
+ *   it accepted, so this also never means that the payment was not made.
  * - `unexpected_commitment`: after a final batch the chain holds
  *   `commitment`, which the plan does not expect.
  */
@@ -717,6 +724,7 @@ export type Erc20AllowSubscriptionBatchResult =
   | { kind: "pending"; batchId: string }
   | { kind: "nothing_landed"; batchId: string }
   | { kind: "unknown"; batchId: string }
+  | { kind: "unknown_to_wallet"; batchId: string }
   | { kind: "unexpected_commitment"; commitment: OnChainDsl; payment: Erc20AllowSubscriptionConfirmedStep | null };
 
 /**

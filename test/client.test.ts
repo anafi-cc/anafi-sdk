@@ -3559,7 +3559,7 @@ describe("ERC20Allow subscription setup", () => {
     it.each([
       ["a complete failure that is not atomic", { landedSteps: [], statusCodes: [500], atomic: false }],
       ["a success with no proof", { landedSteps: [], statusCodes: [200] }],
-      ["a status that cannot be read", { statusError: buildWalletError("unknown bundle id", 5730) }],
+      ["a status that cannot be read", { statusError: new Error("the wallet is offline") }],
     ] as const)("answers unknown for %s", async (_label, batch) => {
       const chain = buildSubscriptionChain({ batch });
 
@@ -3570,6 +3570,19 @@ describe("ERC20Allow subscription setup", () => {
       });
 
       expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+    });
+
+    /** A wallet that answers EIP-5792 code 5730 does not know the identifier: still no definite result. */
+    it("answers unknown_to_wallet for an identifier that the wallet does not know", async () => {
+      const chain = buildSubscriptionChain({ batch: { statusError: buildWalletError("unknown bundle id", 5730) } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind: "unknown_to_wallet", batchId: requestedBatchId(chain) });
     });
 
     /** The status is read again while it is pending, and the wallet's own identifier is the one read. */
@@ -3689,6 +3702,11 @@ describe("ERC20Allow subscription setup", () => {
         ["pending", { statusCodes: [100] }, "pending"],
         ["an atomic complete failure", { landedSteps: [], statusCodes: [500] }, "nothing_landed"],
         ["a status that cannot be read", { statusError: new Error("unknown bundle id") }, "unknown"],
+        [
+          "an identifier that the wallet does not know",
+          { statusError: buildWalletError("unknown bundle id", 5730) },
+          "unknown_to_wallet",
+        ],
       ] as const)("answers %s", async (_label, batch, kind) => {
         const chain = buildSubscriptionChain({ batch });
         const batchId = await sendEarlierBatch(chain);
