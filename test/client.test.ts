@@ -3002,6 +3002,32 @@ describe("ERC20Allow subscription setup", () => {
     expect(chain.events).toEqual(["tip", "send payment", "tip", "send approve", "tip", "send cap", "tip"]);
   });
 
+  /** An attestation that lapses while the wallet answers the identity reads of the commit gets no commit request. */
+  it("checks the deadline after the identity reads of the commit", async () => {
+    const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
+    const staged = buildStaged();
+    chain.wallet.getChainId.mockImplementation(async () => {
+      vi.setSystemTime((staged.attestationValidUntilUnixSeconds + 1) * 1000);
+      return 31337;
+    });
+    const onRequested = vi.fn();
+    try {
+      const outcome = await chain.client.setUpErc20AllowSubscription({
+        payer: EOA,
+        plan: buildPlan({ staged }),
+        paymentConfirmed: true,
+        onRequested,
+      });
+
+      expect(outcome).toEqual({ kind: "attestation_lapsed" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(chain.wallet.getChainId).toHaveBeenCalledOnce();
+    expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(onRequested).not.toHaveBeenCalled();
+  });
+
   /** A payment with no `Transfer` event, or a reverted one, ends the setup, and no later step is asked. */
   it.each([
     ["a payment with no transfer event", { inertSteps: ["payment"] }, "mined_without_transfer"],

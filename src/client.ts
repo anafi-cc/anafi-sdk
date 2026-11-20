@@ -579,9 +579,10 @@ export interface AnafiClient {
    *
    * Before each request it also checks that `signal` is not aborted, that the
    * wallet is on this client's chain and that its connected account is
-   * `payer`. Before the commit request it checks the deadline of the staged
-   * attestation. A step whose transaction succeeds and whose state a later
-   * read does not show ends the setup; the setup never asks for a step twice.
+   * `payer`. After these checks, as the last check before the commit request,
+   * it checks the deadline of the staged attestation. A step whose transaction
+   * succeeds and whose state a later read does not show ends the setup; the
+   * setup never asks for a step twice.
    *
    * Before any read it refuses an adapter that is not this chain's
    * `erc20_allow` row, a staged document of another account than `payer`, a
@@ -1813,24 +1814,32 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   /**
    * Asks the wallet for one transaction of `data` to `to` from `owner` once
    * {@link readOwnerRequestStopReason} answers no reason, and waits for the
-   * receipt of the transaction that is mined in its place. `onRequested` runs
-   * just before the request, and the signal is checked again after it. The
-   * wallet client gets the signal as its second argument when one is given.
-   * A wallet client that throws `OwnerRequestCancelledError` answers
-   * `stopped_before_request`; each other failure rejects.
+   * receipt of the transaction that is mined in its place. After the stop
+   * checks, `lastCheckBeforeRequest` runs as the last condition before the
+   * request: a refusal that it answers is the answer, and nothing is
+   * requested. `onRequested` runs just before the request, and the signal is
+   * checked again after it. The wallet client gets the signal as its second
+   * argument when one is given. A wallet client that throws
+   * `OwnerRequestCancelledError` answers `stopped_before_request`; each other
+   * failure rejects.
    */
-  async function requestOwnerTransactionAndAwaitReceipt(request: {
+  async function requestOwnerTransactionAndAwaitReceipt<LastCheckRefusal = never>(request: {
     owner: Hex;
     to: Hex;
     data: Hex;
     signal: AbortSignal | undefined;
+    lastCheckBeforeRequest?: () => LastCheckRefusal | null;
     onRequested: (() => void) | undefined;
     onSubmitted: ((txHash: Hex) => void) | undefined;
   }): Promise<
-    { kind: "stopped_before_request"; reason: OwnerRequestStopReason } | { kind: "mined"; mined: MinedOwnerTransaction }
+    | { kind: "stopped_before_request"; reason: OwnerRequestStopReason }
+    | LastCheckRefusal
+    | { kind: "mined"; mined: MinedOwnerTransaction }
   > {
     const stopReason = await readOwnerRequestStopReason(request.owner, request.signal);
     if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
+    const refusal = request.lastCheckBeforeRequest?.() ?? null;
+    if (refusal !== null) return refusal;
     invokeRequestedCallbackSafely(request.onRequested);
     if (request.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
     try {
@@ -2181,19 +2190,26 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       const next = calls[0];
       if (next === undefined) return { kind: "completed", block: facts.block };
       const { step } = next;
-      // Each wait for a prompt and a receipt can take minutes, so the deadline is read just before the commit.
-      if (step === "commit" && hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds))
-        return { kind: "attestation_lapsed" };
       const request = await requestOwnerTransactionAndAwaitReceipt({
         owner: payer,
         to: next.to,
         data: next.data,
         signal: params.signal,
+        // Each wait for a prompt, a receipt or a wallet read can take minutes, so the deadline of the
+        // attestation is the last check before the commit request.
+        lastCheckBeforeRequest:
+          step === "commit"
+            ? () =>
+                hasStagedAttestationLapsed(staged.attestationValidUntilUnixSeconds)
+                  ? ({ kind: "attestation_lapsed" } as const)
+                  : null
+            : undefined,
         onRequested: () => params.onRequested?.(step),
         onSubmitted: (txHash) => params.onSubmitted?.(step, txHash),
       });
       if (request.kind === "stopped_before_request")
         return { kind: "stopped_before_request", step, reason: request.reason };
+      if (request.kind === "attestation_lapsed") return request;
       if (step === "payment") {
         const payment = readErc20PaymentOutcome(request.mined, {
           token: plan.token,
