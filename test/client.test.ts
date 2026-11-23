@@ -2351,8 +2351,8 @@ describe("ERC-20 payment", () => {
     return { client, wallet, publicClient };
   }
 
-  /** The payment that each test sends: 10 USDC from {@link EOA} to the payee. */
-  const PAYMENT = { payer: EOA, token: USDC, payee: PAYEE, amount: AMOUNT };
+  /** The payment that each test sends: 10 USDC from {@link EOA} to the payee, provable from {@link RECEIPT_BLOCK}. */
+  const PAYMENT = { payer: EOA, token: USDC, payee: PAYEE, amount: AMOUNT, lowestPaymentBlock: RECEIPT_BLOCK };
 
   /** A successful receipt of `txHash` that holds the payment's `Transfer` event. */
   function buildPaidReceipt(txHash: Hex = OWNER_TX_HASH) {
@@ -2436,6 +2436,17 @@ describe("ERC-20 payment", () => {
     await expect(client.sendErc20Payment(PAYMENT)).resolves.toEqual({
       kind: "paid",
       txHash: REPLACEMENT_TX_HASH,
+      blockNumber: RECEIPT_BLOCK,
+    });
+  });
+
+  /** A wallet can answer the hash of an older identical payment, and the node then answers its real old receipt. */
+  it("never reports paid for a receipt below the lowest payment block", async () => {
+    const { client } = makePaymentClient(buildPaidReceipt());
+
+    await expect(client.sendErc20Payment({ ...PAYMENT, lowestPaymentBlock: RECEIPT_BLOCK + 1n })).resolves.toEqual({
+      kind: "receipt_below_lowest_block",
+      txHash: OWNER_TX_HASH,
       blockNumber: RECEIPT_BLOCK,
     });
   });
@@ -2914,6 +2925,7 @@ describe("ERC20Allow subscription setup", () => {
     const log: string[] = [];
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan,
       paymentConfirmed: false,
@@ -2949,7 +2961,12 @@ describe("ERC20Allow subscription setup", () => {
   it("reads the chain state after each step at or above the block of its receipt", async () => {
     const chain = buildSubscriptionChain();
 
-    await chain.client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false });
+    await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+    });
 
     expect([...new Set(chain.readBlocks)]).toEqual([10n, 101n, 102n, 103n, 104n]);
   });
@@ -2959,6 +2976,7 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: true,
@@ -2975,6 +2993,7 @@ describe("ERC20Allow subscription setup", () => {
     });
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: true,
@@ -2990,6 +3009,7 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain({ initial: { commitment: [EARLIER_COMMITMENT, 1n] } });
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: true,
@@ -3004,6 +3024,7 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain({ initial: { commitment: [OTHER_COMMITMENT, 3n] } });
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3032,6 +3053,7 @@ describe("ERC20Allow subscription setup", () => {
     const onRequested = vi.fn();
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3053,6 +3075,7 @@ describe("ERC20Allow subscription setup", () => {
     chain.wallet.sendTransaction.mockRejectedValueOnce(new OwnerRequestCancelledError());
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3069,7 +3092,12 @@ describe("ERC20Allow subscription setup", () => {
     chain.wallet.sendTransaction.mockRejectedValueOnce(walletError);
 
     await expect(
-      chain.client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+      chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      }),
     ).rejects.toBe(walletError);
   });
 
@@ -3084,7 +3112,12 @@ describe("ERC20Allow subscription setup", () => {
     );
 
     await expect(
-      client.setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+      client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      }),
     ).rejects.toThrow("this wallet client cannot report its account and chain");
     expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
     expect(wallet.sendTransaction).not.toHaveBeenCalled();
@@ -3096,6 +3129,7 @@ describe("ERC20Allow subscription setup", () => {
     const staged = buildStaged();
     try {
       const outcome = await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         payer: EOA,
         plan: buildPlan({ staged }),
         paymentConfirmed: false,
@@ -3122,6 +3156,7 @@ describe("ERC20Allow subscription setup", () => {
     const onRequested = vi.fn();
     try {
       const outcome = await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         payer: EOA,
         plan: buildPlan({ staged }),
         paymentConfirmed: true,
@@ -3152,6 +3187,7 @@ describe("ERC20Allow subscription setup", () => {
         const staged = buildStaged(now + ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS + extra);
 
         const outcome = await chain.client.setUpErc20AllowSubscription({
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
           payer: EOA,
           plan: buildPlan({ staged }),
           paymentConfirmed: true,
@@ -3173,6 +3209,7 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain(options);
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3182,12 +3219,28 @@ describe("ERC20Allow subscription setup", () => {
     expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 
+  /** A receipt of the payment below the tip at the request is an older payment, not the payment of this setup. */
+  it("ends with no later step when the receipt of the payment is below the lowest payment block", async () => {
+    const chain = buildSubscriptionChain();
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: FIRST_RECEIPT_BLOCK + 1n,
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: false,
+    });
+
+    expect(outcome).toEqual({ kind: "payment_receipt_below_lowest_block", txHash: txHashOfSend(1) });
+    expect(chain.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
   /** A reverted step ends the setup with that step and its hash, and the steps before it stay. */
   it("reports a step that reverts, and asks for no later step", async () => {
     const chain = buildSubscriptionChain({ revertedSteps: ["cap"] });
     const onStepConfirmed = vi.fn();
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3208,6 +3261,7 @@ describe("ERC20Allow subscription setup", () => {
       const index = STEPS.indexOf(step);
 
       const outcome = await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
@@ -3225,7 +3279,12 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain({ initial: { blocked: true } });
 
     const error = await chain.client
-      .setUpErc20AllowSubscription({ payer: EOA, plan: buildPlan(), paymentConfirmed: false })
+      .setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      })
       .catch((rejection: unknown) => rejection);
 
     expect(error).toBeInstanceOf(Erc20AllowNotLiveError);
@@ -3264,7 +3323,12 @@ describe("ERC20Allow subscription setup", () => {
     const chain = buildSubscriptionChain();
 
     await expect(
-      chain.client.setUpErc20AllowSubscription({ payer: EOA, plan, paymentConfirmed: false }),
+      chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan,
+        paymentConfirmed: false,
+      }),
     ).rejects.toThrow(message);
     expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
     expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
@@ -3279,6 +3343,7 @@ describe("ERC20Allow subscription setup", () => {
     };
 
     const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       payer: EOA,
       plan: buildPlan(),
       paymentConfirmed: false,
@@ -3379,6 +3444,7 @@ describe("ERC20Allow subscription setup", () => {
       const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
 
       await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: true,
@@ -4070,8 +4136,8 @@ describe("reads of an earlier payment", () => {
   const PAYEE = `0x${"44".repeat(20)}` as Hex;
   /** The amount of the stored payment: 10 USDC in base units. */
   const AMOUNT = 10_000_000n;
-  /** The stored payment, as the page's record names it. */
-  const STORED_PAYMENT = { token: USDC, payer: EOA, payee: PAYEE, amount: AMOUNT };
+  /** The stored payment, as the page's record names it, provable from {@link RECEIPT_BLOCK}. */
+  const STORED_PAYMENT = { token: USDC, payer: EOA, payee: PAYEE, amount: AMOUNT, lowestPaymentBlock: RECEIPT_BLOCK };
 
   /** The log that `token` emits for `Transfer(from, to, amount)`, at `blockNumber` and `logIndex`, in transaction `txHash`. */
   function buildTransferLog(
@@ -4143,6 +4209,26 @@ describe("reads of an earlier payment", () => {
       await expect(
         client.readErc20PaymentTransactionState({ ...STORED_PAYMENT, txHash: OWNER_TX_HASH }),
       ).resolves.toEqual({ kind, txHash: OWNER_TX_HASH });
+    });
+
+    /** A receipt below the lowest payment block proves nothing about the stored payment, whatever it holds. */
+    it("answers receipt_below_lowest_block for a receipt below the lowest payment block", async () => {
+      const { client } = makeReadClient({
+        getTransactionReceipt: vi.fn().mockResolvedValue({
+          status: "success",
+          transactionHash: OWNER_TX_HASH,
+          logs: [buildTransferLog()],
+          blockNumber: RECEIPT_BLOCK,
+        }),
+      });
+
+      await expect(
+        client.readErc20PaymentTransactionState({
+          ...STORED_PAYMENT,
+          txHash: OWNER_TX_HASH,
+          lowestPaymentBlock: RECEIPT_BLOCK + 1n,
+        }),
+      ).resolves.toEqual({ kind: "receipt_below_lowest_block", txHash: OWNER_TX_HASH, blockNumber: RECEIPT_BLOCK });
     });
 
     /** A transaction that the node knows with no receipt is still pending. */

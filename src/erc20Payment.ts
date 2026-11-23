@@ -86,6 +86,13 @@ export interface SendErc20PaymentParams {
   token: Hex;
   payee: Hex;
   amount: bigint;
+  /**
+   * The lowest block in which a receipt can prove this payment: the chain
+   * tip that the caller read before the request. A receipt in a lower block
+   * is of an older transaction, and the outcome is then
+   * `receipt_below_lowest_block`.
+   */
+  lowestPaymentBlock: bigint;
   /** Stops the operation before its wallet request once it is aborted. It does not stop a submitted transaction. */
   signal?: AbortSignal;
   /**
@@ -109,6 +116,9 @@ export interface SendErc20PaymentParams {
  * - `reverted`: the mined transaction reverted.
  * - `mined_without_transfer`: the mined transaction succeeded and holds no
  *   such event.
+ * - `receipt_below_lowest_block`: the receipt is in `blockNumber`, below the
+ *   lowest payment block, so it proves nothing about this request. This
+ *   never means that the payment was not made.
  * - `stopped_before_request`: the wallet was not asked.
  */
 export type Erc20PaymentOutcome =
@@ -116,6 +126,7 @@ export type Erc20PaymentOutcome =
   | { kind: "cancelled_in_wallet"; txHash: Hex }
   | { kind: "reverted"; txHash: Hex }
   | { kind: "mined_without_transfer"; txHash: Hex }
+  | { kind: "receipt_below_lowest_block"; txHash: Hex; blockNumber: bigint }
   | { kind: "stopped_before_request"; reason: OwnerRequestStopReason };
 
 /** What `AnafiClient.readErc20PaymentTransactionState` reads: the transaction `txHash` of a payment of `amount` base units of `token` from `payer` to `payee`. */
@@ -125,6 +136,12 @@ export interface ReadErc20PaymentTransactionStateParams {
   payer: Hex;
   payee: Hex;
   amount: bigint;
+  /**
+   * The lowest block in which a receipt can prove the payment: the chain tip
+   * that the caller read before the payment request. A receipt in a lower
+   * block answers `receipt_below_lowest_block`.
+   */
+  lowestPaymentBlock: bigint;
 }
 
 /**
@@ -135,6 +152,9 @@ export interface ReadErc20PaymentTransactionStateParams {
  *   event; `blockNumber` is the block of the receipt.
  * - `reverted`: the transaction reverted.
  * - `mined_without_transfer`: the receipt is successful and holds no such event.
+ * - `receipt_below_lowest_block`: the receipt is in `blockNumber`, below the
+ *   lowest payment block, so it proves nothing about the payment. This never
+ *   means that the payment was not made.
  * - `pending`: the node knows the transaction and has no receipt for it.
  * - `not_found`: the node knows neither the transaction nor a receipt. A
  *   transaction that the wallet replaced never gets a receipt under its hash.
@@ -143,6 +163,7 @@ export type Erc20PaymentTransactionState =
   | { kind: "paid"; txHash: Hex; blockNumber: bigint }
   | { kind: "reverted"; txHash: Hex }
   | { kind: "mined_without_transfer"; txHash: Hex }
+  | { kind: "receipt_below_lowest_block"; txHash: Hex; blockNumber: bigint }
   | { kind: "pending" }
   | { kind: "not_found" };
 

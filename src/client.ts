@@ -600,7 +600,9 @@ export interface AnafiClient {
    * `payer`; each of these answers `stopped_before_request`. It rejects for a
    * wallet client with no `getAddresses` or no `getChainId`.
    *
-   * It answers {@link Erc20PaymentOutcome}. The receipt must name the mined
+   * It answers {@link Erc20PaymentOutcome}. A receipt in a block below
+   * `params.lowestPaymentBlock` is never `paid`: it answers
+   * `receipt_below_lowest_block`. The receipt must name the mined
    * transaction; one that names none rejects. A rejection by the payer
    * rejects with the wallet's own error, and a wallet client that throws
    * `OwnerRequestCancelledError` answers `stopped_before_request`. A receipt
@@ -620,7 +622,8 @@ export interface AnafiClient {
    * ({@link buildErc20AllowSubscriptionCalls}) and asks for the first one. So
    * a step that the chain state already satisfies is skipped, and a step is
    * complete by the chain state that it makes. The payment is complete when
-   * its receipt holds the token's `Transfer(payer, payee, amount)` event.
+   * its receipt holds the token's `Transfer(payer, payee, amount)` event, in a
+   * block at or above `params.lowestPaymentBlock`.
    *
    * Before each request it also checks that `signal` is not aborted, that the
    * wallet is on this client's chain and that its connected account is
@@ -701,11 +704,12 @@ export interface AnafiClient {
    * Reads what the chain shows now of the stored payment transaction
    * `params.txHash`, with no wallet request. `paid` needs the token's
    * `Transfer(payer, payee, amount)` event in a successful receipt
-   * ({@link logsHoldErc20Transfer}). With no receipt it asks the node for the
-   * transaction: `pending` when the node knows it, `not_found` when it does
-   * not. The result has no block time. A failed read, a receipt that names
-   * no mined transaction, and a public client with no `getTransactionReceipt`
-   * or no `getTransaction` reject.
+   * ({@link logsHoldErc20Transfer}) at or above `params.lowestPaymentBlock`;
+   * a receipt below it answers `receipt_below_lowest_block`. With no receipt
+   * it asks the node for the transaction: `pending` when the node knows it,
+   * `not_found` when it does not. The result has no block time. A failed
+   * read, a receipt that names no mined transaction, and a public client
+   * with no `getTransactionReceipt` or no `getTransaction` reject.
    */
   readErc20PaymentTransactionState(
     params: ReadErc20PaymentTransactionStateParams,
@@ -875,17 +879,26 @@ interface MinedOwnerTransaction {
 /**
  * Answers what the receipt `rawReceipt` of the transaction submitted as
  * `submittedTxHash` says of the payment `transfer`
- * ({@link readErc20PaymentReceipt}): `paid` when a successful receipt holds
- * the `Transfer` event of `transfer`, else `reverted` for a failed receipt and
- * `mined_without_transfer` for a successful one.
+ * ({@link readErc20PaymentReceipt}): `receipt_below_lowest_block` for a
+ * receipt in a block below `lowestPaymentBlock`, whatever it holds; else
+ * `paid` when a successful receipt holds the `Transfer` event of `transfer`,
+ * `reverted` for a failed receipt and `mined_without_transfer` for a
+ * successful one.
  */
 function readErc20PaymentReceiptVerdict(
   rawReceipt: unknown,
   submittedTxHash: Hex,
   transfer: Erc20PaymentTransfer,
-): Extract<Erc20PaymentOutcome, { kind: "paid" | "reverted" | "mined_without_transfer" }> {
+  lowestPaymentBlock: bigint,
+): Extract<
+  Erc20PaymentOutcome,
+  { kind: "paid" | "reverted" | "mined_without_transfer" | "receipt_below_lowest_block" }
+> {
   const receipt = readErc20PaymentReceipt(rawReceipt, submittedTxHash);
   const txHash = receipt.transactionHash;
+  // A wallet can answer the hash of an older transaction, and the node then answers its real old receipt.
+  if (receipt.blockNumber < lowestPaymentBlock)
+    return { kind: "receipt_below_lowest_block", txHash, blockNumber: receipt.blockNumber };
   if (receipt.status === "success" && logsHoldErc20Transfer(receipt.logs, transfer))
     return { kind: "paid", txHash, blockNumber: receipt.blockNumber };
   return receipt.status === "success" ? { kind: "mined_without_transfer", txHash } : { kind: "reverted", txHash };
@@ -893,16 +906,22 @@ function readErc20PaymentReceiptVerdict(
 
 /**
  * Answers what became of the payment `transfer` from the receipt of `mined`
- * ({@link readErc20PaymentReceiptVerdict}). `paid` stands also after a cancel
- * that the wallet reported; each other verdict after a cancel replacement is
+ * ({@link readErc20PaymentReceiptVerdict}) with `lowestPaymentBlock`. `paid`
+ * and `receipt_below_lowest_block` stand also after a cancel that the wallet
+ * reported; each other verdict after a cancel replacement is
  * `cancelled_in_wallet`.
  */
 function readErc20PaymentOutcome(
   mined: MinedOwnerTransaction,
   transfer: Erc20PaymentTransfer,
+  lowestPaymentBlock: bigint,
 ): Exclude<Erc20PaymentOutcome, { kind: "stopped_before_request" }> {
-  const verdict = readErc20PaymentReceiptVerdict(mined.rawReceipt, mined.submittedTxHash, transfer);
-  if (verdict.kind !== "paid" && mined.replacementReason === "cancelled")
+  const verdict = readErc20PaymentReceiptVerdict(mined.rawReceipt, mined.submittedTxHash, transfer, lowestPaymentBlock);
+  if (
+    verdict.kind !== "paid" &&
+    verdict.kind !== "receipt_below_lowest_block" &&
+    mined.replacementReason === "cancelled"
+  )
     return { kind: "cancelled_in_wallet", txHash: verdict.txHash };
   return verdict;
 }
@@ -2082,12 +2101,11 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         ),
     });
     if (request.kind === "stopped_before_request") return request;
-    return readErc20PaymentOutcome(request.answer, {
-      token: params.token,
-      from: params.payer,
-      to: params.payee,
-      amount: params.amount,
-    });
+    return readErc20PaymentOutcome(
+      request.answer,
+      { token: params.token, from: params.payer, to: params.payee, amount: params.amount },
+      params.lowestPaymentBlock,
+    );
   }
 
   /**
@@ -2453,12 +2471,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       if (request.kind === "attestation_lapsed") return request;
       const mined = request.answer;
       if (step === "payment") {
-        const payment = readErc20PaymentOutcome(mined, {
-          token: plan.token,
-          from: payer,
-          to: plan.payee,
-          amount: plan.amount,
-        });
+        const payment = readErc20PaymentOutcome(
+          mined,
+          { token: plan.token, from: payer, to: plan.payee, amount: plan.amount },
+          params.lowestPaymentBlock,
+        );
+        if (payment.kind === "receipt_below_lowest_block")
+          return { kind: "payment_receipt_below_lowest_block", txHash: payment.txHash };
         if (payment.kind !== "paid") return { kind: "payment_not_made", reason: payment.kind, txHash: payment.txHash };
         paymentConfirmed = true;
         lastReceiptBlock = payment.blockNumber;
@@ -2560,15 +2579,17 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * Reads the receipt of `txHash`, which the status of a batch names as the
    * proof of the payment `transfer`, through this client's own public client,
    * independent of the wallet. Answers `proven` with the mined transaction and
-   * its block when a successful receipt holds the `Transfer` event of
-   * `transfer` ({@link readErc20PaymentReceiptVerdict}), `pending` when the
-   * node knows no receipt of `txHash` yet, and `unknown` for each other
-   * receipt. A failed read, a malformed receipt and a public client with no
+   * its block when a successful receipt in a block at or above
+   * `lowestPaymentBlock` holds the `Transfer` event of `transfer`
+   * ({@link readErc20PaymentReceiptVerdict}), `pending` when the node knows
+   * no receipt of `txHash` yet, and `unknown` for each other receipt. A
+   * failed read, a malformed receipt and a public client with no
    * `getTransactionReceipt` reject.
    */
   async function readBatchPaymentProofOnNode(
     txHash: Hex,
     transfer: Erc20PaymentTransfer,
+    lowestPaymentBlock: bigint,
   ): Promise<{ kind: "proven"; txHash: Hex; blockNumber: bigint } | { kind: "pending" } | { kind: "unknown" }> {
     const { publicClient } = cfg;
     if (publicClient.getTransactionReceipt === undefined)
@@ -2580,7 +2601,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       if (hasErrorNamed(error, "TransactionReceiptNotFoundError")) return { kind: "pending" };
       throw error;
     }
-    const verdict = readErc20PaymentReceiptVerdict(rawReceipt, txHash, transfer);
+    const verdict = readErc20PaymentReceiptVerdict(rawReceipt, txHash, transfer, lowestPaymentBlock);
     return verdict.kind === "paid"
       ? { kind: "proven", txHash: verdict.txHash, blockNumber: verdict.blockNumber }
       : { kind: "unknown" };
@@ -2618,14 +2639,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       const proof = await readBatchPaymentProofOnNode(
         statusClass.txHash,
         subscriptionPaymentTransfer(payer, plan),
+        lowestPaymentBlock,
       ).catch((error: unknown) => {
         console.warn("the receipt of a batch payment could not be read", error);
         return null;
       });
       if (proof === null) return { kind: "unknown", batchId };
       if (proof.kind !== "proven") return { kind: proof.kind, batchId };
-      // A real transfer below the tip at the request is an older payment, not the payment of this batch.
-      if (proof.blockNumber < lowestPaymentBlock) return { kind: "unknown", batchId };
       payment = { step: "payment", txHash: proof.txHash, blockNumber: proof.blockNumber };
       if (minReadBlock === null || proof.blockNumber > minReadBlock) minReadBlock = proof.blockNumber;
     }
@@ -2747,12 +2767,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         throw transactionError;
       }
     }
-    return readErc20PaymentReceiptVerdict(rawReceipt, params.txHash, {
-      token: params.token,
-      from: params.payer,
-      to: params.payee,
-      amount: params.amount,
-    });
+    return readErc20PaymentReceiptVerdict(
+      rawReceipt,
+      params.txHash,
+      { token: params.token, from: params.payer, to: params.payee, amount: params.amount },
+      params.lowestPaymentBlock,
+    );
   }
 
   async function scanErc20PaymentTransfers(params: ScanErc20PaymentTransfersParams): Promise<Erc20PaymentTransferScan> {

@@ -477,6 +477,13 @@ export interface SetUpErc20AllowSubscriptionParams {
   plan: Erc20AllowSubscriptionPlan;
   /** Whether the `Transfer` event of the first payment of `plan` is already confirmed. When it is, the setup sends no payment. */
   paymentConfirmed: boolean;
+  /**
+   * The lowest block in which a receipt can prove the payment of the setup:
+   * the chain tip that the caller read before the payment request. A receipt
+   * of the payment in a lower block ends the setup with
+   * `payment_receipt_below_lowest_block`.
+   */
+  lowestPaymentBlock: bigint;
   /** Stops the setup before its next wallet request once it is aborted. It does not stop a submitted transaction. */
   signal?: AbortSignal;
   /**
@@ -506,6 +513,10 @@ export interface SetUpErc20AllowSubscriptionParams {
  * - `payment_not_made`: the payment transaction `txHash` was mined with no
  *   `Transfer` event of the payment, for `reason` as {@link Erc20PaymentOutcome}
  *   names it. The setup asked for no later step.
+ * - `payment_receipt_below_lowest_block`: the receipt of the payment
+ *   transaction `txHash` is in a block below the lowest payment block, so it
+ *   proves nothing about this payment. The setup asked for no later step.
+ *   This never means that the payment was not made.
  * - `step_reverted`: the transaction `txHash` of `step` reverted. The setup
  *   asked for no later step.
  * - `step_without_effect`: the transaction `txHash` of `step` succeeded in
@@ -522,9 +533,10 @@ export type Erc20AllowSubscriptionOutcome =
   | { kind: "stopped_before_request"; step: Erc20AllowSubscriptionStep; reason: OwnerRequestStopReason }
   | {
       kind: "payment_not_made";
-      reason: Exclude<Erc20PaymentOutcome["kind"], "paid" | "stopped_before_request">;
+      reason: Exclude<Erc20PaymentOutcome["kind"], "paid" | "receipt_below_lowest_block" | "stopped_before_request">;
       txHash: Hex;
     }
+  | { kind: "payment_receipt_below_lowest_block"; txHash: Hex }
   | { kind: "step_reverted"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
   | { kind: "step_without_effect"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
   | { kind: "attestation_lapsed" }
