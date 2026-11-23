@@ -479,8 +479,8 @@ export interface SetUpErc20AllowSubscriptionParams {
   paymentConfirmed: boolean;
   /**
    * The lowest block in which a receipt can prove the payment of the setup:
-   * the chain tip that the caller read before the payment request. A receipt
-   * of the payment in a lower block ends the setup with
+   * the block after the chain tip that the caller read before the payment
+   * request. A receipt of the payment in a lower block ends the setup with
    * `payment_receipt_below_lowest_block`.
    */
   lowestPaymentBlock: bigint;
@@ -690,9 +690,9 @@ export interface SetUpErc20AllowSubscriptionInBatchParams {
   paymentConfirmed: boolean;
   /**
    * The lowest block in which a receipt can prove the payment of the batch:
-   * the chain tip that the caller read before the request. A receipt of the
-   * payment in a lower block is an older transfer, and the result is then
-   * `unknown`. A batch with no payment does not use it.
+   * the block after the chain tip that the caller read before the request. A
+   * receipt of the payment in a lower block is an older transfer, and the
+   * result is then `unknown`. A batch with no payment does not use it.
    */
   lowestPaymentBlock: bigint;
   /** Stops the setup before the batch request once it is aborted. It does not stop an accepted batch. */
@@ -718,9 +718,9 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
   batchHoldsPayment: boolean;
   /**
    * The lowest block in which a receipt can prove the payment of the batch:
-   * the chain tip that the caller read before the batch request. A receipt
-   * of the payment in a lower block is an older transfer, and the result is
-   * then `unknown`. A batch with no payment does not use it.
+   * the block after the chain tip that the caller read before the batch
+   * request. A receipt of the payment in a lower block is an older transfer,
+   * and the result is then `unknown`. A batch with no payment does not use it.
    */
   lowestPaymentBlock: bigint;
 }

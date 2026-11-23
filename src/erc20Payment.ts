@@ -87,9 +87,9 @@ export interface SendErc20PaymentParams {
   payee: Hex;
   amount: bigint;
   /**
-   * The lowest block in which a receipt can prove this payment: the chain
-   * tip that the caller read before the request. A receipt in a lower block
-   * is of an older transaction, and the outcome is then
+   * The lowest block in which a receipt can prove this payment: the block
+   * after the chain tip that the caller read before the request. A receipt
+   * in a lower block is of an older transaction, and the outcome is then
    * `receipt_below_lowest_block`.
    */
   lowestPaymentBlock: bigint;
@@ -141,9 +141,9 @@ export interface ReadErc20PaymentTransactionStateParams {
   payee: Hex;
   amount: bigint;
   /**
-   * The lowest block in which a receipt can prove the payment: the chain tip
-   * that the caller read before the payment request. A receipt in a lower
-   * block answers `receipt_below_lowest_block`.
+   * The lowest block in which a receipt can prove the payment: the block
+   * after the chain tip that the caller read before the payment request. A
+   * receipt in a lower block answers `receipt_below_lowest_block`.
    */
   lowestPaymentBlock: bigint;
 }
