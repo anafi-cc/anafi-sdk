@@ -2764,6 +2764,12 @@ describe("ERC20Allow subscription setup", () => {
     let sends = 0;
     let statusReads = 0;
     let batchReceipts: Record<string, unknown>[] = [];
+    /**
+     * Writes the chain state of one landed setup `step` into `state`: the
+     * unlimited allowance, the planned cap, or the staged commitment at the
+     * next version. A new cap keeps the spent amount of an enabled cap with
+     * the same period, and starts at 0 otherwise.
+     */
     function applyStepEffect(step: Erc20AllowSubscriptionStep): void {
       if (step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
       if (step === "cap") {
