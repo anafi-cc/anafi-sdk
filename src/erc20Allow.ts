@@ -606,8 +606,7 @@ function readBatchStatus(value: unknown): Erc20AllowSubscriptionBatchStatus | nu
  * - `payment_proven`: in the status of the wallet, the receipt `txHash` at
  *   `blockNumber` holds the `Transfer` event of the payment;
  *   `lastReceiptBlock` is the highest block of a receipt of the batch. This
- *   is the word of the wallet: a payment counts only once the node's own
- *   receipt of `txHash` holds the event too;
+ *   is the word of the wallet, not a proof of the payment;
  * - `final_without_payment`: a batch that holds no payment is final;
  *   `lastReceiptBlock` is `null` when the status names no receipt;
  * - `nothing_landed`: an atomic batch failed completely (status 400 or 500), with no proof;
