@@ -476,20 +476,17 @@ export function valueRangeText(c: RoutingCondition, token: RoutingToken): string
 const BYTES_32_HEX = /^0x[0-9a-fA-F]{64}$/;
 
 /**
- * Reject any `value` that is not exactly `0x` followed by 64 hex characters.
+ * Refuses a `value` that is not a string of exactly `0x` and 64 hex
+ * characters, such as an array whose text is a valid hash.
  *
- * Checked on the raw string *before* decoding, not on the decoded byte
- * length: viem's `hexToBytes` silently left-pads an odd-length hex string
- * with a leading zero nibble instead of rejecting it (e.g. a 63-nibble
- * string decodes to 32 bytes with the first byte corrupted), so a
- * post-decode `length !== 32` check never catches that off-by-one-nibble
- * case.
- *
- * Shared by every 32-byte-hex value this package decodes with `hexToBytes` —
- * not just `salt` (see `dslUploadPayload`/`dslCommitment` below) but also
- * `client.ts`'s `readEngineEncKey`, which has the same viem left-pad hazard.
+ * The check reads the raw string before any decode: viem's `hexToBytes`
+ * left-pads an odd-length hex string with a zero nibble, so a check of the
+ * decoded length misses a 63-nibble value.
  */
-export function assertBytes32Hex(value: Hex, label: string): void {
+export function assertBytes32Hex(value: unknown, label: string): asserts value is Hex {
+  if (typeof value !== "string") {
+    throw new Error(`${label} must be 32 bytes (0x + 64 hex characters), got a value of type ${typeof value}`);
+  }
   if (!BYTES_32_HEX.test(value)) {
     throw new Error(`${label} must be 32 bytes (0x + 64 hex characters), got "${value}"`);
   }

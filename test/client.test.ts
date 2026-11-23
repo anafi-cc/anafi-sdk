@@ -78,6 +78,13 @@ const ENGINE_SIG = `0x${"55".repeat(65)}` as Hex;
 const OWNER_SIG = `0x${"66".repeat(65)}` as Hex;
 const SAFE_MODULE_SENTINEL = "0x0000000000000000000000000000000000000001" as Hex;
 const OWNER_TX_HASH = `0x${"77".repeat(32)}` as Hex;
+/** Wallet answers to a transaction request that name no transaction, each with its title. */
+const MALFORMED_WALLET_TX_HASH_ANSWERS: readonly (readonly [string, unknown])[] = [
+  ["a short hash", "0x1234"],
+  ["an array that holds a hash", [OWNER_TX_HASH]],
+  ["a number", 7],
+  ["an object that holds a hash", { hash: OWNER_TX_HASH }],
+];
 /** The block of every receipt the fake chains return, below their tip of 10. */
 const RECEIPT_BLOCK = 9n;
 /** The Safe that the fake factory's creation code predicts for {@link EOA}. */
@@ -2452,23 +2459,26 @@ describe("ERC-20 payment", () => {
   });
 
   /** A wallet answer that is no transaction hash names no transaction, so the result of the request stays unknown. */
-  it("rejects a malformed hash from the wallet before onSubmitted and before any receipt wait", async () => {
-    const wallet = buildSpyIdentityWallet();
-    wallet.sendTransaction.mockResolvedValue("0x1234");
-    const { client, publicClient } = makePaymentClient(buildPaidReceipt(), wallet);
-    publicClient.waitForTransactionReceipt = vi.fn().mockRejectedValue(new Error("no receipt for 0x1234"));
-    const events: string[] = [];
+  it.each(MALFORMED_WALLET_TX_HASH_ANSWERS)(
+    "rejects %s from the wallet before onSubmitted and before any receipt wait",
+    async (_title, answer) => {
+      const wallet = buildSpyIdentityWallet();
+      wallet.sendTransaction.mockResolvedValue(answer as Hex);
+      const { client, publicClient } = makePaymentClient(buildPaidReceipt(), wallet);
+      publicClient.waitForTransactionReceipt = vi.fn().mockRejectedValue(new Error("no receipt"));
+      const events: string[] = [];
 
-    await expect(
-      client.sendErc20Payment({
-        ...PAYMENT,
-        onRequested: () => events.push("requested"),
-        onSubmitted: (txHash) => events.push(`submitted ${txHash}`),
-      }),
-    ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
-    expect(events).toEqual(["requested"]);
-    expect(publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
-  });
+      await expect(
+        client.sendErc20Payment({
+          ...PAYMENT,
+          onRequested: () => events.push("requested"),
+          onSubmitted: (txHash) => events.push(`submitted ${txHash}`),
+        }),
+      ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
+      expect(events).toEqual(["requested"]);
+      expect(publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
+    },
+  );
 
   /** A reverted transfer is an outcome, not a rejection: the page shows it with the transaction. */
   it("reports a reverted transfer", async () => {
@@ -2977,24 +2987,27 @@ describe("ERC20Allow subscription setup", () => {
   });
 
   /** A wallet answer that is no transaction hash names no transaction, so the result of the payment stays unknown. */
-  it("rejects a malformed payment hash from the wallet before onSubmitted and asks for no later step", async () => {
-    const chain = buildSubscriptionChain();
-    chain.wallet.sendTransaction.mockResolvedValueOnce("0x1234");
-    const log: string[] = [];
+  it.each(MALFORMED_WALLET_TX_HASH_ANSWERS)(
+    "rejects %s as the payment hash before onSubmitted and asks for no later step",
+    async (_title, answer) => {
+      const chain = buildSubscriptionChain();
+      chain.wallet.sendTransaction.mockResolvedValueOnce(answer as Hex);
+      const log: string[] = [];
 
-    await expect(
-      chain.client.setUpErc20AllowSubscription({
-        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
-        payer: EOA,
-        plan: buildPlan(),
-        paymentConfirmed: false,
-        ...buildLoggingCallbacks(log),
-      }),
-    ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
-    expect(log).toEqual(["requested payment"]);
-    expect(chain.wallet.sendTransaction).toHaveBeenCalledOnce();
-    expect(chain.publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
-  });
+      await expect(
+        chain.client.setUpErc20AllowSubscription({
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+          ...buildLoggingCallbacks(log),
+        }),
+      ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
+      expect(log).toEqual(["requested payment"]);
+      expect(chain.wallet.sendTransaction).toHaveBeenCalledOnce();
+      expect(chain.publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
+    },
+  );
 
   /** A read after a receipt is pinned at the receipt's block, so a node behind it cannot hide the step's state. */
   it("reads the chain state after each step at or above the block of its receipt", async () => {
