@@ -660,9 +660,12 @@ export interface AnafiClient {
    * check. After the wallet accepted the batch, it reads the calls status
    * until it is final or until a bounded wait ends (a read still open then is
    * `unknown`), classifies it
-   * ({@link classifyErc20AllowSubscriptionBatchStatus}), and with the proof of
-   * the payment, or with a final batch that holds no payment, reads the chain
-   * for the other steps.
+   * ({@link classifyErc20AllowSubscriptionBatchStatus}), and checks a payment
+   * that the status claims against the receipt that this client's public
+   * client reads, independent of the wallet. With the proof of the payment,
+   * or with a final batch that holds no payment, it reads the chain for the
+   * other steps. A failed read there after the proof answers
+   * `setup_state_unread` with the payment.
    *
    * A wallet error that proves a refusal before acceptance (an unsupported
    * method or capability, an unsupported chain, atomicity not supported, a
@@ -2551,10 +2554,44 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * Turns the class of the batch `batchId` into its result. With the proof of
-   * the payment, or a final batch with no payment, it reads the facts of the
-   * payer at or above the last receipt of the batch and lists the steps that
-   * are still absent, the payment counted as confirmed.
+   * Reads the receipt of `txHash`, which the status of a batch names as the
+   * proof of the payment `transfer`, through this client's own public client,
+   * independent of the wallet. Answers `proven` with the mined transaction and
+   * its block when a successful receipt holds the `Transfer` event of
+   * `transfer` ({@link readErc20PaymentReceiptVerdict}), `pending` when the
+   * node knows no receipt of `txHash` yet, and `unknown` for each other
+   * receipt. A failed read, a malformed receipt and a public client with no
+   * `getTransactionReceipt` reject.
+   */
+  async function readBatchPaymentProofOnNode(
+    txHash: Hex,
+    transfer: Erc20PaymentTransfer,
+  ): Promise<{ kind: "proven"; txHash: Hex; blockNumber: bigint } | { kind: "pending" } | { kind: "unknown" }> {
+    const { publicClient } = cfg;
+    if (publicClient.getTransactionReceipt === undefined)
+      throw new Error("this public client cannot read receipts, which the proof of a batch payment needs");
+    let rawReceipt: unknown;
+    try {
+      rawReceipt = await publicClient.getTransactionReceipt({ hash: txHash });
+    } catch (error) {
+      if (hasErrorNamed(error, "TransactionReceiptNotFoundError")) return { kind: "pending" };
+      throw error;
+    }
+    const verdict = readErc20PaymentReceiptVerdict(rawReceipt, txHash, transfer);
+    return verdict.kind === "paid"
+      ? { kind: "proven", txHash: verdict.txHash, blockNumber: verdict.blockNumber }
+      : { kind: "unknown" };
+  }
+
+  /**
+   * Turns the class of the batch `batchId` into its result. A payment that
+   * the status of the wallet claims counts only when the node's own receipt
+   * proves it ({@link readBatchPaymentProofOnNode}); else the result is
+   * `pending` or `unknown`. With the proof of the payment, or a final batch
+   * with no payment, it reads the facts of the payer at or above the last
+   * receipt of the batch and lists the steps that are still absent, the
+   * payment counted as confirmed. A failed read of the facts after the proof
+   * answers `setup_state_unread` with the payment; with no payment it rejects.
    */
   async function settleErc20AllowSubscriptionBatch(
     payer: Hex,
@@ -2569,16 +2606,22 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       statusClass.kind === "unknown_to_wallet"
     )
       return { kind: statusClass.kind, batchId };
-    const payment: Erc20AllowSubscriptionConfirmedStep | null =
-      statusClass.kind === "payment_proven"
-        ? { step: "payment", txHash: statusClass.txHash, blockNumber: statusClass.blockNumber }
-        : null;
-    const facts = await readErc20AllowSubscriptionFacts(
-      payer,
-      plan.token,
-      plan.staged.adapter,
-      statusClass.lastReceiptBlock,
-    );
+    let payment: Erc20AllowSubscriptionConfirmedStep | null = null;
+    let minReadBlock = statusClass.lastReceiptBlock;
+    if (statusClass.kind === "payment_proven") {
+      const proof = await readBatchPaymentProofOnNode(statusClass.txHash, subscriptionPaymentTransfer(payer, plan));
+      if (proof.kind !== "proven") return { kind: proof.kind, batchId };
+      payment = { step: "payment", txHash: proof.txHash, blockNumber: proof.blockNumber };
+      if (minReadBlock === null || proof.blockNumber > minReadBlock) minReadBlock = proof.blockNumber;
+    }
+    let facts: Erc20AllowSubscriptionChainFacts & { block: bigint };
+    try {
+      facts = await readErc20AllowSubscriptionFacts(payer, plan.token, plan.staged.adapter, minReadBlock);
+    } catch (error) {
+      if (payment === null) throw error;
+      console.warn("the setup state after a proven batch payment could not be read", error);
+      return { kind: "setup_state_unread", payment };
+    }
     if (facts.commitment !== null && !isExpectedErc20AllowSubscriptionCommitment(plan, facts.commitment.hash))
       return { kind: "unexpected_commitment", commitment: facts.commitment, payment };
     const absentSteps = buildErc20AllowSubscriptionCalls({

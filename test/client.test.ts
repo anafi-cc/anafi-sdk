@@ -2702,6 +2702,12 @@ describe("ERC20Allow subscription setup", () => {
     atomic?: boolean;
     /** The error that each status read throws. */
     statusError?: unknown;
+    /**
+     * A status receipt that claims the payment's `Transfer` event while no
+     * step lands: the node knows no receipt of its hash, or knows one with no
+     * log.
+     */
+    fabricatedProof?: "receipt_unknown_to_node" | "receipt_without_transfer";
   }
 
   /** What a test may change about the fake chain. */
@@ -2785,6 +2791,11 @@ describe("ERC20Allow subscription setup", () => {
         return undefined;
       }),
       waitForTransactionReceipt: vi.fn(async ({ hash }: { hash: Hex }) => receipts.get(hash)),
+      getTransactionReceipt: vi.fn(async ({ hash }: { hash: Hex }) => {
+        const receipt = receipts.get(hash);
+        if (receipt === undefined) throw new TransactionReceiptNotFoundError({ hash });
+        return receipt;
+      }),
     };
     const wallet = {
       signTypedData: vi.fn(),
@@ -2819,17 +2830,27 @@ describe("ERC20Allow subscription setup", () => {
           sends += 1;
           const landed = steps.filter((step) => batch.landedSteps?.includes(step) ?? true);
           for (const step of landed) applyStepEffect(step);
+          const txHash = txHashOfSend(sends);
+          const blockNumber = FIRST_RECEIPT_BLOCK + BigInt(sends - 1);
+          const paid = landed.includes("payment");
+          if (landed.length > 0 || batch.fabricatedProof === "receipt_without_transfer")
+            receipts.set(txHash, {
+              status: "success",
+              transactionHash: txHash,
+              logs: paid ? [PAYMENT_TRANSFER_LOG] : [],
+              blockNumber,
+            });
           batchReceipts =
-            landed.length === 0
+            landed.length === 0 && batch.fabricatedProof === undefined
               ? []
               : [
                   {
                     status: "success",
-                    logs: landed.includes("payment") ? [PAYMENT_TRANSFER_LOG] : [],
-                    blockNumber: FIRST_RECEIPT_BLOCK + BigInt(sends - 1),
+                    logs: paid || batch.fabricatedProof !== undefined ? [PAYMENT_TRANSFER_LOG] : [],
+                    blockNumber,
                     blockHash: `0x${"bb".repeat(32)}`,
                     gasUsed: 90_000n,
-                    transactionHash: txHashOfSend(sends),
+                    transactionHash: txHash,
                   },
                 ];
           return { id: batch.answeredId ?? id };
@@ -3585,6 +3606,44 @@ describe("ERC20Allow subscription setup", () => {
       expect(outcome).toEqual({ kind: "unknown_to_wallet", batchId: requestedBatchId(chain) });
     });
 
+    /** The wallet's word is not proof: the node's own receipt of the claimed transaction must hold the transfer. */
+    it.each([
+      ["a receipt that the node does not know yet", "receipt_unknown_to_node", "pending"],
+      ["a receipt that the node knows with no transfer", "receipt_without_transfer", "unknown"],
+    ] as const)("answers no proven payment for %s", async (_label, fabricatedProof, kind) => {
+      const chain = buildSubscriptionChain({ batch: { landedSteps: [], statusCodes: [200], fabricatedProof } });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind, batchId: requestedBatchId(chain) });
+      expect(chain.publicClient.getTransactionReceipt).toHaveBeenCalledWith({ hash: txHashOfSend(1) });
+    });
+
+    /** A failed read of the setup state after the proof keeps the proof of the payment. */
+    it("answers setup_state_unread with the payment when the read after the proof fails", async () => {
+      const chain = buildSubscriptionChain();
+      const accept = chain.wallet.sendCalls.getMockImplementation();
+      chain.wallet.sendCalls.mockImplementationOnce(async (args, options) => {
+        const answer = await accept?.(args, options);
+        vi.mocked(chain.publicClient.readContract).mockRejectedValue(new Error("the read timed out"));
+        return answer ?? { id: args.id };
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+      });
+
+      expect(outcome).toEqual({ kind: "setup_state_unread", payment: BATCH_PAYMENT });
+      warn.mockRestore();
+    });
+
     /** The status is read again while it is pending, and the wallet's own identifier is the one read. */
     it("waits while the batch is pending, under the identifier that the wallet answered", async () => {
       const chain = buildSubscriptionChain({ batch: { statusCodes: [100, 100, 200], answeredId: "0xabc" } });
@@ -3770,6 +3829,42 @@ describe("ERC20Allow subscription setup", () => {
         });
 
         expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null });
+      });
+
+      /** An earlier batch counts the payment only by the node's own receipt of the claimed transaction. */
+      it.each([
+        ["a receipt that the node does not know yet", "receipt_unknown_to_node", "pending"],
+        ["a receipt that the node knows with no transfer", "receipt_without_transfer", "unknown"],
+      ] as const)("answers no proven payment for %s", async (_label, fabricatedProof, kind) => {
+        const chain = buildSubscriptionChain({ batch: { landedSteps: [], statusCodes: [200], fabricatedProof } });
+        const batchId = await sendEarlierBatch(chain);
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId,
+          batchHoldsPayment: true,
+        });
+
+        expect(result).toEqual({ kind, batchId });
+      });
+
+      /** A failed read of the setup state after the proof keeps the proof of the payment. */
+      it("answers setup_state_unread with the payment when the read after the proof fails", async () => {
+        const chain = buildSubscriptionChain();
+        const batchId = await sendEarlierBatch(chain);
+        vi.mocked(chain.publicClient.readContract).mockRejectedValue(new Error("the read timed out"));
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+          payer: EOA,
+          plan: buildPlan(),
+          batchId,
+          batchHoldsPayment: true,
+        });
+
+        expect(result).toEqual({ kind: "setup_state_unread", payment: BATCH_PAYMENT });
+        warn.mockRestore();
       });
     });
   });

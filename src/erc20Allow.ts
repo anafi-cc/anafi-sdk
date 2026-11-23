@@ -586,9 +586,11 @@ function readBatchStatus(value: unknown): Erc20AllowSubscriptionBatchStatus | nu
 /**
  * The class of the calls status of a subscription batch:
  * - `pending`: the batch is not final yet;
- * - `payment_proven`: the receipt `txHash` at `blockNumber` holds the
- *   `Transfer` event of the payment; `lastReceiptBlock` is the highest block
- *   of a receipt of the batch;
+ * - `payment_proven`: in the status of the wallet, the receipt `txHash` at
+ *   `blockNumber` holds the `Transfer` event of the payment;
+ *   `lastReceiptBlock` is the highest block of a receipt of the batch. This
+ *   is the word of the wallet: a payment counts only once the node's own
+ *   receipt of `txHash` holds the event too;
  * - `final_without_payment`: a batch that holds no payment is final;
  *   `lastReceiptBlock` is `null` when the status names no receipt;
  * - `nothing_landed`: an atomic batch failed completely (status 400 or 500), with no proof;
@@ -696,17 +698,23 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
 
 /**
  * The result of a subscription batch that the wallet accepted, or may have
- * accepted. `payment` is the payment that a receipt of the batch proves, and
- * `null` when the batch holds no payment.
+ * accepted. `payment` is the payment that the node's own receipt of a
+ * transaction of the batch proves, and `null` when the batch holds no
+ * payment.
  *
  * - `completed`: a read at `block` shows each step complete.
  * - `steps_absent`: a read at `block` shows `absentSteps` still absent. The
  *   payment is confirmed: go on with the step transport, with no payment.
- * - `pending`: the batch `batchId` is not final yet.
+ * - `setup_state_unread`: the node's receipt proves `payment`, and the read
+ *   of the setup state after it failed. The state of the other steps is not
+ *   known.
+ * - `pending`: the batch `batchId` is not final yet, or the node does not
+ *   know yet the receipt that the status of the wallet names as the proof.
  * - `nothing_landed`: the atomic batch `batchId` failed completely, and no
  *   receipt proves the payment. The chain is as it was before the batch.
- * - `unknown`: no rule gives a definite result for the batch `batchId`. This
- *   never means that the payment was not made.
+ * - `unknown`: no rule gives a definite result for the batch `batchId`, also
+ *   when the node's receipt does not hold the transfer that the status of
+ *   the wallet claims. This never means that the payment was not made.
  * - `unknown_to_wallet`: the wallet answered that it does not know the
  *   identifier `batchId` (EIP-5792 code 5730). A wallet can lose a batch that
  *   it accepted, so this also never means that the payment was not made.
@@ -721,6 +729,7 @@ export type Erc20AllowSubscriptionBatchResult =
       payment: Erc20AllowSubscriptionConfirmedStep | null;
       absentSteps: Exclude<Erc20AllowSubscriptionStep, "payment">[];
     }
+  | { kind: "setup_state_unread"; payment: Erc20AllowSubscriptionConfirmedStep }
   | { kind: "pending"; batchId: string }
   | { kind: "nothing_landed"; batchId: string }
   | { kind: "unknown"; batchId: string }
