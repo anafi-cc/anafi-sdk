@@ -148,11 +148,8 @@ export type Erc20PaymentTransactionState =
 
 /**
  * The most blocks that one scan for the transfers of a payment reads, in one
- * `eth_getLogs` call. Paid plans of the providers of the dapp's chains accept
- * 10,000 blocks on X Layer and more on Polygon, so 2,000 blocks stays well
- * inside each limit. It covers about 33 minutes of X Layer, which has 1-second
- * blocks, and about 67 minutes of Polygon. A caller goes on from the end of
- * a scan that did not reach the tip.
+ * `eth_getLogs` call. A caller goes on from the end of a scan that did not
+ * reach the tip.
  */
 export const ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS = 2_000n;
 

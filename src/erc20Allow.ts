@@ -657,14 +657,10 @@ export function classifyErc20AllowSubscriptionBatchStatus(
 
 /**
  * The time, in seconds, that the subscription setup keeps free before the
- * deadline of the staged attestation: at its last check before a request
- * that holds the commit, it counts the attestation as lapsed when less than
- * this remains. The engine signs an attestation for 30 minutes from the
- * stage (`COMMIT_DEADLINE_SECS` in `core/common/src/dsl.rs`). The payer can
- * look at the wallet prompt for minutes after the last check, and the
- * transaction must then land in a block. 5 minutes covers that time and stays
- * well inside the window; a lapsed attestation makes the commit revert and
- * costs the payer gas.
+ * deadline of the staged attestation, for the wallet prompt and the
+ * inclusion of the commit: at its last check before a request that holds the
+ * commit, it counts the attestation as lapsed when no more than this
+ * remains.
  */
 export const ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS = 300;
 
@@ -704,7 +700,7 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
  *
  * - `completed`: a read at `block` shows each step complete.
  * - `steps_absent`: a read at `block` shows `absentSteps` still absent. The
- *   payment is confirmed: go on with the step transport, with no payment.
+ *   payment is confirmed.
  * - `setup_state_unread`: the node's receipt proves `payment`, and the read
  *   of the setup state after it failed. The state of the other steps is not
  *   known.
@@ -744,7 +740,7 @@ export type Erc20AllowSubscriptionBatchResult =
  * - `batch_refused`: the wallet refused the batch before it accepted it, for
  *   a reason other than the payer's rejection, with the error `code` of the
  *   wallet; `null` when the wallet client has no batch methods. Nothing was
- *   sent: the step transport can run.
+ *   sent.
  * - `stopped_before_request`: the wallet was not asked.
  * - `attestation_lapsed`: the attestation of the staged document lapsed
  *   before the request of a batch that holds the commit. Stage the document

@@ -188,8 +188,7 @@ export interface AnafiWalletClient {
    * Sends one transaction from `account`, the Safe owner's EOA or the ERC20Allow account, and returns its hash.
    * A wallet client that does its own asynchronous work before it asks the wallet checks `options.signal` after
    * that work and throws `OwnerRequestCancelledError` when it is aborted; one that asks the wallet at once can
-   * ignore `options`. The signal is a second parameter and not a field of `args`, because a raw viem wallet
-   * client passes unknown fields of `args` on to the wallet, and it ignores a second argument.
+   * ignore `options`.
    */
   sendTransaction(args: { account: Hex; to: Hex; data: Hex }, options?: { signal?: AbortSignal }): Promise<Hex>;
   /** The addresses that the wallet exposes now, the connected one first. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
@@ -601,13 +600,9 @@ export interface AnafiClient {
    * `payer`; each of these answers `stopped_before_request`. It rejects for a
    * wallet client with no `getAddresses` or no `getChainId`.
    *
-   * `paid` needs the token's `Transfer(payer, payee, amount)` event in the
-   * logs of the mined transaction, and that event outranks a cancel that the
-   * wallet reported. A successful receipt with no such event is
-   * `mined_without_transfer`, and a cancel replacement with no such event is
-   * `cancelled_in_wallet`. The receipt must name the mined transaction; one
-   * that names none rejects. A rejection by the payer rejects with the
-   * wallet's own error, and a wallet client that throws
+   * It answers {@link Erc20PaymentOutcome}. The receipt must name the mined
+   * transaction; one that names none rejects. A rejection by the payer
+   * rejects with the wallet's own error, and a wallet client that throws
    * `OwnerRequestCancelledError` answers `stopped_before_request`. A receipt
    * that does not arrive in time rejects too; the caller then holds the
    * submitted hash from `onSubmitted`.
@@ -630,7 +625,7 @@ export interface AnafiClient {
    * Before each request it also checks that `signal` is not aborted, that the
    * wallet is on this client's chain and that its connected account is
    * `payer`. After these checks, as the last check before the commit request,
-   * it counts the staged attestation as lapsed when less than
+   * it counts the staged attestation as lapsed when no more than
    * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
    * deadline. A step whose transaction succeeds and whose state a later read
    * does not show ends the setup; the setup never asks for a step twice.
@@ -853,10 +848,10 @@ function readErc20PaymentReceipt(value: unknown, submittedTxHash: Hex): Erc20Pay
   return { ...ownerReceipt, logs, transactionHash: transactionHash as Hex };
 }
 
-/** How a wallet replaced a pending owner transaction, in viem's 3 words. */
+/** How a wallet replaced a pending owner transaction, in viem's words. */
 type OwnerTransactionReplacementReason = "cancelled" | "replaced" | "repriced";
 
-/** Reads the reason of a replacement that `waitForTransactionReceipt` reported. An unreadable reason reads as `replaced`, the case that claims the least. */
+/** Reads the reason of a replacement that `waitForTransactionReceipt` reported. An unreadable reason reads as `replaced`. */
 function readOwnerTransactionReplacementReason(replacement: unknown): OwnerTransactionReplacementReason {
   const reason =
     typeof replacement === "object" && replacement !== null ? (replacement as { reason?: unknown }).reason : undefined;
@@ -2381,7 +2376,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
 
   /**
    * The last check before a request that holds the commit of `staged`:
-   * `attestation_lapsed` once less than
+   * `attestation_lapsed` once no more than
    * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
    * deadline, else `null`.
    */
