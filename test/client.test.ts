@@ -2883,7 +2883,9 @@ describe("ERC20Allow subscription setup", () => {
   /** Callbacks that log each request, each submission and each confirmed step into `log`. */
   function buildLoggingCallbacks(log: string[]) {
     return {
-      onRequested: (step: Erc20AllowSubscriptionStep) => log.push(`requested ${step}`),
+      onRequested: (step: Erc20AllowSubscriptionStep) => {
+        log.push(`requested ${step}`);
+      },
       onSubmitted: (step: Erc20AllowSubscriptionStep, txHash: Hex) => log.push(`submitted ${step} ${txHash}`),
       onStepConfirmed: ({ step, txHash, blockNumber }: Erc20AllowSubscriptionConfirmedStep) =>
         log.push(`confirmed ${step} ${txHash} ${blockNumber}`),
@@ -3315,7 +3317,9 @@ describe("ERC20Allow subscription setup", () => {
         plan,
         paymentConfirmed: false,
         signal,
-        onRequested: (batchId) => chain.events.push(`requested ${batchId}`),
+        onRequested: (batchId) => {
+          chain.events.push(`requested ${batchId}`);
+        },
         onSubmitted: (batchId) => chain.events.push(`submitted ${batchId}`),
       });
 
@@ -3337,6 +3341,44 @@ describe("ERC20Allow subscription setup", () => {
       expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
       expect(chain.wallet.getCallsStatus).toHaveBeenCalledWith({ id: request.id });
       expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    /** The caller can store the identifier with an asynchronous write: the request waits for its promise. */
+    it("waits for the promise of onRequested before the batch request", async () => {
+      const chain = buildSubscriptionChain();
+
+      await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        onRequested: async (batchId) => {
+          await Promise.resolve();
+          chain.events.push(`stored ${batchId}`);
+        },
+      });
+
+      expect(chain.events.slice(0, 3)).toEqual([
+        "tip",
+        `stored ${requestedBatchId(chain)}`,
+        "batch payment,approve,cap,commit",
+      ]);
+    });
+
+    /** A step of the step transport waits for the promise of onRequested too. */
+    it("waits for the promise of onRequested before each step request", async () => {
+      const chain = buildSubscriptionChain({ initial: APPROVED_AND_CAPPED });
+
+      await chain.client.setUpErc20AllowSubscription({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: true,
+        onRequested: async (step) => {
+          await Promise.resolve();
+          chain.events.push(`stored ${step}`);
+        },
+      });
+
+      expect(chain.events).toEqual(["tip", "stored commit", "send commit", "tip"]);
     });
 
     /** The batch holds the call list of the step transport, so the steps on chain and a confirmed payment stay out. */

@@ -1108,11 +1108,15 @@ function hasErrorNamed(error: unknown, name: string): boolean {
   return false;
 }
 
-/** Runs `onRequested` just before a wallet request; a thrown callback does not stop the flow. */
-function invokeRequestedCallbackSafely(onRequested: (() => void) | undefined): void {
+/**
+ * Runs `onRequested` just before a wallet request, and waits for the promise
+ * that it returns; a thrown callback or a rejected promise does not stop the
+ * flow.
+ */
+async function invokeRequestedCallbackSafely(onRequested: (() => void | Promise<void>) | undefined): Promise<void> {
   if (!onRequested) return;
   try {
-    onRequested();
+    await onRequested();
   } catch (error) {
     console.warn("onRequested() threw; continuing the flow", error);
   }
@@ -2030,15 +2034,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * answers no reason. After the stop checks, `lastCheckBeforeRequest` runs as
    * the last condition before the request: a refusal that it answers is the
    * answer, and nothing is requested. `onRequested` runs just before the
-   * request, the signal is checked again after it, and then `ask` asks the
-   * wallet. An `ask` that throws `OwnerRequestCancelledError` answers
+   * request, the request waits for the promise that it returns, the signal is
+   * checked again after it, and then `ask` asks the wallet. An `ask` that
+   * throws `OwnerRequestCancelledError` answers
    * `stopped_before_request`; each other failure rejects.
    */
   async function runOwnerWalletRequest<Answer, LastCheckRefusal = never>(request: {
     owner: Hex;
     signal: AbortSignal | undefined;
     lastCheckBeforeRequest?: () => LastCheckRefusal | null;
-    onRequested: (() => void) | undefined;
+    onRequested: (() => void | Promise<void>) | undefined;
     ask: () => Promise<Answer>;
   }): Promise<
     | { kind: "stopped_before_request"; reason: OwnerRequestStopReason }
@@ -2049,7 +2054,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (stopReason !== null) return { kind: "stopped_before_request", reason: stopReason };
     const refusal = request.lastCheckBeforeRequest?.() ?? null;
     if (refusal !== null) return refusal;
-    invokeRequestedCallbackSafely(request.onRequested);
+    await invokeRequestedCallbackSafely(request.onRequested);
     if (request.signal?.aborted) return { kind: "stopped_before_request", reason: "cancelled" };
     try {
       return { kind: "answered", answer: await request.ask() };

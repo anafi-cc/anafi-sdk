@@ -480,11 +480,12 @@ export interface SetUpErc20AllowSubscriptionParams {
   /** Stops the setup before its next wallet request once it is aborted. It does not stop a submitted transaction. */
   signal?: AbortSignal;
   /**
-   * Runs just before the wallet is asked for `step`. An abort of `signal`
-   * from inside it still stops the request. A thrown callback does not stop
-   * the setup.
+   * Runs just before the wallet is asked for `step`, and the request waits
+   * for the promise that it returns. An abort of `signal` from inside it
+   * still stops the request. A thrown callback or a rejected promise does not
+   * stop the setup.
    */
-  onRequested?: (step: Erc20AllowSubscriptionStep) => void;
+  onRequested?: (step: Erc20AllowSubscriptionStep) => void | Promise<void>;
   /** Runs with the hash that the wallet returned for `step`, before the receipt wait. A thrown callback does not stop the setup. */
   onSubmitted?: (step: Erc20AllowSubscriptionStep, txHash: Hex) => void;
   /**
@@ -675,10 +676,12 @@ export interface SetUpErc20AllowSubscriptionInBatchParams {
   signal?: AbortSignal;
   /**
    * Runs with the identifier of the batch just before the wallet is asked
-   * for it, so that the caller can store it first. An abort of `signal` from
-   * inside it still stops the request. A thrown callback does not stop the setup.
+   * for it, so that the caller can store it first, and the request waits for
+   * the promise that it returns. An abort of `signal` from inside it still
+   * stops the request. A thrown callback or a rejected promise does not stop
+   * the setup.
    */
-  onRequested?: (batchId: string) => void;
+  onRequested?: (batchId: string) => void | Promise<void>;
   /** Runs with the identifier that the wallet answered once it accepted the batch, before the status wait. A thrown callback does not stop the setup. */
   onSubmitted?: (batchId: string) => void;
 }
