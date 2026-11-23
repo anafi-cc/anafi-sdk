@@ -493,7 +493,11 @@ export interface SetUpErc20AllowSubscriptionParams {
    * stop the setup.
    */
   onRequested?: (step: Erc20AllowSubscriptionStep) => void | Promise<void>;
-  /** Runs with the hash that the wallet returned for `step`, before the receipt wait. A thrown callback does not stop the setup. */
+  /**
+   * Runs with the hash that the wallet returned for `step`, before the
+   * receipt wait. It never runs for an answer that is not a 32-byte hex
+   * hash. A thrown callback does not stop the setup.
+   */
   onSubmitted?: (step: Erc20AllowSubscriptionStep, txHash: Hex) => void;
   /**
    * Runs for each step that this setup sent, once the chain confirms it: the

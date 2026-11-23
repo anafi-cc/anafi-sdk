@@ -2451,6 +2451,25 @@ describe("ERC-20 payment", () => {
     });
   });
 
+  /** A wallet answer that is no transaction hash names no transaction, so the result of the request stays unknown. */
+  it("rejects a malformed hash from the wallet before onSubmitted and before any receipt wait", async () => {
+    const wallet = buildSpyIdentityWallet();
+    wallet.sendTransaction.mockResolvedValue("0x1234");
+    const { client, publicClient } = makePaymentClient(buildPaidReceipt(), wallet);
+    publicClient.waitForTransactionReceipt = vi.fn().mockRejectedValue(new Error("no receipt for 0x1234"));
+    const events: string[] = [];
+
+    await expect(
+      client.sendErc20Payment({
+        ...PAYMENT,
+        onRequested: () => events.push("requested"),
+        onSubmitted: (txHash) => events.push(`submitted ${txHash}`),
+      }),
+    ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
+    expect(events).toEqual(["requested"]);
+    expect(publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
+  });
+
   /** A reverted transfer is an outcome, not a rejection: the page shows it with the transaction. */
   it("reports a reverted transfer", async () => {
     const { client } = makePaymentClient({
@@ -2955,6 +2974,26 @@ describe("ERC20Allow subscription setup", () => {
         `confirmed ${step} ${txHashOfSend(index + 1)} ${FIRST_RECEIPT_BLOCK + BigInt(index)}`,
       ]),
     );
+  });
+
+  /** A wallet answer that is no transaction hash names no transaction, so the result of the payment stays unknown. */
+  it("rejects a malformed payment hash from the wallet before onSubmitted and asks for no later step", async () => {
+    const chain = buildSubscriptionChain();
+    chain.wallet.sendTransaction.mockResolvedValueOnce("0x1234");
+    const log: string[] = [];
+
+    await expect(
+      chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        ...buildLoggingCallbacks(log),
+      }),
+    ).rejects.toThrow("the transaction hash that the wallet answered must be 32 bytes");
+    expect(log).toEqual(["requested payment"]);
+    expect(chain.wallet.sendTransaction).toHaveBeenCalledOnce();
+    expect(chain.publicClient.waitForTransactionReceipt).not.toHaveBeenCalled();
   });
 
   /** A read after a receipt is pinned at the receipt's block, so a node behind it cannot hide the step's state. */

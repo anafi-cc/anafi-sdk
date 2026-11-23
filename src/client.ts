@@ -605,9 +605,11 @@ export interface AnafiClient {
    * `receipt_below_lowest_block`. The receipt must name the mined
    * transaction; one that names none rejects. A rejection by the payer
    * rejects with the wallet's own error, and a wallet client that throws
-   * `OwnerRequestCancelledError` answers `stopped_before_request`. A receipt
-   * that does not arrive in time rejects too; the caller then holds the
-   * submitted hash from `onSubmitted`.
+   * `OwnerRequestCancelledError` answers `stopped_before_request`. A wallet
+   * answer that is not a 32-byte hex hash rejects before `onSubmitted`, and
+   * the transfer can have been sent all the same. A receipt that does not
+   * arrive in time rejects too; the caller then holds the submitted hash
+   * from `onSubmitted`.
    */
   sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome>;
   /**
@@ -641,8 +643,9 @@ export interface AnafiClient {
    * with no `getAddresses` or no `getChainId`. At each read it refuses an
    * adapter that the registry does not list, an account that the leg does not
    * serve and a blocked owner ({@link Erc20AllowNotLiveError}). A rejection by
-   * the payer rejects with the wallet's own error, and a receipt that does not
-   * arrive in time rejects too.
+   * the payer rejects with the wallet's own error, a wallet answer that is not
+   * a 32-byte hex hash rejects before `onSubmitted`, and a receipt that does
+   * not arrive in time rejects too.
    */
   setUpErc20AllowSubscription(params: SetUpErc20AllowSubscriptionParams): Promise<Erc20AllowSubscriptionOutcome>;
   /**
@@ -1545,7 +1548,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * transaction that is mined in its place in the nonce order. It does not
    * read or judge the receipt: a reverted one and the receipt of a
    * replacement resolve too, and the caller reads it. The wallet client gets
-   * `{ signal }` as its second argument only when `signal` is given.
+   * `{ signal }` as its second argument only when `signal` is given. An
+   * answer of the wallet that is not a 32-byte hex hash rejects before
+   * `onSubmitted` and before any receipt read; the wallet can have sent the
+   * transaction all the same.
    */
   async function sendOwnerTransactionAndAwaitReceipt(
     eoa: Hex,
@@ -1558,6 +1564,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const submittedTxHash = await (signal === undefined
       ? cfg.walletClient.sendTransaction(transaction)
       : cfg.walletClient.sendTransaction(transaction, { signal }));
+    assertBytes32Hex(submittedTxHash, "the transaction hash that the wallet answered");
     invokeSubmittedCallbackSafely(onSubmitted, submittedTxHash);
     const replacementReasons: OwnerTransactionReplacementReason[] = [];
     const rawReceipt = await cfg.publicClient.waitForTransactionReceipt({

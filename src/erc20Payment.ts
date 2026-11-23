@@ -100,7 +100,11 @@ export interface SendErc20PaymentParams {
    * still stops the request. A thrown callback does not stop the payment.
    */
   onRequested?: () => void;
-  /** Runs with the hash that the wallet returned, before the receipt wait. A thrown callback does not stop the payment. */
+  /**
+   * Runs with the hash that the wallet returned, before the receipt wait. It
+   * never runs for an answer that is not a 32-byte hex hash. A thrown
+   * callback does not stop the payment.
+   */
   onSubmitted?: (txHash: Hex) => void;
 }
 
