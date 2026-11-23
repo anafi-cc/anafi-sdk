@@ -672,6 +672,13 @@ export interface SetUpErc20AllowSubscriptionInBatchParams {
   plan: Erc20AllowSubscriptionPlan;
   /** Whether the `Transfer` event of the first payment of `plan` is already confirmed. When it is, the batch holds no payment. */
   paymentConfirmed: boolean;
+  /**
+   * The lowest block in which a receipt can prove the payment of the batch:
+   * the chain tip that the caller read before the request. A receipt of the
+   * payment in a lower block is an older transfer, and the result is then
+   * `unknown`. A batch with no payment does not use it.
+   */
+  lowestPaymentBlock: bigint;
   /** Stops the setup before the batch request once it is aborted. It does not stop an accepted batch. */
   signal?: AbortSignal;
   /**
@@ -693,6 +700,13 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
   batchId: string;
   /** Whether the batch holds the first payment of `plan`: false when the payment was confirmed before the batch. */
   batchHoldsPayment: boolean;
+  /**
+   * The lowest block in which a receipt can prove the payment of the batch:
+   * the chain tip that the caller read before the batch request. A receipt
+   * of the payment in a lower block is an older transfer, and the result is
+   * then `unknown`. A batch with no payment does not use it.
+   */
+  lowestPaymentBlock: bigint;
 }
 
 /**
@@ -713,7 +727,9 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
  *   receipt proves the payment. The chain is as it was before the batch.
  * - `unknown`: no rule gives a definite result for the batch `batchId`, also
  *   when the node's receipt does not hold the transfer that the status of
- *   the wallet claims. This never means that the payment was not made.
+ *   the wallet claims, and when that receipt is in a block below the lowest
+ *   payment block of the read. This never means that the payment was not
+ *   made.
  * - `unknown_to_wallet`: the wallet answered that it does not know the
  *   identifier `batchId` (EIP-5792 code 5730). A wallet can lose a batch that
  *   it accepted, so this also never means that the payment was not made.

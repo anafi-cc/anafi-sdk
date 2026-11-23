@@ -657,10 +657,11 @@ export interface AnafiClient {
    * `unknown`), classifies it
    * ({@link classifyErc20AllowSubscriptionBatchStatus}), and checks a payment
    * that the status claims against the receipt that this client's public
-   * client reads, independent of the wallet. With the proof of the payment,
-   * or with a final batch that holds no payment, it reads the chain for the
-   * other steps. A failed read there after the proof answers
-   * `setup_state_unread` with the payment.
+   * client reads, independent of the wallet: that receipt must hold the
+   * transfer in a block at or above `params.lowestPaymentBlock`. With the
+   * proof of the payment, or with a final batch that holds no payment, it
+   * reads the chain for the other steps. A failed read there after the proof
+   * answers `setup_state_unread` with the payment.
    *
    * A wallet error that proves a refusal before acceptance (an unsupported
    * method or capability, an unsupported chain, atomicity not supported, a
@@ -2586,18 +2587,20 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   /**
    * Turns the class of the batch `batchId` into its result. A payment that
    * the status of the wallet claims counts only when the node's own receipt
-   * proves it ({@link readBatchPaymentProofOnNode}); else the result is
-   * `pending` or `unknown`. With the proof of the payment, or a final batch
-   * with no payment, it reads the facts of the payer at or above the last
-   * receipt of the batch and lists the steps that are still absent, the
-   * payment counted as confirmed. A failed read of the facts after the proof
-   * answers `setup_state_unread` with the payment; with no payment it rejects.
+   * proves it ({@link readBatchPaymentProofOnNode}) in a block at or above
+   * `lowestPaymentBlock`; else the result is `pending` or `unknown`. With the
+   * proof of the payment, or a final batch with no payment, it reads the
+   * facts of the payer at or above the last receipt of the batch and lists
+   * the steps that are still absent, the payment counted as confirmed. A
+   * failed read of the facts after the proof answers `setup_state_unread`
+   * with the payment; with no payment it rejects.
    */
   async function settleErc20AllowSubscriptionBatch(
     payer: Hex,
     plan: Erc20AllowSubscriptionPlan,
     batchId: string,
     statusClass: Erc20AllowSubscriptionBatchStatusClass,
+    lowestPaymentBlock: bigint,
   ): Promise<Erc20AllowSubscriptionBatchResult> {
     if (
       statusClass.kind === "pending" ||
@@ -2611,6 +2614,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (statusClass.kind === "payment_proven") {
       const proof = await readBatchPaymentProofOnNode(statusClass.txHash, subscriptionPaymentTransfer(payer, plan));
       if (proof.kind !== "proven") return { kind: proof.kind, batchId };
+      // A real transfer below the tip at the request is an older payment, not the payment of this batch.
+      if (proof.blockNumber < lowestPaymentBlock) return { kind: "unknown", batchId };
       payment = { step: "payment", txHash: proof.txHash, blockNumber: proof.blockNumber };
       if (minReadBlock === null || proof.blockNumber > minReadBlock) minReadBlock = proof.blockNumber;
     }
@@ -2674,7 +2679,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const statusId = sent.kind === "accepted" ? sent.batchId : batchId;
     if (sent.kind === "accepted") invokeSubmittedCallbackSafely(params.onSubmitted, statusId);
     const statusClass = await waitForBatchStatusClass(statusId, transfer);
-    return settleErc20AllowSubscriptionBatch(payer, plan, statusId, statusClass);
+    return settleErc20AllowSubscriptionBatch(payer, plan, statusId, statusClass, params.lowestPaymentBlock);
   }
 
   async function readErc20AllowSubscriptionBatchResult(
@@ -2683,7 +2688,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     assertErc20AllowSubscriptionPlan(params.payer, params.plan);
     const transfer = params.batchHoldsPayment ? subscriptionPaymentTransfer(params.payer, params.plan) : null;
     const statusClass = await readBatchStatusClass(params.batchId, transfer, Date.now() + BATCH_STATUS_READ_TIMEOUT_MS);
-    return settleErc20AllowSubscriptionBatch(params.payer, params.plan, params.batchId, statusClass);
+    return settleErc20AllowSubscriptionBatch(
+      params.payer,
+      params.plan,
+      params.batchId,
+      statusClass,
+      params.lowestPaymentBlock,
+    );
   }
 
   async function readWalletAtomicBatchSupport(account: Hex): Promise<boolean> {

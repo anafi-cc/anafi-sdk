@@ -2614,6 +2614,8 @@ describe("ERC20Allow subscription setup", () => {
   const OTHER_COMMITMENT = `0x${"98".repeat(32)}` as Hex;
   /** The block of the first receipt; each later receipt is one block higher, and the fake tip stays below them all. */
   const FIRST_RECEIPT_BLOCK = 101n;
+  /** The chain tip that a test caller read before its batch request: the block before the first receipt. */
+  const TIP_BLOCK_AT_REQUEST = FIRST_RECEIPT_BLOCK - 1n;
   /** The steps in the order of the setup. */
   const STEPS: readonly Erc20AllowSubscriptionStep[] = ["payment", "approve", "cap", "commit"];
 
@@ -3316,6 +3318,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan,
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         signal,
         onRequested: (batchId) => {
           chain.events.push(`requested ${batchId}`);
@@ -3351,6 +3354,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         onRequested: async (batchId) => {
           await Promise.resolve();
           chain.events.push(`stored ${batchId}`);
@@ -3389,6 +3393,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: true,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(chain.events).toEqual(["tip", "batch cap,commit", "tip"]);
@@ -3405,6 +3410,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: true,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "completed", block: 10n, payment: null });
@@ -3426,6 +3432,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         signal: reason === "cancelled" ? AbortSignal.abort() : undefined,
         onRequested,
       });
@@ -3443,6 +3450,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         signal: new AbortController().signal,
       });
 
@@ -3462,6 +3470,7 @@ describe("ERC20Allow subscription setup", () => {
           payer: EOA,
           plan: buildPlan({ staged }),
           paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(outcome).toEqual({ kind: "attestation_lapsed" });
@@ -3489,6 +3498,7 @@ describe("ERC20Allow subscription setup", () => {
             payer: EOA,
             plan: buildPlan({ staged }),
             paymentConfirmed: true,
+            lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
           });
 
           expect(outcome.kind).toBe(kind);
@@ -3507,6 +3517,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({
@@ -3530,6 +3541,7 @@ describe("ERC20Allow subscription setup", () => {
           payer: EOA,
           plan: buildPlan(),
           paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
           onSubmitted,
         });
 
@@ -3548,6 +3560,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "batch_refused", code: null });
@@ -3560,7 +3573,12 @@ describe("ERC20Allow subscription setup", () => {
       const chain = buildSubscriptionChain({ batch: { sendError: rejection } });
 
       await expect(
-        chain.client.setUpErc20AllowSubscriptionInBatch({ payer: EOA, plan: buildPlan(), paymentConfirmed: false }),
+        chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        }),
       ).rejects.toBe(rejection);
       expect(chain.wallet.getCallsStatus).not.toHaveBeenCalled();
     });
@@ -3579,6 +3597,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         onSubmitted,
       });
 
@@ -3595,6 +3614,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({
@@ -3613,6 +3633,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "nothing_landed", batchId: requestedBatchId(chain) });
@@ -3630,6 +3651,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
@@ -3643,6 +3665,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "unknown_to_wallet", batchId: requestedBatchId(chain) });
@@ -3659,11 +3682,33 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind, batchId: requestedBatchId(chain) });
       expect(chain.publicClient.getTransactionReceipt).toHaveBeenCalledWith({ hash: txHashOfSend(1) });
     });
+
+    /** A real payment in a block below the tip at the request is an older payment, not the payment of this batch. */
+    it.each([
+      ["a success", 200],
+      ["an atomic complete failure", 500],
+    ] as const)(
+      "answers unknown for %s whose proven receipt is below the lowest payment block",
+      async (_label, code) => {
+        const chain = buildSubscriptionChain({ batch: { landedSteps: ["payment"], statusCodes: [code] } });
+
+        const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan: buildPlan(),
+          paymentConfirmed: false,
+          lowestPaymentBlock: FIRST_RECEIPT_BLOCK + 1n,
+        });
+
+        expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+        expect(chain.publicClient.getTransactionReceipt).toHaveBeenCalledWith({ hash: txHashOfSend(1) });
+      },
+    );
 
     /** A failed read of the setup state after the proof keeps the proof of the payment. */
     it("answers setup_state_unread with the payment when the read after the proof fails", async () => {
@@ -3680,6 +3725,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(outcome).toEqual({ kind: "setup_state_unread", payment: BATCH_PAYMENT });
@@ -3696,6 +3742,7 @@ describe("ERC20Allow subscription setup", () => {
           payer: EOA,
           plan: buildPlan(),
           paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
           onSubmitted,
         });
         await vi.advanceTimersByTimeAsync(10_000);
@@ -3717,6 +3764,7 @@ describe("ERC20Allow subscription setup", () => {
           payer: EOA,
           plan: buildPlan(),
           paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
         await vi.advanceTimersByTimeAsync(200_000);
 
@@ -3736,6 +3784,7 @@ describe("ERC20Allow subscription setup", () => {
           payer: EOA,
           plan: buildPlan(),
           paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
         await vi.advanceTimersByTimeAsync(200_000);
 
@@ -3760,6 +3809,7 @@ describe("ERC20Allow subscription setup", () => {
         payer: EOA,
         plan: buildPlan(),
         paymentConfirmed: true,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
       });
 
       expect(chain.events[1]).toBe("batch approve,cap,commit");
@@ -3790,6 +3840,7 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId,
           batchHoldsPayment: true,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
@@ -3817,6 +3868,7 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId,
           batchHoldsPayment: true,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind, batchId });
@@ -3833,6 +3885,7 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId: "0x5792",
           batchHoldsPayment: true,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind: "unknown", batchId: "0x5792" });
@@ -3849,6 +3902,7 @@ describe("ERC20Allow subscription setup", () => {
             plan: buildPlan(),
             batchId: "0x5792",
             batchHoldsPayment: true,
+            lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
           });
           await vi.advanceTimersByTimeAsync(200_000);
 
@@ -3868,6 +3922,7 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId,
           batchHoldsPayment: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null });
@@ -3886,10 +3941,33 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId,
           batchHoldsPayment: true,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind, batchId });
       });
+
+      /** An earlier batch whose status names a real payment below the tip at its request has no proof. */
+      it.each([
+        ["a success", 200],
+        ["an atomic complete failure", 500],
+      ] as const)(
+        "answers unknown for %s whose proven receipt is below the lowest payment block",
+        async (_label, code) => {
+          const chain = buildSubscriptionChain({ batch: { landedSteps: ["payment"], statusCodes: [code] } });
+          const batchId = await sendEarlierBatch(chain);
+
+          const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+            payer: EOA,
+            plan: buildPlan(),
+            batchId,
+            batchHoldsPayment: true,
+            lowestPaymentBlock: FIRST_RECEIPT_BLOCK + 1n,
+          });
+
+          expect(result).toEqual({ kind: "unknown", batchId });
+        },
+      );
 
       /** A failed read of the setup state after the proof keeps the proof of the payment. */
       it("answers setup_state_unread with the payment when the read after the proof fails", async () => {
@@ -3903,6 +3981,7 @@ describe("ERC20Allow subscription setup", () => {
           plan: buildPlan(),
           batchId,
           batchHoldsPayment: true,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
         });
 
         expect(result).toEqual({ kind: "setup_state_unread", payment: BATCH_PAYMENT });
