@@ -191,9 +191,9 @@ export interface AnafiWalletClient {
    * ignore `options`.
    */
   sendTransaction(args: { account: Hex; to: Hex; data: Hex }, options?: { signal?: AbortSignal }): Promise<Hex>;
-  /** The addresses that the wallet exposes now, the connected one first. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
+  /** The addresses that the wallet exposes now, the connected one first. */
   getAddresses?(): Promise<Hex[]>;
-  /** The id of the chain that the wallet is on now. `sendErc20Payment` and `setUpErc20AllowSubscription` refuse a wallet client without it. */
+  /** The id of the chain that the wallet is on now. */
   getChainId?(): Promise<number>;
   /**
    * The EIP-5792 capabilities of the wallet for `account` on the chain
