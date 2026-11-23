@@ -660,8 +660,9 @@ export interface AnafiClient {
    * client reads, independent of the wallet: that receipt must hold the
    * transfer in a block at or above `params.lowestPaymentBlock`. With the
    * proof of the payment, or with a final batch that holds no payment, it
-   * reads the chain for the other steps. A failed read there after the proof
-   * answers `setup_state_unread` with the payment.
+   * reads the chain for the other steps. After the request, a failed node
+   * read never rejects: a failed read there after the proof answers
+   * `setup_state_unread` with the payment, and each other one `unknown`.
    *
    * A wallet error that proves a refusal before acceptance (an unsupported
    * method or capability, an unsupported chain, atomicity not supported, a
@@ -679,11 +680,12 @@ export interface AnafiClient {
   /**
    * Reads the calls status of the earlier batch `params.batchId` one time,
    * with no prompt, and answers its result as
-   * `setUpErc20AllowSubscriptionInBatch` classifies it. A status that the
-   * wallet client cannot read, or a wallet client with no `getCallsStatus`,
-   * answers `unknown`; a wallet that does not know the identifier (EIP-5792
-   * code 5730) answers `unknown_to_wallet`. It refuses a plan as
-   * `setUpErc20AllowSubscription` does.
+   * `setUpErc20AllowSubscriptionInBatch` classifies it, with the same
+   * answers to a failed node read. A status that the wallet client cannot
+   * read, or a wallet client with no `getCallsStatus`, answers `unknown`; a
+   * wallet that does not know the identifier (EIP-5792 code 5730) answers
+   * `unknown_to_wallet`. It refuses a plan as `setUpErc20AllowSubscription`
+   * does.
    */
   readErc20AllowSubscriptionBatchResult(
     params: ReadErc20AllowSubscriptionBatchResultParams,
@@ -2591,9 +2593,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * `lowestPaymentBlock`; else the result is `pending` or `unknown`. With the
    * proof of the payment, or a final batch with no payment, it reads the
    * facts of the payer at or above the last receipt of the batch and lists
-   * the steps that are still absent, the payment counted as confirmed. A
-   * failed read of the facts after the proof answers `setup_state_unread`
-   * with the payment; with no payment it rejects.
+   * the steps that are still absent, the payment counted as confirmed. It
+   * never rejects for a failed node read: a failed receipt read answers
+   * `unknown`, and a failed read of the facts answers `setup_state_unread`
+   * after the proof and `unknown` with no payment.
    */
   async function settleErc20AllowSubscriptionBatch(
     payer: Hex,
@@ -2612,7 +2615,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     let payment: Erc20AllowSubscriptionConfirmedStep | null = null;
     let minReadBlock = statusClass.lastReceiptBlock;
     if (statusClass.kind === "payment_proven") {
-      const proof = await readBatchPaymentProofOnNode(statusClass.txHash, subscriptionPaymentTransfer(payer, plan));
+      const proof = await readBatchPaymentProofOnNode(
+        statusClass.txHash,
+        subscriptionPaymentTransfer(payer, plan),
+      ).catch((error: unknown) => {
+        console.warn("the receipt of a batch payment could not be read", error);
+        return null;
+      });
+      if (proof === null) return { kind: "unknown", batchId };
       if (proof.kind !== "proven") return { kind: proof.kind, batchId };
       // A real transfer below the tip at the request is an older payment, not the payment of this batch.
       if (proof.blockNumber < lowestPaymentBlock) return { kind: "unknown", batchId };
@@ -2623,7 +2633,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     try {
       facts = await readErc20AllowSubscriptionFacts(payer, plan.token, plan.staged.adapter, minReadBlock);
     } catch (error) {
-      if (payment === null) throw error;
+      if (payment === null) {
+        console.warn("the setup state after a final batch with no payment could not be read", error);
+        return { kind: "unknown", batchId };
+      }
       console.warn("the setup state after a proven batch payment could not be read", error);
       return { kind: "setup_state_unread", payment };
     }

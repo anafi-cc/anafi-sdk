@@ -3738,6 +3738,46 @@ describe("ERC20Allow subscription setup", () => {
       warn.mockRestore();
     });
 
+    /** After the wallet accepted the batch, no node error rejects, also one with the code of a rejection by the payer. */
+    it("answers unknown with the identifier when the node's receipt read of the payment fails", async () => {
+      const chain = buildSubscriptionChain();
+      vi.mocked(chain.publicClient.getTransactionReceipt!).mockRejectedValue(
+        Object.assign(new Error("User rejected the request."), { code: 4001 }),
+      );
+      const onSubmitted = vi.fn();
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: false,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        onSubmitted,
+      });
+
+      expect(onSubmitted).toHaveBeenCalledOnce();
+      expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+    });
+
+    /** A failed read of the setup state after a final batch with no payment is no rejection either. */
+    it("answers unknown with the identifier when the read after a final batch with no payment fails", async () => {
+      const chain = buildSubscriptionChain();
+      const accept = chain.wallet.sendCalls.getMockImplementation();
+      chain.wallet.sendCalls.mockImplementationOnce(async (args, options) => {
+        const answer = await accept?.(args, options);
+        vi.mocked(chain.publicClient.readContract).mockRejectedValue(new Error("the read timed out"));
+        return answer ?? { id: args.id };
+      });
+
+      const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+        payer: EOA,
+        plan: buildPlan(),
+        paymentConfirmed: true,
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+      });
+
+      expect(outcome).toEqual({ kind: "unknown", batchId: requestedBatchId(chain) });
+    });
+
     /** The status is read again while it is pending, and the wallet's own identifier is the one read. */
     it("waits while the batch is pending, under the identifier that the wallet answered", async () => {
       const chain = buildSubscriptionChain({ batch: { statusCodes: [100, 100, 200], answeredId: "0xabc" } });
