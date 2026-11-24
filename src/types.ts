@@ -310,11 +310,8 @@ export interface SwapForm {
    * fired the rule, sold in whichever asset that transfer carried. Under
    * `anyTx` that is whatever arrived.
    *
-   * A token can be the chain's native coin. On X Layer, `resolve_swap` uses
-   * `core/common/src/swap_routes/xlayer.rs::MAINNET_VENUE.wrapped_native`.
-   * The router wraps the execution's own `value` on entry and unwraps it on
-   * exit. A native leg needs both a configured wrapper and an admitted route.
-   * A picker can include a routable native leg. */
+   * A token can be the chain's native coin. The swap aggregator's router
+   * takes and pays the native coin itself, so a picker can include it. */
   amountUnit: RoutingAmountUnit;
   /** The asset bought. Must differ from the asset sold; an identical pair
    * names no pool and the engine refuses it. */
@@ -325,11 +322,7 @@ export interface SwapForm {
 }
 
 /**
- * Defines the USDG pivot token for the X Layer swap policy.
- *
- * For supported pairs, a pair with USDG uses one pool. Other pairs use a path
- * through USDG in one atomic `exactInput`. See `SwapRoutes::pool_path` in
- * `core/common/src/swap_routes/mod.rs`.
+ * Defines the USDG pivot token of X Layer: the fixed quote side of each DCA.
  */
 export const SWAP_PIVOT_TOKEN: RoutingToken = "USDG";
 
