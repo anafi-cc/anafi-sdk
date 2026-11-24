@@ -10,6 +10,7 @@
 export * from "./types";
 export * from "./siwe";
 export * from "./notificationEmail";
+export * from "./payReceiptEmail";
 export * from "./dsl";
 export * from "./document";
 export * from "./exchangeDsl";

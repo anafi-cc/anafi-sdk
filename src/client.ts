@@ -99,6 +99,12 @@ import {
   type NotificationEmailCodeVerifyReply,
 } from "./notificationEmail";
 import {
+  type PayReceiptEmailOutcome,
+  type PayReceiptEmailParams,
+  payReceiptEmailRequestBody,
+  readPayReceiptEmailReply,
+} from "./payReceiptEmail";
+import {
   fetchFeeTerms,
   fetchTestingRoutesEnabled,
   fetchWalletSponsorship,
@@ -399,6 +405,11 @@ export interface AnafiClient {
     codeToken: string;
     code: string;
   }): Promise<NotificationEmailCodeVerifyReply>;
+  /**
+   * No prompt: asks the backend to check one pay-page payment on chain and mail 1
+   * receipt for it. Sends 1 request and does not retry; a reply it cannot read rejects.
+   */
+  sendPayReceiptEmail(params: PayReceiptEmailParams): Promise<PayReceiptEmailOutcome>;
   /**
    * Deploys the owner's predicted 1-of-1 Safe, or returns its existing
    * deployment. Refuses a `safe` that is not `predictSafe(eoa)`. When the
@@ -1511,6 +1522,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     if (!sameAddress(reply.aa, params.aa))
       throw new Error(`notification-email verify reply named ${reply.aa}, not ${params.aa}`);
     return reply;
+  }
+
+  async function sendPayReceiptEmail(params: PayReceiptEmailParams): Promise<PayReceiptEmailOutcome> {
+    return readPayReceiptEmailReply(await postJson("/api/pay/receipt_email", payReceiptEmailRequestBody(params)));
   }
 
   /** Whether the backend pays for an owner operation of `aa`: fees are off, or `aa` has a sponsor. */
@@ -2836,6 +2851,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     recover,
     requestNotificationEmailCode,
     verifyNotificationEmailCode,
+    sendPayReceiptEmail,
     provisionPredictedSafe,
     getActivity: (aa) => getActivity(cfg.backendUrl, aa, fetchImpl),
     fetchFeeTerms: () => fetchFeeTerms(cfg.backendUrl, fetchImpl),
