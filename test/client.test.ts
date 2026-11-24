@@ -20,7 +20,7 @@ import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
 import { ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
-import { createAnafiClient, type AnafiClient, type AnafiPublicClient } from "../src/client";
+import { createAnafiClient, waitForRelayedTransaction, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
   buildErc20AllowClearCapsCalldata,
   buildErc20AllowCommitTransaction,
@@ -640,6 +640,85 @@ describe("Safe sponsored orchestration", () => {
       confirmedBlock: null,
     });
     warn.mockRestore();
+  });
+
+  it("waits out an RPC whose nodes know the mined relayed transaction before they serve its receipt", async () => {
+    // A load-balanced RPC: one node already has the transaction in block
+    // `minedBlock`, another serves the receipt only from the 4th ask on, and
+    // the reported tip trails the block and then moves on.
+    const relayedTxHash = `0x${"2a".repeat(32)}` as Hex;
+    const minedBlock = 0x49284cen;
+    const minedBlockHash = `0x${"b1".repeat(32)}` as Hex;
+    const executor = `0x${"63".repeat(20)}` as Hex;
+    const minedTransaction = {
+      hash: relayedTxHash,
+      blockHash: minedBlockHash,
+      blockNumber: numberToHex(minedBlock),
+      transactionIndex: "0x1",
+      from: executor,
+      to: SAFE,
+      nonce: "0x1067",
+      value: "0x0",
+      input: "0x",
+      gas: "0x16097",
+      maxFeePerGas: "0x2625a01",
+      maxPriorityFeePerGas: "0x1",
+      type: "0x2",
+      chainId: "0xc4",
+      v: "0x0",
+      r: `0x${"01".repeat(32)}`,
+      s: `0x${"02".repeat(32)}`,
+    };
+    let receiptAsks = 0;
+    let tip = minedBlock - 1n;
+    const publicClient = createPublicClient({
+      pollingInterval: 5,
+      transport: custom({
+        async request({ method }: { method: string }) {
+          switch (method) {
+            case "eth_blockNumber":
+              return numberToHex(tip++);
+            case "eth_getTransactionByHash":
+              return minedTransaction;
+            case "eth_getBlockByNumber":
+              return {
+                number: numberToHex(minedBlock),
+                hash: minedBlockHash,
+                parentHash: `0x${"b0".repeat(32)}`,
+                timestamp: "0x6923a0e8",
+                transactions: [minedTransaction],
+              };
+            case "eth_getTransactionReceipt":
+              receiptAsks += 1;
+              if (receiptAsks < 4) return null;
+              return {
+                transactionHash: relayedTxHash,
+                blockHash: minedBlockHash,
+                blockNumber: numberToHex(minedBlock),
+                transactionIndex: "0x1",
+                from: executor,
+                to: SAFE,
+                status: "0x1",
+                logs: [],
+                gasUsed: "0x10000",
+                cumulativeGasUsed: "0x10000",
+                effectiveGasPrice: "0x1",
+                type: "0x2",
+                contractAddress: null,
+              };
+            default:
+              throw new Error(`unexpected RPC method ${method}`);
+          }
+        },
+      }),
+    });
+    // Silences the warning a lost receipt logs; the contract is the block below.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(waitForRelayedTransaction(publicClient, relayedTxHash)).resolves.toBe(minedBlock);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("resolves a deployment only after this client's RPC returns its receipt, and waits for no Safe that already existed", async () => {

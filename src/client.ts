@@ -158,10 +158,12 @@ export interface AnafiPublicClient extends AdapterPublicClient {
   /**
    * Resolves with the receipt of `hash` once this client's RPC returns it; rejects after `timeout` milliseconds.
    * When the wallet replaced the transaction, it calls `onReplaced` and resolves with the receipt of the replacement.
+   * `checkReplacement: false` skips that replacement check, and the wait asks for the receipt of `hash` at each new block.
    */
   waitForTransactionReceipt(args: {
     hash: Hex;
     timeout?: number;
+    checkReplacement?: boolean;
     onReplaced?: (replacement: unknown) => void;
   }): Promise<unknown>;
   /** The native balance of `address` in wei. */
@@ -968,6 +970,12 @@ function readScannedTransferLog(value: unknown, index: number): ScannedTransferL
  * The relay reads the chain through another provider, which can be ahead of
  * this client's, so a read made the moment the relay answers can miss the
  * write. It never rejects.
+ *
+ * The wait skips viem's replacement check. The relay answers only after the
+ * transaction is mined, and `txHash` is the mined transaction, so there is no
+ * replacement to find. On an RPC that spreads its calls over nodes at
+ * different heights, that check can find `txHash` itself in its block, fail
+ * to read its receipt from a node behind it, and stop the wait at once.
  */
 export async function waitForRelayedTransaction(publicClient: AnafiPublicClient, txHash: Hex): Promise<bigint | null> {
   try {
@@ -975,6 +983,7 @@ export async function waitForRelayedTransaction(publicClient: AnafiPublicClient,
     const receipt = await publicClient.waitForTransactionReceipt({
       hash: txHash,
       timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS,
+      checkReplacement: false,
     });
     return readReceiptBlockNumber(responseRecord(receipt, label), label);
   } catch (error) {
