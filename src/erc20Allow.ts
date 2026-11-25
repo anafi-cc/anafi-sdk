@@ -10,7 +10,9 @@
  *
  * The delegation of one account is its block switch, and the allowance and
  * the cap of each token, all read at one block. {@link erc20AllowNotLiveReason}
- * is the one definition of a live delegation.
+ * is the one definition of a live delegation. The adapter's `swapExecutor()`
+ * tells whether a document of this kind may swap on the chain
+ * ({@link readErc20AllowSwapSupport}).
  *
  * The operation types and the errors of the client methods of this kind
  * (`stageErc20AllowDsl` and the others in `client.ts`) are here too, and so
@@ -19,11 +21,11 @@
  * the classifier of the calls status of its batch,
  * {@link classifyErc20AllowSubscriptionBatchStatus}.
  */
-import { encodeFunctionData, isAddress, isHex, maxUint256 } from "viem";
+import { encodeFunctionData, isAddress, isAddressEqual, isHex, maxUint256, zeroAddress } from "viem";
 import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_APPROVAL_ABI } from "./abi";
 import type { AdapterPublicClient } from "./adapters";
 import { readAtBlock, type BlockReadOptions } from "./blockRead";
-import { documentSendTokens } from "./document";
+import { documentActionTokens, type DocumentActionTokens } from "./document";
 import { buildDslCommitCalldata } from "./dslCommit";
 import {
   buildErc20TransferCalldata,
@@ -261,6 +263,64 @@ export async function readErc20AllowAllowances(params: {
   );
 }
 
+/**
+ * What the adapter answers about swaps: `served` for a non-zero
+ * `swapExecutor()`, `not_served` for the zero address or a reverted call.
+ * `served` says nothing about the router list: the adapter has no view of its
+ * whole list, and the pair of a swap is known only after the aggregator's
+ * quote. So an adapter that permits no router pair still answers `served`,
+ * and a swap rule committed then cannot run until a pair is permitted.
+ */
+export type Erc20AllowSwapSupport = "served" | "not_served";
+
+/** How deep {@link isRevertedCall} follows an error's `cause` chain. */
+const MAX_CAUSE_DEPTH = 16;
+
+/**
+ * Whether `error` is a call revert: viem's contract revert, its class of a
+ * node's revert answer, or a JSON-RPC error answer with code 3. It reads the
+ * names of viem's error classes, as `blockRead.ts` does, so an error from
+ * another copy of viem reads the same.
+ */
+function isRevertedCall(error: unknown): boolean {
+  let link: unknown = error;
+  for (let depth = 0; typeof link === "object" && link !== null && depth < MAX_CAUSE_DEPTH; depth += 1) {
+    if ("name" in link && (link.name === "ContractFunctionRevertedError" || link.name === "ExecutionRevertedError"))
+      return true;
+    if ("code" in link && link.code === 3) return true;
+    link = "cause" in link ? link.cause : undefined;
+  }
+  return false;
+}
+
+/**
+ * Reads whether `adapter` runs swaps, from its `swapExecutor()` at the latest
+ * block: `served` for a non-zero address, and `not_served` for the zero
+ * address or a reverted call, which an adapter with no such function gives.
+ * Each other failed read, and an answer that is not an address, throws
+ * {@link Erc20AllowSwapSupportUnreadError}, so a failure never reads as an
+ * answer.
+ */
+export async function readErc20AllowSwapSupport(params: {
+  publicClient: AdapterPublicClient;
+  adapter: Hex;
+}): Promise<Erc20AllowSwapSupport> {
+  let executor: unknown;
+  try {
+    executor = await params.publicClient.readContract({
+      address: params.adapter,
+      abi: ANAFI_ERC20_ALLOW_ADAPTER_ABI,
+      functionName: "swapExecutor",
+    });
+  } catch (error) {
+    if (isRevertedCall(error)) return "not_served";
+    throw new Erc20AllowSwapSupportUnreadError(params.adapter, error);
+  }
+  if (typeof executor !== "string" || !isAddress(executor, { strict: false }))
+    throw new Erc20AllowSwapSupportUnreadError(params.adapter, new Error("swapExecutor() answered no address"));
+  return isAddressEqual(executor, zeroAddress) ? "not_served" : "served";
+}
+
 /** Why a delegation is not live for a set of tokens: the block switch, or the first token with no allowance or no cap room. */
 export type Erc20AllowNotLiveReason =
   | { kind: "blocked" }
@@ -289,30 +349,198 @@ export function erc20AllowNotLiveReason(
 
 /**
  * The symbols of tokens(D), the tokens that the engine pulls for a document
- * of this kind whose sends `sends` names (`documentSendTokens`): each send
- * token in document order, then the fee token when no send names it. The
- * stage and the webapp's live check both read tokens(D) here.
+ * of this kind whose actions spend `tokens.spentTokens`
+ * (`documentActionTokens`): each send token and each exchange input token in
+ * document order, then the fee token when no action spends it. The stage and
+ * the webapp's live check both read tokens(D) here.
  */
-export function erc20AllowDocumentTokenSymbols(sends: {
+export function erc20AllowDocumentTokenSymbols(tokens: {
   feeToken: RoutingToken | null;
-  sendTokens: readonly RoutingToken[];
+  spentTokens: readonly RoutingToken[];
 }): RoutingToken[] {
-  return sends.feeToken === null || sends.sendTokens.includes(sends.feeToken)
-    ? [...sends.sendTokens]
-    : [...sends.sendTokens, sends.feeToken];
+  return tokens.feeToken === null || tokens.spentTokens.includes(tokens.feeToken)
+    ? [...tokens.spentTokens]
+    : [...tokens.spentTokens, tokens.feeToken];
+}
+
+/** The token facts of a chain that a document of this kind is weighed against. */
+export interface Erc20AllowChainTokens {
+  /** The chain's native coin, which this kind cannot send, sell or buy. */
+  native: RoutingToken;
+  /** The chain's ERC-20 table. */
+  erc20s: readonly Erc20Token[];
+}
+
+/** The chain facts that {@link findErc20AllowDocumentRefusal} weighs a document against. */
+export interface Erc20AllowChainFacts extends Erc20AllowChainTokens {
+  /** Whether the chain's adapter runs swaps ({@link readErc20AllowSwapSupport}), or `null` while it is not read. */
+  swapSupport: Erc20AllowSwapSupport | null;
+}
+
+/** Why the tokens or the swaps of a document stop it on the ERC20Allow leg: one member for each cause. */
+export type Erc20AllowDocumentRefusal =
+  /** A text that `normalizeDocument` refuses. */
+  | { kind: "unreadable" }
+  /** A send value of rule `rule` names no token. */
+  | { kind: "unnamed_send_token"; rule: string }
+  /** A swap input of rule `rule` names no token. */
+  | { kind: "unnamed_sold_token"; rule: string }
+  /** A swap of rule `rule` sells `token`, the native coin. */
+  | { kind: "native_sold_token"; rule: string; token: RoutingToken }
+  /** A swap of rule `rule` buys `token`, the native coin. */
+  | { kind: "native_bought_token"; rule: string; token: RoutingToken }
+  /**
+   * A swap of rule `rule` buys a token with no row in the chain's ERC-20
+   * table: `token` is that symbol, or `null` when the symbol is not a
+   * {@link RoutingToken}, so it is never confused with the native coin.
+   */
+  | { kind: "bought_token_not_configured"; rule: string; token: RoutingToken | null }
+  /** A send spends `token`, the native coin. */
+  | { kind: "native_send_token"; token: RoutingToken }
+  /** Rule `rule` swaps, and the chain's adapter runs no swap. */
+  | { kind: "swaps_not_served"; rule: string }
+  /** Rule `rule` swaps, and whether the chain's adapter runs swaps is not read. */
+  | { kind: "swap_support_unread"; rule: string };
+
+/** The token refusals, causes 1 to 6, of {@link findErc20AllowDocumentRefusal}. */
+type Erc20AllowTokenRefusal = Exclude<Erc20AllowDocumentRefusal, { kind: "swaps_not_served" | "swap_support_unread" }>;
+
+/**
+ * Finds the first token refusal of {@link findErc20AllowDocumentRefusal}
+ * that holds for the actions that `documentActionTokens` read; `null` when
+ * none holds.
+ */
+function findErc20AllowTokenRefusal(
+  actionTokens: DocumentActionTokens,
+  chainTokens: Erc20AllowChainTokens,
+): Erc20AllowTokenRefusal | null {
+  if (actionTokens.kind === "unreadable") return { kind: "unreadable" };
+  if (actionTokens.kind === "unnamed")
+    return {
+      kind: actionTokens.actionKind === "send" ? "unnamed_send_token" : "unnamed_sold_token",
+      rule: actionTokens.rule,
+    };
+  const { native, erc20s } = chainTokens;
+  const nativeSold = actionTokens.swaps.find((swap) => swap.sold === native);
+  if (nativeSold !== undefined) return { kind: "native_sold_token", rule: nativeSold.rule, token: native };
+  const nativeBought = actionTokens.swaps.find((swap) => swap.bought === native);
+  if (nativeBought !== undefined) return { kind: "native_bought_token", rule: nativeBought.rule, token: native };
+  const boughtNotConfigured = actionTokens.swaps.find((swap) => !erc20s.some((erc20) => erc20.symbol === swap.bought));
+  if (boughtNotConfigured !== undefined)
+    return { kind: "bought_token_not_configured", rule: boughtNotConfigured.rule, token: boughtNotConfigured.bought };
+  if (actionTokens.spentTokens.includes(native)) return { kind: "native_send_token", token: native };
+  return null;
+}
+
+/**
+ * Finds why the tokens or the swaps of `yaml` stop it on the ERC20Allow leg
+ * of a chain with `chain`'s facts, or `null`. It throws nothing. The causes
+ * are weighed in this order, and the first that holds answers:
+ *
+ * 1. `unreadable`: a text that `documentActionTokens` cannot read.
+ * 2. `unnamed_send_token` or `unnamed_sold_token`: the first send value or
+ *    swap input, in document order, that names no token.
+ * 3. `native_sold_token`: the first swap, in document order, that sells the
+ *    native coin.
+ * 4. `native_bought_token`: the first swap that buys the native coin.
+ * 5. `bought_token_not_configured`: the first swap whose bought token has no
+ *    row in `chain.erc20s`.
+ * 6. `native_send_token`: a send of the native coin. No swap sells it by now,
+ *    so a native coin among the spent tokens is a send's.
+ * 7. `swaps_not_served` or `swap_support_unread`: the first swap, while
+ *    `chain.swapSupport` is `not_served` or `null`. A document with no swap
+ *    does not weigh `swapSupport`.
+ *
+ * The sold side comes before the bought side, because the sold token is the
+ * one that the wallet approves. A purchase alone needs no approval of the
+ * bought token; the token needs one when it is also a spent token or the fee
+ * token.
+ */
+export function findErc20AllowDocumentRefusal(
+  yaml: string,
+  chain: Erc20AllowChainFacts,
+): Erc20AllowDocumentRefusal | null {
+  return findErc20AllowDocumentRefusalFromActions(documentActionTokens(yaml), chain);
+}
+
+/**
+ * The decision of {@link findErc20AllowDocumentRefusal} for the actions that
+ * `documentActionTokens` already read from the document, so a caller that
+ * holds them reads the text one time.
+ */
+export function findErc20AllowDocumentRefusalFromActions(
+  actionTokens: DocumentActionTokens,
+  chain: Erc20AllowChainFacts,
+): Erc20AllowDocumentRefusal | null {
+  const tokenCause = findErc20AllowTokenRefusal(actionTokens, chain);
+  if (tokenCause !== null || actionTokens.kind !== "named") return tokenCause;
+  const [firstSwap] = actionTokens.swaps;
+  if (firstSwap === undefined || chain.swapSupport === "served") return null;
+  return {
+    kind: chain.swapSupport === "not_served" ? "swaps_not_served" : "swap_support_unread",
+    rule: firstSwap.rule,
+  };
+}
+
+/** The error that {@link readErc20AllowDocumentTokens} throws for `refusal`. */
+function erc20AllowTokenRefusalError(refusal: Erc20AllowTokenRefusal): Error {
+  switch (refusal.kind) {
+    case "unreadable":
+      return new Erc20AllowSpentTokenUnnamedError(null);
+    case "unnamed_send_token":
+    case "unnamed_sold_token":
+      return new Erc20AllowSpentTokenUnnamedError(refusal.rule);
+    case "native_sold_token":
+      return new Erc20AllowNativeSwapTokenError(refusal.rule, "sold", refusal.token);
+    case "native_bought_token":
+      return new Erc20AllowNativeSwapTokenError(refusal.rule, "bought", refusal.token);
+    case "bought_token_not_configured":
+      return new Error(
+        refusal.token === null
+          ? `rule ${refusal.rule} buys a token that the SDK does not know`
+          : `rule ${refusal.rule} buys ${refusal.token}, which has no ERC-20 contract on this chain`,
+      );
+    case "native_send_token":
+      return new Error(`${refusal.token} has no ERC-20 contract on this chain`);
+  }
 }
 
 /**
  * Reads tokens(D) of `yaml` ({@link erc20AllowDocumentTokenSymbols}), each
- * token with its contract from `erc20s`, the chain's ERC-20 table. Refuses a
- * send whose token the layout reader cannot read, a document with no fee
- * token, and a token with no contract on this chain.
+ * token with its contract from `erc20s`, the chain's ERC-20 table. It throws
+ * the error of each token cause, 1 to 6, of
+ * {@link findErc20AllowDocumentRefusal}:
+ * {@link Erc20AllowSpentTokenUnnamedError} for an unreadable document or an
+ * unnamed send or swap input, {@link Erc20AllowNativeSwapTokenError} for a
+ * swap that sells or buys `native`, and an `Error` for a bought token with no
+ * row in `erc20s` or a native send. Then it refuses a document with no fee
+ * token and a spent token with no contract on this chain. It does not weigh
+ * whether the adapter runs swaps, because tokens(D) does not depend on it.
  */
-export function readErc20AllowDocumentTokens(yaml: string, erc20s: readonly Erc20Token[]): Erc20Token[] {
-  const named = documentSendTokens(yaml);
-  if (named.kind !== "named") throw new Erc20AllowSendTokenUnnamedError(named.kind === "unnamed" ? named.rule : null);
-  if (named.feeToken === null) throw new Error("an ERC20Allow document needs global.fees_method");
-  return erc20AllowDocumentTokenSymbols(named).map((symbol) => {
+export function readErc20AllowDocumentTokens(
+  yaml: string,
+  native: RoutingToken,
+  erc20s: readonly Erc20Token[],
+): Erc20Token[] {
+  return readErc20AllowDocumentTokensFromActions(documentActionTokens(yaml), native, erc20s);
+}
+
+/**
+ * The reader of {@link readErc20AllowDocumentTokens} for the actions that
+ * `documentActionTokens` already read from the document, so a caller that
+ * holds them reads the text one time. It throws the same errors.
+ */
+export function readErc20AllowDocumentTokensFromActions(
+  actionTokens: DocumentActionTokens,
+  native: RoutingToken,
+  erc20s: readonly Erc20Token[],
+): Erc20Token[] {
+  const refusal = findErc20AllowTokenRefusal(actionTokens, { native, erc20s });
+  if (refusal !== null) throw erc20AllowTokenRefusalError(refusal);
+  // The token causes above refuse every document that the reader did not name.
+  if (actionTokens.kind !== "named") throw new Erc20AllowSpentTokenUnnamedError(null);
+  if (actionTokens.feeToken === null) throw new Error("an ERC20Allow document needs global.fees_method");
+  return erc20AllowDocumentTokenSymbols(actionTokens).map((symbol) => {
     const row = erc20s.find((candidate) => candidate.symbol === symbol);
     if (row === undefined) throw new Error(`${symbol} has no ERC-20 contract on this chain`);
     return { symbol, address: row.address };
@@ -354,7 +582,7 @@ export interface StagedErc20AllowDsl {
   attestationValidUntilUnixSeconds: number;
   /** The engine's sanity findings, verbatim and in its order. */
   warnings: string[];
-  /** tokens(D): each send token and the fee token, in document order, the fee token last when it is new. */
+  /** tokens(D): each send token, each exchange input token and the fee token, in document order, the fee token last when it is new. */
   tokens: Erc20Token[];
   /** The tokens of `tokens` whose allowance was 0 at the stage read. */
   approvals: Erc20Token[];
@@ -811,17 +1039,78 @@ export class Erc20AllowNotLiveError extends Error {
   }
 }
 
-/** A send of the document names no token that the SDK can read; `rule` is `null` when the document itself cannot be read. */
-export class Erc20AllowSendTokenUnnamedError extends Error {
+/** A send or an exchange input of the document names no token that the SDK can read; `rule` is `null` when the document itself cannot be read. */
+export class Erc20AllowSpentTokenUnnamedError extends Error {
   readonly rule: string | null;
 
   constructor(rule: string | null) {
     super(
       rule === null
-        ? "the SDK cannot read the tokens of this document's sends"
-        : `rule ${rule} sends a value that names no token; write a literal amount, or a share under a token range`,
+        ? "the SDK cannot read the tokens this document spends"
+        : `rule ${rule} spends a value that names no token; write a literal amount, or a share under a token range`,
     );
-    this.name = "Erc20AllowSendTokenUnnamedError";
+    this.name = "Erc20AllowSpentTokenUnnamedError";
     this.rule = rule;
+  }
+}
+
+/** A swap of rule `rule` sells or buys `token`, the chain's native coin, which the adapter cannot pull and the leg does not pay out. */
+export class Erc20AllowNativeSwapTokenError extends Error {
+  readonly rule: string;
+  /** Which side of the swap names the native coin. */
+  readonly side: "sold" | "bought";
+  readonly token: RoutingToken;
+
+  constructor(rule: string, side: "sold" | "bought", token: RoutingToken) {
+    super(`rule ${rule} uses the native coin ${token} as its ${side} swap token`);
+    this.name = "Erc20AllowNativeSwapTokenError";
+    this.rule = rule;
+    this.side = side;
+    this.token = token;
+  }
+}
+
+/** Rule `rule` swaps, and `adapter`, this chain's ERC20Allow adapter, answers no swap executor, so the engine cannot run the swap. */
+export class Erc20AllowSwapsNotServedError extends Error {
+  readonly rule: string;
+  readonly adapter: Hex;
+
+  constructor(rule: string, adapter: Hex) {
+    super(
+      `rule ${rule} swaps, but the ERC20Allow adapter ${adapter} answers no swap executor, so the engine cannot run the swap`,
+    );
+    this.name = "Erc20AllowSwapsNotServedError";
+    this.rule = rule;
+    this.adapter = adapter;
+  }
+}
+
+/** The read of `swapExecutor()` from `adapter` failed for a reason other than a revert, so whether it runs swaps is not known; `cause` is the failure. */
+export class Erc20AllowSwapSupportUnreadError extends Error {
+  readonly adapter: Hex;
+
+  constructor(adapter: Hex, cause: unknown) {
+    super(`the SDK could not read whether the ERC20Allow adapter ${adapter} runs swaps; try again`, { cause });
+    this.name = "Erc20AllowSwapSupportUnreadError";
+    this.adapter = adapter;
+  }
+}
+
+/**
+ * A staged value whose `field` is not the one of its own text: its
+ * `commitment` is not `keccak256(salt ‖ yaml)` of its `salt` and `yaml`, or
+ * its `tokens` are not tokens(D) of its `yaml`, in order.
+ */
+export class Erc20AllowStagedDocumentMismatchError extends Error {
+  readonly field: "commitment" | "tokens";
+
+  constructor(field: "commitment" | "tokens") {
+    super(
+      field === "commitment"
+        ? "the staged commitment is not the commitment of the staged text and salt; stage the document again"
+        : "the staged tokens are not the tokens of the staged text; stage the document again",
+    );
+    this.name = "Erc20AllowStagedDocumentMismatchError";
+    this.field = field;
   }
 }

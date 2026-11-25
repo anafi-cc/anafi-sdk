@@ -41,13 +41,14 @@ export const ANAFI_SAFE_ADAPTER_ABI = parseAbi([
   "function admittedSafeSingletons(address singleton) view returns (bool)",
 ]);
 
-/** The ERC20Allow adapter's owner entries and the views of one account's delegation. */
+/** The ERC20Allow adapter's owner entries, the views of one account's delegation, and its swap executor. */
 export const ANAFI_ERC20_ALLOW_ADAPTER_ABI = parseAbi([
   "function setBlocked(bool blocked)",
   "function setCaps((address token, uint256 limit, uint32 periodSeconds)[] entries)",
   "function clearCaps(address[] tokens)",
   "function isBlocked(address account) view returns (bool)",
   "function capOf(address account, address token) view returns (bool isSet, uint256 limit, uint32 periodSeconds, uint256 spentInPeriod)",
+  "function swapExecutor() view returns (address)",
 ]);
 
 /** The ERC-20 approval entry and view that the ERC20Allow leg uses. */

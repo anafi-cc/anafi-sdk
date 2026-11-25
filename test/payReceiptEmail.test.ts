@@ -49,6 +49,7 @@ function clientOverBackend(fetchImpl: typeof fetch): AnafiClient {
     network: "anvil",
     addresses: { anafiRegistry: REGISTRY, dslRegistry: REGISTRY },
     delegationAdapters: {},
+    native: "ETH",
     erc20s: [],
     publicClient,
     walletClient: { signTypedData: vi.fn(), signMessage: vi.fn(), sendTransaction: vi.fn() },

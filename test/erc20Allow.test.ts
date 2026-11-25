@@ -1,6 +1,18 @@
-import { numberToHex, pad, toEventSelector } from "viem";
+import {
+  type BaseError,
+  CallExecutionError,
+  ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
+  HttpRequestError,
+  numberToHex,
+  pad,
+  RpcRequestError,
+  toEventSelector,
+  zeroAddress,
+} from "viem";
 import { describe, expect, it, vi } from "vitest";
 import vectors from "./vectors.json";
+import { ANAFI_ERC20_ALLOW_ADAPTER_ABI } from "../src/abi";
 import type { AdapterPublicClient } from "../src/adapters";
 import {
   buildErc20AllowClearCapsCalldata,
@@ -14,8 +26,11 @@ import {
   erc20AllowCapAfterSetCaps,
   erc20AllowDocumentTokenSymbols,
   erc20AllowNotLiveReason,
+  Erc20AllowSwapSupportUnreadError,
+  findErc20AllowDocumentRefusal,
   isUnlimitedErc20Allowance,
   readErc20AllowDelegation,
+  readErc20AllowSwapSupport,
   type Erc20AllowCap,
   type Erc20AllowDelegation,
   type Erc20AllowSubscriptionCall,
@@ -227,18 +242,226 @@ describe("isUnlimitedErc20Allowance", () => {
 });
 
 describe("erc20AllowDocumentTokenSymbols", () => {
-  /** tokens(D) keeps the send order and adds the fee token last, one time, and only when no send names it. */
-  it("lists the send tokens in order, then a new fee token", () => {
-    expect(erc20AllowDocumentTokenSymbols({ feeToken: "USDC", sendTokens: ["USDT0", "WBTC"] })).toEqual([
+  /** tokens(D) keeps the order of the spent tokens and adds the fee token last, one time, and only when no action spends it. */
+  it("lists the spent tokens in order, then a new fee token", () => {
+    expect(erc20AllowDocumentTokenSymbols({ feeToken: "USDC", spentTokens: ["USDT0", "WBTC"] })).toEqual([
       "USDT0",
       "WBTC",
       "USDC",
     ]);
-    expect(erc20AllowDocumentTokenSymbols({ feeToken: "USDC", sendTokens: ["USDC", "USDT0"] })).toEqual([
+    expect(erc20AllowDocumentTokenSymbols({ feeToken: "USDC", spentTokens: ["USDC", "USDT0"] })).toEqual([
       "USDC",
       "USDT0",
     ]);
-    expect(erc20AllowDocumentTokenSymbols({ feeToken: null, sendTokens: ["USDT0"] })).toEqual(["USDT0"]);
+    expect(erc20AllowDocumentTokenSymbols({ feeToken: null, spentTokens: ["USDT0"] })).toEqual(["USDT0"]);
+  });
+});
+
+describe("findErc20AllowDocumentRefusal", () => {
+  const WBTC = `0x${"55".repeat(20)}` as Hex;
+  /**
+   * A chain whose native coin is ETH, whose ERC-20 table holds USDC, USDT0
+   * and WBTC, and whose adapter runs swaps; LINK is a known symbol with no row.
+   */
+  const CHAIN_FACTS = {
+    native: "ETH",
+    erc20s: [
+      { symbol: "USDC", address: USDC },
+      { symbol: "USDT0", address: USDT0 },
+      { symbol: "WBTC", address: WBTC },
+    ],
+    swapSupport: "served",
+  } as const;
+  const PAYEE = "0x1111111111111111111111111111111111111111";
+  /** A document of the rules `rules`, each a name and one action as a YAML flow map, under a transfer trigger with no range. */
+  const documentWithRules = (...rules: [name: string, action: string][]) =>
+    `global:\n  fees_method: {type: fixed_token, token: USDC}\nrules:\n${rules
+      .map(([name, action]) => `  ${name}:\n    trigger: {type: incoming_tx}\n    actions:\n      - ${action}\n`)
+      .join("")}`;
+  const swap = (input: string, output: string) => `{type: exchange, in: "${input}", out: ${output}}`;
+  const send = (value: string) => `{type: send_one, to: "${PAYEE}", value: "${value}"}`;
+
+  /** A text that the normal layout refuses has no tokens to weigh. */
+  it("answers unreadable for a text the normalizer refuses", () => {
+    expect(findErc20AllowDocumentRefusal("rules: [unclosed", CHAIN_FACTS)).toEqual({ kind: "unreadable" });
+  });
+
+  /** The first value that names no token answers, with its rule and whether a send or a swap holds it. */
+  it("names an unnamed send token and an unnamed sold token apart", () => {
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["pay", send("trigger.value")]), CHAIN_FACTS)).toEqual({
+      kind: "unnamed_send_token",
+      rule: "pay",
+    });
+    expect(
+      findErc20AllowDocumentRefusal(documentWithRules(["trade", swap("trigger.value", "WBTC")]), CHAIN_FACTS),
+    ).toEqual({ kind: "unnamed_sold_token", rule: "trade" });
+  });
+
+  /** The native coin on either side of a swap answers with the swap's rule. */
+  it("answers the native coin as a sold and as a bought token", () => {
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["trade", swap("1 ETH", "WBTC")]), CHAIN_FACTS)).toEqual({
+      kind: "native_sold_token",
+      rule: "trade",
+      token: "ETH",
+    });
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["trade", swap("1 USDC", "ETH")]), CHAIN_FACTS)).toEqual({
+      kind: "native_bought_token",
+      rule: "trade",
+      token: "ETH",
+    });
+  });
+
+  /** A sold native coin answers before a bought one, also when the swap that buys it comes first in the document. */
+  it("answers a later swap that sells the native coin before an earlier swap that buys it", () => {
+    const yaml = documentWithRules(["buy_native", swap("1 USDC", "ETH")], ["sell_native", swap("1 ETH", "WBTC")]);
+    expect(findErc20AllowDocumentRefusal(yaml, CHAIN_FACTS)).toEqual({
+      kind: "native_sold_token",
+      rule: "sell_native",
+      token: "ETH",
+    });
+  });
+
+  /** A bought symbol outside the SDK's vocabulary is `null`, never the native coin; a known symbol with no row is named. */
+  it("answers a bought token that the chain's ERC-20 table does not hold", () => {
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["trade", swap("1 USDC", "DOGE")]), CHAIN_FACTS)).toEqual({
+      kind: "bought_token_not_configured",
+      rule: "trade",
+      token: null,
+    });
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["trade", swap("1 USDC", "LINK")]), CHAIN_FACTS)).toEqual({
+      kind: "bought_token_not_configured",
+      rule: "trade",
+      token: "LINK",
+    });
+  });
+
+  /** A native send answers after the swap causes, so a sold native coin is never read as a send. */
+  it("answers a send of the native coin, and a swap cause before it", () => {
+    expect(findErc20AllowDocumentRefusal(documentWithRules(["pay", send("1 ETH")]), CHAIN_FACTS)).toEqual({
+      kind: "native_send_token",
+      token: "ETH",
+    });
+    const yaml = documentWithRules(["pay", send("1 ETH")], ["trade", swap("1 USDC", "LINK")]);
+    expect(findErc20AllowDocumentRefusal(yaml, CHAIN_FACTS)).toEqual({
+      kind: "bought_token_not_configured",
+      rule: "trade",
+      token: "LINK",
+    });
+  });
+
+  /** A swap between 2 ERC-20 tokens of the table, beside an ERC-20 send, has no refusal. */
+  it("answers null for sends and swaps of ERC-20 tokens of the table", () => {
+    const yaml = documentWithRules(["pay", send("1 USDT0")], ["trade", swap("1 USDC", "WBTC")]);
+    expect(findErc20AllowDocumentRefusal(yaml, CHAIN_FACTS)).toBeNull();
+  });
+
+  /** A swap needs an adapter that runs swaps: one that does not, and one not read yet, each answer the first swap's rule. */
+  it("answers the first swap where the adapter runs no swap or is not read", () => {
+    const yaml = documentWithRules(["pay", send("1 USDT0")], ["trade", swap("1 USDC", "WBTC")]);
+    expect(findErc20AllowDocumentRefusal(yaml, { ...CHAIN_FACTS, swapSupport: "not_served" })).toEqual({
+      kind: "swaps_not_served",
+      rule: "trade",
+    });
+    expect(findErc20AllowDocumentRefusal(yaml, { ...CHAIN_FACTS, swapSupport: null })).toEqual({
+      kind: "swap_support_unread",
+      rule: "trade",
+    });
+  });
+
+  /** The token causes come first, so a swap of the native coin names the coin also where the adapter runs no swap. */
+  it("answers a token cause before the swap support", () => {
+    const yaml = documentWithRules(["trade", swap("1 ETH", "WBTC")]);
+    expect(findErc20AllowDocumentRefusal(yaml, { ...CHAIN_FACTS, swapSupport: "not_served" })).toEqual({
+      kind: "native_sold_token",
+      rule: "trade",
+      token: "ETH",
+    });
+  });
+
+  /** A document with no swap does not weigh the swap support. */
+  it("answers null for a document with no swap, whatever the swap support", () => {
+    const yaml = documentWithRules(["pay", send("1 USDT0")]);
+    expect(findErc20AllowDocumentRefusal(yaml, { ...CHAIN_FACTS, swapSupport: "not_served" })).toBeNull();
+    expect(findErc20AllowDocumentRefusal(yaml, { ...CHAIN_FACTS, swapSupport: null })).toBeNull();
+  });
+});
+
+describe("readErc20AllowSwapSupport", () => {
+  const EXECUTOR = `0x${"66".repeat(20)}` as Hex;
+  const NODE_URL = "http://node.invalid";
+
+  /** A public client whose `swapExecutor()` read answers `answer`, or throws it when it is an `Error`. */
+  function swapExecutorClient(answer: unknown): AdapterPublicClient {
+    return {
+      readContract: vi.fn(async ({ functionName }) => {
+        if (functionName !== "swapExecutor") throw new Error(`unexpected read ${functionName}`);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      }),
+      getCode: vi.fn(),
+      getBlockNumber: vi.fn(),
+    };
+  }
+
+  /** The error that viem raises around `cause` for a failed `swapExecutor()` read. */
+  function failedSwapExecutorRead(cause: BaseError): ContractFunctionExecutionError {
+    return new ContractFunctionExecutionError(cause, {
+      abi: ANAFI_ERC20_ALLOW_ADAPTER_ABI,
+      functionName: "swapExecutor",
+      contractAddress: ADAPTER,
+    });
+  }
+
+  /** The revert of an adapter with no `swapExecutor()`, as viem raises an empty revert of a node. */
+  const EMPTY_REVERT = failedSwapExecutorRead(
+    new ContractFunctionRevertedError({ abi: ANAFI_ERC20_ALLOW_ADAPTER_ABI, functionName: "swapExecutor", data: "0x" }),
+  );
+  /** A JSON-RPC revert answer, code 3, that viem did not read as a contract revert. */
+  const RPC_REVERT = failedSwapExecutorRead(
+    new CallExecutionError(
+      new RpcRequestError({ body: {}, error: { code: 3, message: "execution reverted" }, url: NODE_URL }),
+      {},
+    ),
+  );
+  /** A transport fault: the node did not answer. */
+  const TRANSPORT_FAULT = failedSwapExecutorRead(new HttpRequestError({ url: NODE_URL, details: "fetch failed" }));
+  /** A JSON-RPC error answer that is not a revert: the node limits the rate of requests. */
+  const RATE_LIMITED = failedSwapExecutorRead(
+    new RpcRequestError({ body: {}, error: { code: -32005, message: "rate limited" }, url: NODE_URL }),
+  );
+
+  /** A non-zero executor runs swaps, and the read goes to the adapter at the latest block. */
+  it("answers served for a non-zero executor", async () => {
+    const publicClient = swapExecutorClient(EXECUTOR);
+    await expect(readErc20AllowSwapSupport({ publicClient, adapter: ADAPTER })).resolves.toBe("served");
+    expect(vi.mocked(publicClient.readContract).mock.calls.map(([call]) => [call.address, call.blockNumber])).toEqual([
+      [ADAPTER, undefined],
+    ]);
+  });
+
+  /** The zero address and a revert, which an adapter with no such function gives, each answer not_served. */
+  it.each([
+    ["the zero address", zeroAddress],
+    ["an empty contract revert", EMPTY_REVERT],
+    ["a JSON-RPC revert answer", RPC_REVERT],
+  ])("answers not_served for %s", async (_, answer) => {
+    await expect(
+      readErc20AllowSwapSupport({ publicClient: swapExecutorClient(answer), adapter: ADAPTER }),
+    ).resolves.toBe("not_served");
+  });
+
+  /** A read that fails for another reason, or an answer that is not an address, is never taken as an answer. */
+  it.each([
+    ["a transport fault", TRANSPORT_FAULT],
+    ["a JSON-RPC error that is not a revert", RATE_LIMITED],
+    ["an answer that is not an address", 7n],
+  ])("throws Erc20AllowSwapSupportUnreadError for %s", async (_, answer) => {
+    const error = await readErc20AllowSwapSupport({ publicClient: swapExecutorClient(answer), adapter: ADAPTER }).then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(Erc20AllowSwapSupportUnreadError);
+    expect(error).toMatchObject({ adapter: ADAPTER });
   });
 });
 

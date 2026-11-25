@@ -1,11 +1,14 @@
 import {
   bytesToHex,
+  ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
   createPublicClient,
   custom,
   decodeFunctionData,
   getAddress,
   hexToBigInt,
   hexToNumber,
+  HttpRequestError,
   InvalidInputRpcError,
   keccak256,
   numberToHex,
@@ -15,10 +18,11 @@ import {
   toEventSelector,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
+  zeroAddress,
 } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
-import { ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
+import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, waitForRelayedTransaction, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
@@ -30,7 +34,11 @@ import {
   ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS,
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
   Erc20AllowNotLiveError,
-  Erc20AllowSendTokenUnnamedError,
+  Erc20AllowNativeSwapTokenError,
+  Erc20AllowSpentTokenUnnamedError,
+  Erc20AllowStagedDocumentMismatchError,
+  Erc20AllowSwapsNotServedError,
+  Erc20AllowSwapSupportUnreadError,
   type Erc20AllowCommitStep,
   type Erc20AllowSubscriptionConfirmedStep,
   type Erc20AllowSubscriptionPlan,
@@ -110,6 +118,12 @@ const ERC20_TABLE: readonly Erc20Token[] = [
   { symbol: "USDT0", address: USDT0 },
 ];
 
+/** The error that viem raises when the ERC20Allow adapter has no `swapExecutor()`: an empty revert. */
+const SWAP_EXECUTOR_REVERT = new ContractFunctionExecutionError(
+  new ContractFunctionRevertedError({ abi: ANAFI_ERC20_ALLOW_ADAPTER_ABI, functionName: "swapExecutor", data: "0x" }),
+  { abi: ANAFI_ERC20_ALLOW_ADAPTER_ABI, functionName: "swapExecutor", contractAddress: ERC20_ALLOW_ADAPTER },
+);
+
 /** Holds one async test dependency until the scenario explicitly releases it. */
 function buildPromiseBarrier<T>() {
   let release!: (value: T) => void;
@@ -117,6 +131,37 @@ function buildPromiseBarrier<T>() {
     release = resolve;
   });
   return { promise, release };
+}
+
+/** An engine signature over another document than the one that a test staged. */
+const OTHER_ENGINE_SIG = `0x${"56".repeat(65)}` as Hex;
+
+/**
+ * Makes the first chain read of `publicClient`, a tip read or a contract
+ * read, run `mutate` before it answers: a caller that changes its input
+ * object while an operation waits on the chain.
+ */
+function mutateAtFirstChainRead(publicClient: AnafiPublicClient, mutate: () => void): void {
+  let mutated = false;
+  const mutateOnce = () => {
+    if (mutated) return;
+    mutated = true;
+    mutate();
+  };
+  const getBlockNumber = vi.mocked(publicClient.getBlockNumber);
+  const answerTip = getBlockNumber.getMockImplementation();
+  if (answerTip === undefined) throw new Error("the tip read of this public client has no implementation");
+  getBlockNumber.mockImplementation((args) => {
+    mutateOnce();
+    return answerTip(args);
+  });
+  const readContract = vi.mocked(publicClient.readContract);
+  const answerRead = readContract.getMockImplementation();
+  if (answerRead === undefined) throw new Error("the contract read of this public client has no implementation");
+  readContract.mockImplementation((args) => {
+    mutateOnce();
+    return answerRead(args);
+  });
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -256,6 +301,7 @@ function makeClient(
         },
       },
       delegationAdapters,
+      native: "ETH",
       erc20s: ERC20_TABLE,
       publicClient,
       walletClient: wallet,
@@ -1616,6 +1662,10 @@ describe("ERC20Allow owner operations", () => {
   }
   /** A document that sends USDT0 and pays its fee in USDC. */
   const USDT0_SEND_USDC_FEE = erc20AllowDocument("10 USDT0", "USDC");
+  /** A one-rule document `trade` that swaps `input` for `output` on each incoming transfer of any token, and pays its fee in USDC. */
+  function swapDocument(input: string, output: string): string {
+    return `global:\n  fees_method: {type: fixed_token, token: USDC}\nrules:\n  trade:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: exchange, in: "${input}", out: ${output}}\n`;
+  }
 
   /** What a test may change about the chain of an ERC20Allow account. */
   interface FakeErc20AllowChainOptions {
@@ -1627,7 +1677,12 @@ describe("ERC20Allow owner operations", () => {
     allowances?: Map<Hex, bigint>;
     /** The `capOf` answer of each token; no cap for a token with no entry. */
     caps?: Map<Hex, [boolean, bigint, number, bigint]>;
+    /** What `swapExecutor()` answers, or the error its read throws; a non-zero executor by default. */
+    swapExecutor?: Hex | Error;
   }
+
+  /** The executor that the adapter of {@link buildFakeErc20AllowPublicClient} answers by default. */
+  const SWAP_EXECUTOR = `0x${"24".repeat(20)}` as Hex;
 
   /**
    * A chain that lists both adapters, where the account, its block switch,
@@ -1644,6 +1699,7 @@ describe("ERC20Allow owner operations", () => {
       blocked = false,
       allowances = new Map<Hex, bigint>(),
       caps = new Map<Hex, [boolean, bigint, number, bigint]>(),
+      swapExecutor = SWAP_EXECUTOR,
     } = options;
     const readBlocks: (bigint | undefined)[] = [];
     let tip = 9n;
@@ -1661,6 +1717,10 @@ describe("ERC20Allow owner operations", () => {
         if (functionName === "isBlocked") return blocked;
         if (functionName === "allowance") return allowances.get(address) ?? 0n;
         if (functionName === "capOf") return caps.get(args?.[1] as Hex) ?? [false, 0n, 0, 0n];
+        if (functionName === "swapExecutor" && address === ERC20_ALLOW_ADAPTER) {
+          if (swapExecutor instanceof Error) throw swapExecutor;
+          return swapExecutor;
+        }
         throw new Error(`unexpected read ${address}.${functionName}`);
       }),
       getCode: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => {
@@ -1716,6 +1776,11 @@ describe("ERC20Allow owner operations", () => {
     return vi.mocked(fetchImpl).mock.calls.map(([url]) => String(url));
   }
 
+  /** The functions that `publicClient` was asked to read, in order. */
+  function readFunctionNames(publicClient: AnafiPublicClient): string[] {
+    return vi.mocked(publicClient.readContract).mock.calls.map(([call]) => call.functionName);
+  }
+
   /** The rejection of `operation`, so a test can read its class and its fields. */
   async function rejectionOf(operation: Promise<unknown>): Promise<unknown> {
     return operation.then(
@@ -1740,7 +1805,10 @@ describe("ERC20Allow owner operations", () => {
         engineSig: ENGINE_SIG,
         attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) + 600,
         warnings: [],
-        tokens: [{ symbol: "USDT0", address: USDT0 }],
+        tokens: [
+          { symbol: "USDT0", address: USDT0 },
+          { symbol: "USDC", address: USDC },
+        ],
         approvals: [],
       };
       return client.commitStagedErc20AllowDsl({ staged });
@@ -1779,9 +1847,380 @@ describe("ERC20Allow owner operations", () => {
     const error = await rejectionOf(
       client.stageErc20AllowDsl(stageParams(erc20AllowDocument("trigger.value", "USDC"))),
     );
-    expect(error).toBeInstanceOf(Erc20AllowSendTokenUnnamedError);
+    expect(error).toBeInstanceOf(Erc20AllowSpentTokenUnnamedError);
     expect(error).toMatchObject({ rule: "pay_out" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** The bare trigger value under a trigger with no range names no sold token, so the stage refuses the swap before any read. */
+  it("stageErc20AllowDsl refuses an unnamed sold token before reads or requests", async () => {
+    const { client, wallet, fetchImpl, publicClient } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(swapDocument("trigger.value", "WBTC"))));
+    expect(error).toBeInstanceOf(Erc20AllowSpentTokenUnnamedError);
+    expect(error).toMatchObject({ rule: "trade" });
+    expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The adapter cannot pull the native coin and the wallet cannot receive it from a swap on this leg. */
+  it.each([
+    ["1 ETH", "WBTC", "sold"],
+    ["1 USDC", "ETH", "bought"],
+  ] as const)(
+    "stageErc20AllowDsl refuses %s for %s: the native coin as the %s swap token",
+    async (input, output, side) => {
+      const { client, wallet, fetchImpl, publicClient } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+      const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(swapDocument(input, output))));
+      expect(error).toBeInstanceOf(Erc20AllowNativeSwapTokenError);
+      expect(error).toMatchObject({ rule: "trade", side, token: "ETH" });
+      expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    },
+  );
+
+  /** The stage names the cause that the shared decision answers: a later sold native coin before an earlier bought one. */
+  it("stageErc20AllowDsl refuses a later swap that sells the native coin before an earlier one that buys it", async () => {
+    const yaml = `global:
+  fees_method: {type: fixed_token, token: USDC}
+rules:
+  buy_native:
+    trigger: {type: incoming_tx}
+    actions:
+      - {type: exchange, in: "1 USDC", out: ETH}
+  sell_native:
+    trigger: {type: incoming_tx}
+    actions:
+      - {type: exchange, in: "1 ETH", out: USDT0}
+`;
+    const { client, fetchImpl } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(yaml)));
+    expect(error).toBeInstanceOf(Erc20AllowNativeSwapTokenError);
+    expect(error).toMatchObject({ rule: "sell_native", side: "sold", token: "ETH" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** A bought token must be an ERC-20 of the chain's table: a symbol the SDK does not know, or a known one with no row, is refused. */
+  it.each([
+    ["DOGE", "rule trade buys a token that the SDK does not know"],
+    ["WBTC", "rule trade buys WBTC, which has no ERC-20 contract on this chain"],
+  ])("stageErc20AllowDsl refuses a swap that buys %s before reads or requests", async (output, message) => {
+    const { client, fetchImpl, publicClient } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    await expect(client.stageErc20AllowDsl(stageParams(swapDocument("1 USDT0", output)))).rejects.toThrow(message);
+    expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  /** tokens(D) of a swap holds its sold token and the fee token; the bought token, here also the fee token, needs an approval as the fee token. */
+  it("stageErc20AllowDsl stages a swap of two ERC-20 tokens with the sold token in tokens(D)", async () => {
+    const yaml = swapDocument("1 USDT0", "USDC");
+    const { client, wallet, publicClient } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, yaml);
+    const staged = await client.stageErc20AllowDsl(stageParams(yaml));
+    expect(staged.tokens).toEqual([
+      { symbol: "USDT0", address: USDT0 },
+      { symbol: "USDC", address: USDC },
+    ]);
+    expect(staged.approvals).toEqual([{ symbol: "USDC", address: USDC }]);
+    expect(readFunctionNames(publicClient).filter((name) => name === "swapExecutor")).toHaveLength(1);
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** An adapter that answers no executor, or reverts because it has no such function, runs no swap: no stage request and no prompt. */
+  it.each([
+    ["the zero executor", zeroAddress],
+    ["a reverted read", SWAP_EXECUTOR_REVERT],
+  ] as const)("stageErc20AllowDsl refuses a swap on %s before the stage request", async (_, swapExecutor) => {
+    const yaml = swapDocument("1 USDT0", "USDC");
+    const { client, wallet, fetchImpl } = makeErc20AllowClient({ swapExecutor }, yaml);
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(yaml)));
+    expect(error).toBeInstanceOf(Erc20AllowSwapsNotServedError);
+    expect(error).toMatchObject({ rule: "trade", adapter: ERC20_ALLOW_ADAPTER });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  /** A read that fails for another reason is never taken as an answer: the stage stops, with no request and no prompt. */
+  it("stageErc20AllowDsl stops a swap when the read of the swap executor fails", async () => {
+    const yaml = swapDocument("1 USDT0", "USDC");
+    const swapExecutor = new HttpRequestError({ url: "http://node.invalid", details: "fetch failed" });
+    const { client, wallet, fetchImpl } = makeErc20AllowClient({ swapExecutor }, yaml);
+    const error = await rejectionOf(client.stageErc20AllowDsl(stageParams(yaml)));
+    expect(error).toBeInstanceOf(Erc20AllowSwapSupportUnreadError);
+    expect(error).toMatchObject({ adapter: ERC20_ALLOW_ADAPTER });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+  });
+
+  /** A document with no swap stages as before, with no read of the swap executor, also on an adapter that runs no swap. */
+  it("stageErc20AllowDsl stages a send-only document without a read of the swap executor", async () => {
+    const { client, fetchImpl, publicClient } = makeErc20AllowClient(
+      { allowances: new Map([[USDT0, 5n]]), swapExecutor: zeroAddress },
+      USDT0_SEND_USDC_FEE,
+    );
+    await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    expect(readFunctionNames(publicClient)).not.toContain("swapExecutor");
+    expect(fetchedUrls(fetchImpl)).toEqual([STAGE_URL]);
+  });
+
+  /** The client reads the swap support of this chain's configured adapter, and a chain with no such row has none. */
+  it("readErc20AllowSwapSupport reads the configured adapter, and answers not_served with no row", async () => {
+    const { client, publicClient } = makeErc20AllowClient({ swapExecutor: zeroAddress });
+    await expect(client.readErc20AllowSwapSupport()).resolves.toBe("not_served");
+    expect(vi.mocked(publicClient.readContract).mock.calls.map(([call]) => [call.address, call.functionName])).toEqual([
+      [ERC20_ALLOW_ADAPTER, "swapExecutor"],
+    ]);
+    const served = makeErc20AllowClient();
+    await expect(served.client.readErc20AllowSwapSupport()).resolves.toBe("served");
+    const safeOnlyPublicClient = buildFakeErc20AllowPublicClient();
+    const { client: safeOnly } = makeClient(safeOnlyPublicClient, makeSpyRoutedFetch({}));
+    await expect(safeOnly.readErc20AllowSwapSupport()).resolves.toBe("not_served");
+    expect(safeOnlyPublicClient.readContract).not.toHaveBeenCalled();
+  });
+
+  /** A staged document of `yaml` whose tokens are USDT0 and USDC, as a client staged it; its attestation is valid. */
+  function stagedDocument(yaml: string): StagedErc20AllowDsl {
+    return {
+      account: EOA,
+      adapter: ERC20_ALLOW_ADAPTER,
+      yaml,
+      salt: SALT,
+      commitment: dslCommitment(SALT, yaml),
+      engineSig: ENGINE_SIG,
+      attestationValidUntilUnixSeconds: Math.floor(Date.now() / 1000) + 600,
+      warnings: [],
+      tokens: [
+        { symbol: "USDT0", address: USDT0 },
+        { symbol: "USDC", address: USDC },
+      ],
+      approvals: [],
+    };
+  }
+
+  /** The commit reads the adapter again before its first read and prompt: a staged swap on an adapter that runs no swap sends nothing. */
+  it.each([
+    ["the zero executor", zeroAddress, Erc20AllowSwapsNotServedError],
+    ["a reverted read", SWAP_EXECUTOR_REVERT, Erc20AllowSwapsNotServedError],
+    [
+      "a failed read",
+      new HttpRequestError({ url: "http://node.invalid", details: "fetch failed" }),
+      Erc20AllowSwapSupportUnreadError,
+    ],
+  ] as const)(
+    "commitStagedErc20AllowDsl refuses a staged swap on %s before any prompt",
+    async (_, swapExecutor, errorClass) => {
+      const { client, wallet, publicClient } = makeErc20AllowClient({ swapExecutor });
+      const error = await rejectionOf(
+        client.commitStagedErc20AllowDsl({ staged: stagedDocument(swapDocument("1 USDT0", "USDC")) }),
+      );
+      expect(error).toBeInstanceOf(errorClass);
+      expect(error).toMatchObject({ adapter: ERC20_ALLOW_ADAPTER });
+      expect(readFunctionNames(publicClient)).toEqual(["swapExecutor"]);
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(wallet.signTypedData).not.toHaveBeenCalled();
+    },
+  );
+
+  /** On an adapter that runs swaps the commit of a staged swap proceeds to the commit prompt. */
+  it("commitStagedErc20AllowDsl commits a staged swap on a non-zero executor", async () => {
+    const yaml = swapDocument("1 USDT0", "USDC");
+    const { client, wallet } = makeErc20AllowClient({
+      allowances: new Map([
+        [USDT0, 5n],
+        [USDC, 5n],
+      ]),
+    });
+    await expect(client.commitStagedErc20AllowDsl({ staged: stagedDocument(yaml) })).resolves.toMatchObject({
+      kind: "committed",
+    });
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  /** A staged document with no swap commits with no read of the swap executor, also on an adapter that runs no swap. */
+  it("commitStagedErc20AllowDsl commits a send-only staged document without a read of the swap executor", async () => {
+    const { client, wallet, publicClient } = makeErc20AllowClient({
+      swapExecutor: zeroAddress,
+      allowances: new Map([
+        [USDT0, 5n],
+        [USDC, 5n],
+      ]),
+    });
+    await client.commitStagedErc20AllowDsl({ staged: stagedDocument(USDT0_SEND_USDC_FEE) });
+    expect(readFunctionNames(publicClient)).not.toContain("swapExecutor");
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * The commit applies the whole decision of the stage to the text it commits,
+   * before any read and any prompt: a sold value that the SDK cannot name (an
+   * arithmetic input, which the engine accepts), a sold native coin and a
+   * bought token that is not configured each stop it with the stage's error.
+   */
+  it.each([
+    ["an arithmetic sold value", swapDocument("1 USDT0 + 2 USDT0", "USDC"), Erc20AllowSpentTokenUnnamedError],
+    ["a sold native coin", swapDocument("1 ETH", "USDC"), Erc20AllowNativeSwapTokenError],
+    ["a bought token that is not configured", swapDocument("1 USDT0", "WBTC"), Error],
+  ] as const)(
+    "commitStagedErc20AllowDsl refuses a staged swap with %s before any read or prompt",
+    async (_, yaml, errorClass) => {
+      const { client, wallet, publicClient } = makeErc20AllowClient();
+      const error = await rejectionOf(client.commitStagedErc20AllowDsl({ staged: stagedDocument(yaml) }));
+      expect(error).toBeInstanceOf(errorClass);
+      expect(String(error)).toContain("rule trade");
+      expect(readFunctionNames(publicClient)).toEqual([]);
+      expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+      expect(wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(wallet.signTypedData).not.toHaveBeenCalled();
+    },
+  );
+
+  /**
+   * The commit recomputes the commitment of the staged text and salt before
+   * any read and any prompt: the commitment and the signature of a staged swap
+   * with a send-only text in place of its own text send nothing.
+   */
+  it("commitStagedErc20AllowDsl refuses a staged commitment that is not the commitment of its text", async () => {
+    const { client, wallet, publicClient } = makeErc20AllowClient({ swapExecutor: zeroAddress });
+    const stagedSwap = stagedDocument(swapDocument("1 USDT0", "USDC"));
+    const error = await rejectionOf(
+      client.commitStagedErc20AllowDsl({ staged: { ...stagedSwap, yaml: USDT0_SEND_USDC_FEE } }),
+    );
+    expect(error).toBeInstanceOf(Erc20AllowStagedDocumentMismatchError);
+    expect(error).toMatchObject({ field: "commitment" });
+    expect(readFunctionNames(publicClient)).toEqual([]);
+    expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The commit approves the tokens of its text, so it refuses staged tokens that are not tokens(D) of the text, before any read and any prompt. */
+  it.each([
+    ["a token left out", [{ symbol: "USDT0", address: USDT0 }]],
+    [
+      "a token added",
+      [
+        { symbol: "USDT0", address: USDT0 },
+        { symbol: "USDC", address: USDC },
+        { symbol: "WBTC", address: `0x${"57".repeat(20)}` },
+      ],
+    ],
+    [
+      "another order",
+      [
+        { symbol: "USDC", address: USDC },
+        { symbol: "USDT0", address: USDT0 },
+      ],
+    ],
+  ] as const)("commitStagedErc20AllowDsl refuses staged tokens with %s", async (_, tokens) => {
+    const { client, wallet, publicClient } = makeErc20AllowClient();
+    const staged: StagedErc20AllowDsl = { ...stagedDocument(USDT0_SEND_USDC_FEE), tokens: [...tokens] };
+    const error = await rejectionOf(client.commitStagedErc20AllowDsl({ staged }));
+    expect(error).toBeInstanceOf(Erc20AllowStagedDocumentMismatchError);
+    expect(error).toMatchObject({ field: "tokens" });
+    expect(readFunctionNames(publicClient)).toEqual([]);
+    expect(publicClient.getBlockNumber).not.toHaveBeenCalled();
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The value that the stage returns commits unchanged, also after a JSON round trip through a page's storage. */
+  it("commitStagedErc20AllowDsl commits the staged value of the stage after a JSON round trip", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) }, USDT0_SEND_USDC_FEE);
+    const staged = await client.stageErc20AllowDsl(stageParams(USDT0_SEND_USDC_FEE));
+    const stored = JSON.parse(JSON.stringify(staged)) as StagedErc20AllowDsl;
+    await expect(client.commitStagedErc20AllowDsl({ staged: stored })).resolves.toMatchObject({ kind: "committed" });
+    expect(wallet.sendTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  /** A configured-looking token that no document of these tests names. */
+  const WBTC = `0x${"57".repeat(20)}` as Hex;
+
+  /** The calldata of the commit of `staged` to the DSL registry, from {@link EOA}. */
+  function commitCalldataOf(staged: StagedErc20AllowDsl): Hex {
+    return buildErc20AllowCommitTransaction({
+      owner: EOA,
+      dslRegistry: DSL_REGISTRY,
+      commitment: staged.commitment,
+      validUntil: BigInt(staged.attestationValidUntilUnixSeconds),
+      engineSig: staged.engineSig,
+      adapter: staged.adapter,
+    }).data;
+  }
+
+  /**
+   * The stage seals, posts and returns the parameters that it checked: a
+   * caller that changes its object during the first read, to another text,
+   * salt and adapter, gets the staged value of the original parameters.
+   */
+  it("stageErc20AllowDsl stages the checked parameters when the caller changes them during the first read", async () => {
+    const { client, publicClient } = makeErc20AllowClient({}, USDT0_SEND_USDC_FEE);
+    const params = stageParams(USDT0_SEND_USDC_FEE);
+    mutateAtFirstChainRead(publicClient, () => {
+      params.yaml = swapDocument("1 USDT0", "USDC");
+      params.salt = `0x${"45".repeat(32)}`;
+      params.adapter = OTHER_ADAPTER;
+    });
+    await expect(client.stageErc20AllowDsl(params)).resolves.toMatchObject({
+      adapter: ERC20_ALLOW_ADAPTER,
+      yaml: USDT0_SEND_USDC_FEE,
+      salt: SALT,
+      commitment: dslCommitment(SALT, USDT0_SEND_USDC_FEE),
+    });
+  });
+
+  /**
+   * The commit builds each request from the staged value that it checked: a
+   * caller that changes its object during the first read, to the commitment,
+   * the signature and the deadline of another document and one more token,
+   * gets the approval and the commit of the checked value.
+   */
+  it("commitStagedErc20AllowDsl sends the checked staged value when the caller changes it during the first read", async () => {
+    const { client, wallet, publicClient } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) });
+    const staged = stagedDocument(swapDocument("1 USDT0", "USDC"));
+    const checked = structuredClone(staged);
+    mutateAtFirstChainRead(publicClient, () => {
+      staged.commitment = dslCommitment(SALT, USDT0_SEND_USDC_FEE);
+      staged.engineSig = OTHER_ENGINE_SIG;
+      staged.attestationValidUntilUnixSeconds += 300;
+      staged.tokens.push({ symbol: "WBTC", address: WBTC });
+    });
+    await expect(client.commitStagedErc20AllowDsl({ staged })).resolves.toMatchObject({ kind: "committed" });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [
+        {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+      [{ account: EOA, to: DSL_REGISTRY, data: commitCalldataOf(checked) }],
+    ]);
+  });
+
+  /**
+   * The commit gives `onStep` no reference to what it sends: a callback that
+   * points the staged value at another spender and adds a token still gets
+   * the approval of the checked token to the checked adapter, and its commit.
+   */
+  it("commitStagedErc20AllowDsl approves the checked token to the checked adapter when onStep changes the staged value", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDT0, 5n]]) });
+    const staged = stagedDocument(USDT0_SEND_USDC_FEE);
+    const checked = structuredClone(staged);
+    const onStep = () => {
+      staged.adapter = OTHER_ADAPTER;
+      staged.tokens.push({ symbol: "WBTC", address: WBTC });
+    };
+    await expect(client.commitStagedErc20AllowDsl({ staged, onStep })).resolves.toMatchObject({ kind: "committed" });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [
+        {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+      [{ account: EOA, to: DSL_REGISTRY, data: commitCalldataOf(checked) }],
+    ]);
   });
 
   /** A document of this kind pays its fee in an ERC-20, so it must name one. */
@@ -2726,7 +3165,13 @@ describe("ERC20Allow subscription setup", () => {
   const AMOUNT = 10_000_000n;
   /** The target cap: 3 payments in each window of 30 days. */
   const CAP = { token: USDC, limit: 3n * AMOUNT, periodSeconds: 30 * 86_400 };
-  const STAGED_COMMITMENT = dslCommitment(SALT, EMPTY_RULES_YAML);
+  /** The staged monthly document of each test plan: 10 USDC to {@link PAYEE} on each incoming transfer, its fee in USDC. */
+  const STAGED_YAML = `global:\n  fees_method: {type: fixed_token, token: USDC}\nrules:\n  monthly:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: "${PAYEE}", value: "10 USDC"}\n`;
+  /** A staged text that swaps 1 USDC for USDT0 on each incoming transfer, its fee in USDC: tokens(D) is USDC alone. */
+  const STAGED_SWAP_YAML = `global:\n  fees_method: {type: fixed_token, token: USDC}\nrules:\n  trade:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: exchange, in: "1 USDC", out: USDT0}\n`;
+  /** A staged text that sends 10 USDC and 1 USDT0 to {@link PAYEE}, its fee in USDC: tokens(D) is USDC, then USDT0. */
+  const STAGED_TWO_TOKEN_YAML = `global:\n  fees_method: {type: fixed_token, token: USDC}\nrules:\n  monthly:\n    trigger: {type: incoming_tx}\n    actions:\n      - {type: send_one, to: "${PAYEE}", value: "10 USDC"}\n      - {type: send_one, to: "${PAYEE}", value: "1 USDT0"}\n`;
+  const STAGED_COMMITMENT = dslCommitment(SALT, STAGED_YAML);
   /** A commitment that the caller staged for the same subscription before. */
   const EARLIER_COMMITMENT = `0x${"99".repeat(32)}` as Hex;
   /** The commitment of a document that the caller did not stage. */
@@ -2743,7 +3188,7 @@ describe("ERC20Allow subscription setup", () => {
     return {
       account: EOA,
       adapter: ERC20_ALLOW_ADAPTER,
-      yaml: EMPTY_RULES_YAML,
+      yaml: STAGED_YAML,
       salt: SALT,
       commitment: STAGED_COMMITMENT,
       engineSig: ENGINE_SIG,
@@ -2752,6 +3197,11 @@ describe("ERC20Allow subscription setup", () => {
       tokens: [{ symbol: "USDC", address: USDC }],
       approvals: [{ symbol: "USDC", address: USDC }],
     };
+  }
+
+  /** A staged document of `yaml`, with the commitment of `yaml` and `tokens`, otherwise as {@link buildStaged}. */
+  function buildStagedOf(yaml: string, tokens: Erc20Token[]): StagedErc20AllowDsl {
+    return { ...buildStaged(), yaml, commitment: dslCommitment(SALT, yaml), tokens, approvals: tokens };
   }
 
   /** The monthly payment of {@link AMOUNT} USDC to {@link PAYEE} with the cap {@link CAP}. */
@@ -2839,6 +3289,8 @@ describe("ERC20Allow subscription setup", () => {
     /** The steps whose transaction reverts. */
     revertedSteps?: readonly Erc20AllowSubscriptionStep[];
     batch?: SubscriptionBatchOptions;
+    /** What the adapter's `swapExecutor()` answers, or the error its read throws; with none, the read fails the test. */
+    swapExecutor?: Hex | Error;
   }
 
   /** The step that a transaction of the fake wallet does, read from its target and its calldata. */
@@ -2884,18 +3336,19 @@ describe("ERC20Allow subscription setup", () => {
     let statusReads = 0;
     let batchReceipts: Record<string, unknown>[] = [];
     /**
-     * Writes the chain state of one landed setup `step` into `state`: the
-     * unlimited allowance, the planned cap, or the staged commitment at the
-     * next version. A new cap keeps the spent amount of an enabled cap with
-     * the same period, and starts at 0 otherwise.
+     * Writes the chain state of one landed setup `step` with calldata `data`
+     * into `state`: the unlimited allowance, the planned cap, or the committed
+     * commitment at the next version. A new cap keeps the spent amount of an
+     * enabled cap with the same period, and starts at 0 otherwise.
      */
-    function applyStepEffect(step: Erc20AllowSubscriptionStep): void {
+    function applyStepEffect(step: Erc20AllowSubscriptionStep, data: Hex): void {
       if (step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
       if (step === "cap") {
         const spentKept = state.cap[0] && state.cap[2] === CAP.periodSeconds ? state.cap[3] : 0n;
         state.cap = [true, CAP.limit, CAP.periodSeconds, spentKept];
       }
-      if (step === "commit") state.commitment = [STAGED_COMMITMENT, state.commitment[1] + 1n];
+      // The first argument of `commitDsl` is the commitment.
+      if (step === "commit") state.commitment = [slice(data, 4, 36), state.commitment[1] + 1n];
     }
     const publicClient: AnafiPublicClient = {
       ...buildFakeSafePublicClient(),
@@ -2911,6 +3364,10 @@ describe("ERC20Allow subscription setup", () => {
         if (functionName === "allowance") return state.allowance;
         if (functionName === "capOf") return state.cap;
         if (functionName === "commitments") return state.commitment;
+        if (functionName === "swapExecutor" && address === ERC20_ALLOW_ADAPTER && options.swapExecutor !== undefined) {
+          if (options.swapExecutor instanceof Error) throw options.swapExecutor;
+          return options.swapExecutor;
+        }
         throw new Error(`unexpected read ${address}.${functionName}`);
       }),
       getCode: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => {
@@ -2934,7 +3391,7 @@ describe("ERC20Allow subscription setup", () => {
         const txHash = txHashOfSend(sends);
         const reverted = options.revertedSteps?.includes(step) ?? false;
         const changesState = !reverted && !(options.inertSteps?.includes(step) ?? false);
-        if (changesState) applyStepEffect(step);
+        if (changesState) applyStepEffect(step, data);
         receipts.set(txHash, {
           status: reverted ? "reverted" : "success",
           transactionHash: txHash,
@@ -2956,7 +3413,9 @@ describe("ERC20Allow subscription setup", () => {
           if (batch.sendError !== undefined) throw batch.sendError;
           sends += 1;
           const landed = steps.filter((step) => batch.landedSteps?.includes(step) ?? true);
-          for (const step of landed) applyStepEffect(step);
+          calls.forEach(({ data }, index) => {
+            if (landed.includes(steps[index])) applyStepEffect(steps[index], data);
+          });
           const txHash = txHashOfSend(sends);
           const blockNumber = FIRST_RECEIPT_BLOCK + BigInt(sends - 1);
           const paid = landed.includes("payment");
@@ -3064,6 +3523,50 @@ describe("ERC20Allow subscription setup", () => {
       ]),
     );
   });
+
+  /** The changes that a caller makes to its plan object while a setup waits on its first chain read. */
+  const PLAN_MUTATIONS: readonly (readonly [string, (plan: Erc20AllowSubscriptionPlan) => void])[] = [
+    [
+      "the staged commitment, signature and deadline",
+      (plan) => {
+        plan.staged.commitment = OTHER_COMMITMENT;
+        plan.staged.engineSig = OTHER_ENGINE_SIG;
+        plan.staged.attestationValidUntilUnixSeconds += 300;
+      },
+    ],
+    [
+      "the payee, the amount and the cap",
+      (plan) => {
+        plan.payee = `0x${"45".repeat(20)}`;
+        plan.amount = 2n * AMOUNT;
+        plan.cap.limit = 1n;
+        plan.cap.periodSeconds = 2 * CAP.periodSeconds;
+      },
+    ],
+  ];
+
+  /** The setup builds each request from the plan that it checked, also when the caller changes its object meanwhile. */
+  it.each(PLAN_MUTATIONS)(
+    "sends the checked plan when the caller changes %s during the first read",
+    async (_, mutate) => {
+      const chain = buildSubscriptionChain();
+      const plan = buildPlan({ cap: { ...CAP } });
+      const checked = structuredClone(plan);
+      mutateAtFirstChainRead(chain.publicClient, () => mutate(plan));
+
+      const outcome = await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan,
+        paymentConfirmed: false,
+      });
+
+      expect(chain.wallet.sendTransaction.mock.calls.map(([transaction]) => transaction)).toEqual(
+        STEPS.map((step) => expectedTransaction(step, checked.staged)),
+      );
+      expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK + 3n });
+    },
+  );
 
   /** A wallet answer that is no transaction hash names no transaction, so the result of the payment stays unknown. */
   it.each(MALFORMED_WALLET_TX_HASH_ANSWERS)(
@@ -3440,13 +3943,10 @@ describe("ERC20Allow subscription setup", () => {
     [
       "a document that pulls another token",
       buildPlan({
-        staged: {
-          ...buildStaged(),
-          tokens: [
-            { symbol: "USDC", address: USDC },
-            { symbol: "USDT0", address: USDT0 },
-          ],
-        },
+        staged: buildStagedOf(STAGED_TWO_TOKEN_YAML, [
+          { symbol: "USDC", address: USDC },
+          { symbol: "USDT0", address: USDT0 },
+        ]),
       }),
       "which the setup does not approve",
     ],
@@ -3463,6 +3963,119 @@ describe("ERC20Allow subscription setup", () => {
     ).rejects.toThrow(message);
     expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
     expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  /** The 2 forms of the setup, each for {@link EOA} with `plan` and no confirmed payment. */
+  const SETUP_FORMS = [
+    [
+      "setUpErc20AllowSubscription",
+      (client: AnafiClient, plan: Erc20AllowSubscriptionPlan) =>
+        client.setUpErc20AllowSubscription({
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+          payer: EOA,
+          plan,
+          paymentConfirmed: false,
+        }),
+    ],
+    [
+      "setUpErc20AllowSubscriptionInBatch",
+      (client: AnafiClient, plan: Erc20AllowSubscriptionPlan) =>
+        client.setUpErc20AllowSubscriptionInBatch({
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+          payer: EOA,
+          plan,
+          paymentConfirmed: false,
+        }),
+    ],
+  ] as const;
+
+  /** The functions that `publicClient` was asked to read, in order. */
+  function readFunctionNamesOf(publicClient: AnafiPublicClient): string[] {
+    return vi.mocked(publicClient.readContract).mock.calls.map(([call]) => call.functionName);
+  }
+
+  describe.each(SETUP_FORMS)("%s and the swaps of the staged document", (_form, setUp) => {
+    /**
+     * The setup commits a document that the caller staged, so it applies the
+     * stage's whole decision to the staged text before any other read and
+     * any request: a staged swap on an adapter that runs no swap sends
+     * nothing.
+     */
+    it.each([
+      ["the zero executor", zeroAddress, Erc20AllowSwapsNotServedError],
+      ["a reverted read", SWAP_EXECUTOR_REVERT, Erc20AllowSwapsNotServedError],
+      [
+        "a failed read",
+        new HttpRequestError({ url: "http://node.invalid", details: "fetch failed" }),
+        Erc20AllowSwapSupportUnreadError,
+      ],
+    ] as const)("refuses a staged swap on %s before any other read or request", async (_, swapExecutor, errorClass) => {
+      const chain = buildSubscriptionChain({ swapExecutor });
+
+      const staged = buildStagedOf(STAGED_SWAP_YAML, [{ symbol: "USDC", address: USDC }]);
+      const error = await setUp(chain.client, buildPlan({ staged })).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(errorClass);
+      expect(error).toMatchObject({ adapter: ERC20_ALLOW_ADAPTER });
+      expect(readFunctionNamesOf(chain.publicClient)).toEqual(["swapExecutor"]);
+      expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+      expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
+
+    /** On an adapter that runs swaps a staged swap goes on to the wallet, after one read of the swap executor. */
+    it("sets up a staged swap on a non-zero executor", async () => {
+      const chain = buildSubscriptionChain({ swapExecutor: `0x${"24".repeat(20)}` });
+
+      const staged = buildStagedOf(STAGED_SWAP_YAML, [{ symbol: "USDC", address: USDC }]);
+      await expect(setUp(chain.client, buildPlan({ staged }))).resolves.toMatchObject({ kind: "completed" });
+      expect(readFunctionNamesOf(chain.publicClient).filter((name) => name === "swapExecutor")).toHaveLength(1);
+    });
+
+    /** A send-only staged document, as the pay page stages, sets up with no read of the swap executor. */
+    it("sets up a send-only staged document with no read of the swap executor, also where the adapter runs no swap", async () => {
+      const chain = buildSubscriptionChain({ swapExecutor: zeroAddress });
+
+      await expect(setUp(chain.client, buildPlan())).resolves.toMatchObject({ kind: "completed" });
+      expect(readFunctionNamesOf(chain.publicClient)).not.toContain("swapExecutor");
+    });
+  });
+
+  describe.each(SETUP_FORMS)("%s and the binding of the staged text", (_form, setUp) => {
+    /**
+     * The setup recomputes the commitment of the staged text and salt before
+     * any read and any request: the commitment and the signature of a staged
+     * swap with a send-only text in place of its own text send nothing.
+     */
+    it("refuses a staged commitment that is not the commitment of its text before any read or request", async () => {
+      const chain = buildSubscriptionChain({ swapExecutor: zeroAddress });
+
+      const stagedSwap = buildStagedOf(STAGED_SWAP_YAML, [{ symbol: "USDC", address: USDC }]);
+      const staged = { ...stagedSwap, yaml: STAGED_YAML };
+      const error = await setUp(chain.client, buildPlan({ staged })).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(Erc20AllowStagedDocumentMismatchError);
+      expect(error).toMatchObject({ field: "commitment" });
+      expect(readFunctionNamesOf(chain.publicClient)).toEqual([]);
+      expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+      expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
+
+    /** The plan check reads `staged.tokens`, so staged tokens that leave out a token of the text are refused before any read and any request. */
+    it("refuses staged tokens that are not the tokens of its text before any read or request", async () => {
+      const chain = buildSubscriptionChain();
+
+      const staged = buildStagedOf(STAGED_TWO_TOKEN_YAML, [{ symbol: "USDC", address: USDC }]);
+      const error = await setUp(chain.client, buildPlan({ staged })).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(Erc20AllowStagedDocumentMismatchError);
+      expect(error).toMatchObject({ field: "tokens" });
+      expect(readFunctionNamesOf(chain.publicClient)).toEqual([]);
+      expect(chain.publicClient.getBlockNumber).not.toHaveBeenCalled();
+      expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
+    });
   });
 
   /** A thrown callback does not stop the setup. */
@@ -4059,6 +4672,29 @@ describe("ERC20Allow subscription setup", () => {
       expect(outcome).toEqual(expected);
     });
 
+    /** The batch holds the calls of the plan that the setup checked, also when the caller changes its object meanwhile. */
+    it.each(PLAN_MUTATIONS)(
+      "sends the checked plan in the batch when the caller changes %s during the first read",
+      async (_, mutate) => {
+        const chain = buildSubscriptionChain();
+        const plan = buildPlan({ cap: { ...CAP } });
+        const checked = structuredClone(plan);
+        mutateAtFirstChainRead(chain.publicClient, () => mutate(plan));
+
+        const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan,
+          paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        });
+
+        expect(chain.wallet.sendCalls.mock.calls.map(([request]) => request.calls)).toEqual([
+          expectedBatchCalls(STEPS, checked.staged),
+        ]);
+        expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+      },
+    );
+
     describe("readErc20AllowSubscriptionBatchResult", () => {
       /** Sends the batch of a fresh setup as an earlier page did, and answers its identifier. */
       async function sendEarlierBatch(chain: ReturnType<typeof buildSubscriptionChain>, steps = STEPS) {
@@ -4091,6 +4727,27 @@ describe("ERC20Allow subscription setup", () => {
         expect(chain.wallet.sendCalls).not.toHaveBeenCalled();
         expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
       });
+
+      /** The result follows the plan that the read checked, also when the caller changes its object meanwhile. */
+      it.each(PLAN_MUTATIONS)(
+        "answers the result of the checked plan when the caller changes %s during the first read",
+        async (_, mutate) => {
+          const chain = buildSubscriptionChain();
+          const batchId = await sendEarlierBatch(chain);
+          const plan = buildPlan({ cap: { ...CAP } });
+          mutateAtFirstChainRead(chain.publicClient, () => mutate(plan));
+
+          const result = await chain.client.readErc20AllowSubscriptionBatchResult({
+            payer: EOA,
+            plan,
+            batchId,
+            batchHoldsPayment: true,
+            lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+          });
+
+          expect(result).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+        },
+      );
 
       /** Each rule applies to an earlier batch as to a new one, with one status read. */
       it.each([

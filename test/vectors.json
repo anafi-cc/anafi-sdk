@@ -66,6 +66,133 @@
     "to": "0x7777777777777777777777777777777777777777",
     "validUntil": "1800000000"
   },
+  "erc20AllowDocumentTokens": [
+    {
+      "name": "literal exchange input",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: exchange, in: '1 USDT0', out: USDG }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "trigger value share exchange input",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: incoming_tx, value: '1.. USDT0' }\n    actions:\n      - { type: exchange, in: 'trigger.value * 50%', out: USDG }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "arithmetic exchange input",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: exchange, in: '1 USDT0 + 2 USDT0', out: USDG }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": "unnamed"
+    },
+    {
+      "name": "unnamed exchange input",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: incoming_tx }\n    actions:\n      - { type: exchange, in: trigger.value, out: USDG }\n",
+      "engine": {
+        "refusal": "exchange_input_unnamed"
+      },
+      "sdk": "unnamed"
+    },
+    {
+      "name": "native exchange input",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: exchange, in: '1 OKB', out: USDT0 }\n",
+      "engine": {
+        "refusal": "exchange_input_native"
+      },
+      "sdk": {
+        "tokens": [
+          "OKB",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "native exchange output",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: exchange, in: '1 USDT0', out: OKB }\n",
+      "engine": {
+        "refusal": "exchange_output_native"
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "send only",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  send:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: send_one, to: '0x1111111111111111111111111111111111111111', value: '1 USDT0' }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "exchange output is the fee token",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: periodic, interval_seconds: 60 }\n    actions:\n      - { type: exchange, in: '1 USDT0', out: USDC }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    },
+    {
+      "name": "literal exchange input under a transfer trigger with no token",
+      "yaml": "global:\n  fees_method: { type: fixed_token, token: USDC }\nrules:\n  swap:\n    trigger: { type: incoming_tx }\n    actions:\n      - { type: exchange, in: '1 USDT0', out: USDG }\n",
+      "engine": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      },
+      "sdk": {
+        "tokens": [
+          "USDT0",
+          "USDC"
+        ]
+      }
+    }
+  ],
   "erc20AllowSetBlockedCall": {
     "blocked": "true",
     "expected": "0x2267eec90000000000000000000000000000000000000000000000000000000000000001"

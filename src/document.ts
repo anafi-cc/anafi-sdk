@@ -300,31 +300,40 @@ export function documentHasOffRampAction(yaml: string): boolean {
   return documentHasActionOfType(yaml, "off_ramp");
 }
 
-/**
- * Whether any rule of the document has an `exchange` action — an item of a
- * rule's `actions` list whose `type` is `exchange`. Read off the parsed tree,
- * so the word inside a trigger field or a `notify` message is not an action.
- * `false` for a text `normalizeDocument` refuses.
- */
-export function documentHasExchangeAction(yaml: string): boolean {
-  return documentHasActionOfType(yaml, "exchange");
+/** One `exchange` action of a document: its rule and the tokens on both sides, read off the normal layout. */
+export interface DocumentSwapTokens {
+  /** The rule that holds the exchange. */
+  rule: string;
+  /** The token that the exchange spends, read from its `in` value. */
+  sold: RoutingToken;
+  /** The token that the exchange buys, its `out`, or `null` when `out` is not a {@link RoutingToken}. */
+  bought: RoutingToken | null;
 }
 
-/** The tokens that the sends of a document name, read off its normal layout. */
-export type DocumentSendTokens =
-  /** Each send names its token: the fixed fee token, if any, and each send token one time, in first-seen order. */
-  | { kind: "named"; feeToken: RoutingToken | null; sendTokens: RoutingToken[] }
-  /** The first send, in document order, whose value names no token, and the rule that holds it. */
-  | { kind: "unnamed"; rule: string }
+/** The tokens that the actions of a document name, read off its normal layout. */
+export type DocumentActionTokens =
+  /** Each send and each exchange input names its token. */
+  | {
+      kind: "named";
+      /** The token of the fixed-token `global.fees_method`, or `null` when the document has none. */
+      feeToken: RoutingToken | null;
+      /** Each send token and each exchange input token one time, in first-seen order. */
+      spentTokens: RoutingToken[];
+      /** Each exchange in document order, with its rule and both sides. */
+      swaps: DocumentSwapTokens[];
+    }
+  /** The first send or exchange input, in document order, whose value names no token, the rule that holds it, and
+   * its action kind: `send` for a `send_one` or a `send_batch` row, `exchange` for an `exchange` input. */
+  | { kind: "unnamed"; rule: string; actionKind: "send" | "exchange" }
   /** A text that `normalizeDocument` refuses. */
   | { kind: "unreadable" };
 
 /** A decimal amount: digits, then an optional fraction. */
-const SEND_AMOUNT_DECIMAL = "[0-9]+(?:\\.[0-9]+)?";
-/** A literal send value `"<amount> <symbol>"`; the group is the symbol. */
-const LITERAL_SEND_VALUE = new RegExp(`^${SEND_AMOUNT_DECIMAL} (\\S+)$`);
-/** The send value `"trigger.value"`, or the share `"trigger.value * <amount>%"`. */
-const TRIGGER_SHARE_SEND_VALUE = new RegExp(`^trigger\\.value(?: \\* ${SEND_AMOUNT_DECIMAL}%)?$`);
+const ACTION_AMOUNT_DECIMAL = "[0-9]+(?:\\.[0-9]+)?";
+/** A literal action value `"<amount> <symbol>"`; the group is the symbol. */
+const LITERAL_ACTION_VALUE = new RegExp(`^${ACTION_AMOUNT_DECIMAL} (\\S+)$`);
+/** The action value `"trigger.value"`, or the share `"trigger.value * <amount>%"`. */
+const TRIGGER_ACTION_VALUE = new RegExp(`^trigger\\.value(?: \\* ${ACTION_AMOUNT_DECIMAL}%)?$`);
 
 /** The last word of an `incoming_tx` or `outgoing_tx` trigger's `value` range, or `null` for another trigger or one with no range. */
 function transferTriggerRangeSymbol(trigger: unknown): string | null {
@@ -335,12 +344,19 @@ function transferTriggerRangeSymbol(trigger: unknown): string | null {
   return words[words.length - 1];
 }
 
-/** The symbol that one send value names: a literal's own symbol, `rangeSymbol` for the trigger value and its share, else `null`. */
-function sendValueSymbol(value: unknown, rangeSymbol: string | null): string | null {
+/** The symbol that one send value or exchange input names: a literal's own symbol, `rangeSymbol` for the trigger value and its share, else `null`. */
+function actionValueSymbol(value: unknown, rangeSymbol: string | null): string | null {
   if (typeof value !== "string") return null;
-  const literal = LITERAL_SEND_VALUE.exec(value);
+  const literal = LITERAL_ACTION_VALUE.exec(value);
   if (literal !== null) return literal[1];
-  return TRIGGER_SHARE_SEND_VALUE.test(value) ? rangeSymbol : null;
+  return TRIGGER_ACTION_VALUE.test(value) ? rangeSymbol : null;
+}
+
+/** `symbol` as a {@link RoutingToken}, or `null` when it is not a string of `ROUTING_TOKENS`. */
+function routingToken(symbol: unknown): RoutingToken | null {
+  return typeof symbol === "string" && (ROUTING_TOKENS as readonly string[]).includes(symbol)
+    ? (symbol as RoutingToken)
+    : null;
 }
 
 /** The send values of one action: a `send_one`'s `value`, each `send_batch` row's `value`, or `null` for another action type. */
@@ -355,18 +371,24 @@ function sendValuesOfAction(action: unknown): unknown[] | null {
 }
 
 /**
- * Reads the tokens that the sends of `yaml` name, rule by rule in document
- * order, which an integer rule name does not change. A `send_one`'s `value`
- * and each `send_batch` row's `value` is read: a literal `"<amount> <TOKEN>"`
- * names `TOKEN`, and `"trigger.value"` or `"trigger.value * <n>%"` names the
- * token at the end of the `value` range of the rule's `incoming_tx` or
- * `outgoing_tx` trigger. The first value that names no {@link RoutingToken}
- * answers `unnamed` with its rule. Other action types are not read.
+ * Reads the tokens that the actions of `yaml` name, rule by rule in document
+ * order, which an integer rule name does not change. A `send_one`'s `value`,
+ * each `send_batch` row's `value` and each `exchange`'s `in` is read: a
+ * literal `"<amount> <TOKEN>"` names `TOKEN`, and `"trigger.value"` or
+ * `"trigger.value * <n>%"` names the token at the end of the `value` range of
+ * the rule's `incoming_tx` or `outgoing_tx` trigger. The first of these values
+ * that names no {@link RoutingToken} answers `unnamed` with its rule and its
+ * action kind. Each `exchange` also gives a {@link DocumentSwapTokens} with
+ * its `out` token. Other action types are not read.
  */
-export function documentSendTokens(yaml: string): DocumentSendTokens {
+export function documentActionTokens(yaml: string): DocumentActionTokens {
   const document = splitDocument(yaml);
   if (document === null) return { kind: "unreadable" };
-  const sendTokens: RoutingToken[] = [];
+  const spentTokens: RoutingToken[] = [];
+  const swaps: DocumentSwapTokens[] = [];
+  const addSpentToken = (token: RoutingToken) => {
+    if (!spentTokens.includes(token)) spentTokens.push(token);
+  };
   for (const rule of document.rules) {
     // The single-rule document is a `rules:` mapping with one key, so its one value is this rule's body.
     const single = parseNormalTextValue(singleRuleDocument(rule)) as { rules: Record<string, unknown> };
@@ -375,16 +397,22 @@ export function documentSendTokens(yaml: string): DocumentSendTokens {
     if (!Array.isArray(actions)) continue;
     const rangeSymbol = transferTriggerRangeSymbol(fields?.trigger);
     for (const action of actions) {
+      const actionFields = action as { type?: unknown; in?: unknown; out?: unknown } | null;
+      if (actionFields?.type === "exchange") {
+        const sold = routingToken(actionValueSymbol(actionFields.in, rangeSymbol));
+        if (sold === null) return { kind: "unnamed", rule: rule.name, actionKind: "exchange" };
+        addSpentToken(sold);
+        swaps.push({ rule: rule.name, sold, bought: routingToken(actionFields.out) });
+        continue;
+      }
       for (const value of sendValuesOfAction(action) ?? []) {
-        const symbol = sendValueSymbol(value, rangeSymbol);
-        if (symbol === null || !(ROUTING_TOKENS as readonly string[]).includes(symbol))
-          return { kind: "unnamed", rule: rule.name };
-        const token = symbol as RoutingToken;
-        if (!sendTokens.includes(token)) sendTokens.push(token);
+        const token = routingToken(actionValueSymbol(value, rangeSymbol));
+        if (token === null) return { kind: "unnamed", rule: rule.name, actionKind: "send" };
+        addSpentToken(token);
       }
     }
   }
-  return { kind: "named", feeToken: readFeesMethod(yaml)?.token ?? null, sendTokens };
+  return { kind: "named", feeToken: readFeesMethod(yaml)?.token ?? null, spentTokens, swaps };
 }
 
 /**

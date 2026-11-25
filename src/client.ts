@@ -33,6 +33,7 @@ import {
   type ResponseSecret,
   type SealedResponse,
 } from "./channel";
+import { documentActionTokens } from "./document";
 import { assertBytes32Hex, dslCommitment, dslStagePayload, DslStaleParentError } from "./dsl";
 import {
   buildErc20AllowClearCapsCalldata,
@@ -46,13 +47,20 @@ import {
   ERC20_ALLOW_UNLIMITED_ALLOWANCE,
   erc20AllowCapAfterSetCaps,
   Erc20AllowNotLiveError,
-  type Erc20AllowSendTokenUnnamedError,
+  type Erc20AllowNativeSwapTokenError,
+  Erc20AllowStagedDocumentMismatchError,
+  Erc20AllowSpentTokenUnnamedError,
+  Erc20AllowSwapsNotServedError,
+  type Erc20AllowSwapSupport,
+  type Erc20AllowSwapSupportUnreadError,
   erc20AllowNotLiveReason,
   classifyErc20AllowSubscriptionBatchStatus,
+  findErc20AllowDocumentRefusalFromActions,
   isExpectedErc20AllowSubscriptionCommitment,
   readErc20AllowAllowances,
   readErc20AllowDelegation as readErc20AllowDelegationAtBlock,
-  readErc20AllowDocumentTokens,
+  readErc20AllowDocumentTokensFromActions,
+  readErc20AllowSwapSupport as readAdapterSwapSupport,
   type Erc20AllowCapEntry,
   type Erc20AllowCommitStep,
   type Erc20AllowDelegation,
@@ -138,7 +146,15 @@ import {
   type SafeTransaction,
 } from "./safe";
 import { dslSealInfo, type SealedEnvelope } from "./seal";
-import { NETWORK_CHAIN_IDS, NETWORKS, type Erc20Token, type Hex, type Network, type OnChainDsl } from "./types";
+import {
+  NETWORK_CHAIN_IDS,
+  NETWORKS,
+  type Erc20Token,
+  type Hex,
+  type Network,
+  type OnChainDsl,
+  type RoutingToken,
+} from "./types";
 
 /** Framework contract addresses used independently of delegation adapters. */
 export interface AnafiClientAddresses {
@@ -232,6 +248,8 @@ export interface AnafiClientConfig {
   siweDomain?: string;
   addresses: AnafiClientAddresses;
   delegationAdapters: DelegationAdapters;
+  /** The chain's native coin, which an ERC20Allow document cannot send, sell or buy. */
+  native: RoutingToken;
   /** The chain's ERC-20 table: how the SDK maps the tokens of a document to contracts. */
   erc20s: readonly Erc20Token[];
   publicClient: AnafiPublicClient;
@@ -374,6 +392,14 @@ export interface AnafiClient {
     tokens: readonly Hex[];
     options?: BlockReadOptions;
   }): Promise<Erc20AllowDelegation>;
+  /**
+   * Reads whether this chain's configured `erc20_allow` adapter runs swaps,
+   * from its `swapExecutor()` at the latest block (see
+   * `readErc20AllowSwapSupport`). A chain with no such row answers
+   * `not_served` and reads nothing. A failed read that is not a revert
+   * throws {@link Erc20AllowSwapSupportUnreadError}.
+   */
+  readErc20AllowSwapSupport(): Promise<Erc20AllowSwapSupport>;
   readDslCommitment(aa: Hex): Promise<OnChainDsl | null>;
   /** Reads `commitments(aa)` as it stood at `at`'s block, once at a bare block:
    * `null` when the account had committed nothing by then. */
@@ -515,15 +541,27 @@ export interface AnafiClient {
   }): Promise<DslCommitSubmitResult>;
   /**
    * Stages `yaml` for the ERC20Allow account `account` and opens the engine's
-   * sanity findings. Nothing prompts the wallet. Before the stage request it
-   * refuses an adapter that is not this chain's `erc20_allow` row, a send
-   * whose token it cannot read ({@link Erc20AllowSendTokenUnnamedError}), a
-   * document with no `global.fees_method`, and a token with no row in
-   * `erc20s`. Then, at one tip block, it refuses an adapter that the registry
-   * does not list, an account that the leg does not serve, a blocked owner
-   * and a full cap on a token of the document ({@link Erc20AllowNotLiveError}).
-   * With `plannedCap`, the cap of its token counts as that cap after its
-   * `setCaps`. A token with allowance 0 goes to `approvals`.
+   * sanity findings. Nothing prompts the wallet. The tokens of the document,
+   * tokens(D), are each send token, the sold token of each swap and the fee
+   * token. A purchase alone needs no approval of the bought token; the token
+   * needs one when it is also a spent token or the fee token. Before the
+   * stage request it refuses an adapter that is not this chain's
+   * `erc20_allow` row, then each token cause of
+   * `findErc20AllowDocumentRefusal`, in its order: a send or a swap whose
+   * spent token it cannot read ({@link Erc20AllowSpentTokenUnnamedError}), a
+   * swap that sells or buys `native` ({@link Erc20AllowNativeSwapTokenError}),
+   * a swap that buys a token with no row in `erc20s` and a send of `native`.
+   * It also refuses a document with no `global.fees_method` and a token of
+   * tokens(D) with no row in `erc20s`. A document with a swap then reads the
+   * adapter's `swapExecutor()`: the zero address or a revert refuses it
+   * ({@link Erc20AllowSwapsNotServedError}), and each other failed read stops
+   * it ({@link Erc20AllowSwapSupportUnreadError}). Then, at one tip block, it
+   * refuses an adapter that the registry does not list, an account that the
+   * leg does not serve, a blocked owner and a full cap on a token of
+   * tokens(D) ({@link Erc20AllowNotLiveError}). With `plannedCap`, the cap of
+   * its token counts as that cap after its `setCaps`. A token with allowance
+   * 0 goes to `approvals`. It reads `params` one time, when it is called: a
+   * later change to the caller's object changes no check and no request.
    */
   stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl>;
   /**
@@ -538,7 +576,18 @@ export interface AnafiClient {
    * each successful receipt, an approval that lands before a later failure
    * included; a thrown callback does not stop the write. It refuses a staged
    * document whose attestation has lapsed, before the first prompt and again
-   * before the commit prompt, and rejects on a reverted receipt.
+   * before the commit prompt, and rejects on a reverted receipt. Before the
+   * first read and the first prompt it refuses a staged value whose
+   * `commitment` is not `dslCommitment(salt, yaml)` of its own text, or whose
+   * `tokens` are not tokens(D) of that text in order
+   * ({@link Erc20AllowStagedDocumentMismatchError}), and it applies to
+   * `staged.yaml` the same refusals as `stageErc20AllowDsl`, with the same
+   * errors: each token cause of `findErc20AllowDocumentRefusal`, a missing fee
+   * token, and for a document with a swap a fresh read of the adapter's
+   * `swapExecutor()` ({@link Erc20AllowSwapsNotServedError},
+   * {@link Erc20AllowSwapSupportUnreadError}). It reads `staged` one time,
+   * when it is called: a later change to the caller's object, also from a
+   * callback, changes no check and no request.
    */
   commitStagedErc20AllowDsl(params: {
     staged: StagedErc20AllowDsl;
@@ -652,13 +701,23 @@ export interface AnafiClient {
    * `erc20_allow` row, a staged document of another account than `payer`, a
    * staged document that pulls a token other than the plan's token, a cap on
    * another token and a cap window under
-   * {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}. It also refuses a wallet client
-   * with no `getAddresses` or no `getChainId`. At each read it refuses an
-   * adapter that the registry does not list, an account that the leg does not
-   * serve and a blocked owner ({@link Erc20AllowNotLiveError}). A rejection by
-   * the payer rejects with the wallet's own error, a wallet answer that is not
-   * a 32-byte hex hash rejects before `onSubmitted`, and a receipt that does
-   * not arrive in time rejects too.
+   * {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}. Then, before any other read
+   * and any request, it refuses a staged value whose commitment or tokens are
+   * not the ones of its own text, as `commitStagedErc20AllowDsl` does, and it
+   * applies to `plan.staged.yaml` the same refusals as `stageErc20AllowDsl`,
+   * with the same errors: each token cause of
+   * `findErc20AllowDocumentRefusal`, a missing fee token, and for a document
+   * with a swap a fresh read of the adapter's `swapExecutor()`
+   * ({@link Erc20AllowSwapsNotServedError}, {@link Erc20AllowSwapSupportUnreadError}).
+   * It also refuses a wallet client with no `getAddresses` or no
+   * `getChainId`. At each read it refuses an adapter that the registry does
+   * not list, an account that the leg does not serve and a blocked owner
+   * ({@link Erc20AllowNotLiveError}). A rejection by the payer rejects with
+   * the wallet's own error, a wallet answer that is not a 32-byte hex hash
+   * rejects before `onSubmitted`, and a receipt that does not arrive in time
+   * rejects too. It reads the values of `params` one time, when it is
+   * called: a later change to the caller's plan, also from a callback,
+   * changes no check and no request.
    */
   setUpErc20AllowSubscription(params: SetUpErc20AllowSubscriptionParams): Promise<Erc20AllowSubscriptionOutcome>;
   /**
@@ -689,9 +748,9 @@ export interface AnafiClient {
    * answers `batch_refused`. A wallet client with no `sendCalls` or no
    * `getCallsStatus` answers it too. Any other wallet error can hide an
    * accepted batch, so the setup reads the status of its identifier. A
-   * rejection by the payer rejects with the wallet's own error. It refuses
-   * a plan, a wallet client and an account as `setUpErc20AllowSubscription`
-   * does.
+   * rejection by the payer rejects with the wallet's own error. It reads
+   * `params` and refuses a plan, its staged text, a wallet client and an
+   * account as `setUpErc20AllowSubscription` does.
    */
   setUpErc20AllowSubscriptionInBatch(
     params: SetUpErc20AllowSubscriptionInBatchParams,
@@ -703,8 +762,9 @@ export interface AnafiClient {
    * answers to a failed node read. A status that the wallet client cannot
    * read, or a wallet client with no `getCallsStatus`, answers `unknown`; a
    * wallet that does not know the identifier (EIP-5792 code 5730) answers
-   * `unknown_to_wallet`. It refuses a plan as `setUpErc20AllowSubscription`
-   * does.
+   * `unknown_to_wallet`. It applies the plan checks of
+   * `setUpErc20AllowSubscription`, and not its check of the staged text,
+   * because it sends nothing.
    */
   readErc20AllowSubscriptionBatchResult(
     params: ReadErc20AllowSubscriptionBatchResultParams,
@@ -750,6 +810,15 @@ type StagedDslReply = {
   attestationValidUntil: number;
   sealedWarnings?: SealedResponse;
 };
+
+/**
+ * The text that the ERC20Allow decision of the client reads: the text and the
+ * adapter of a stage request, or a staged value, whose commitment and tokens
+ * must be the ones of its own text.
+ */
+type Erc20AllowDecisionDocument =
+  | { kind: "stage_request"; yaml: string; adapter: Hex }
+  | { kind: "staged"; staged: StagedErc20AllowDsl };
 
 const REASONABLE_ATTESTATION_WINDOW_SECS = 3600;
 const REQUEST_TIMEOUT_MS = 180_000;
@@ -1008,6 +1077,18 @@ export async function waitForRelayedTransaction(publicClient: AnafiPublicClient,
 
 function sameAddress(left: Hex, right: Hex): boolean {
   return left.toLowerCase() === right.toLowerCase();
+}
+
+/**
+ * Answers a deep copy of `value` that shares no array and no object with it:
+ * each array and each object is copied, an object as a plain object of its
+ * own enumerable fields, and each other value (a string, a `bigint`, a
+ * number) stays as it is.
+ */
+function deepCopyPlainValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item: unknown) => deepCopyPlainValue(item)) as T;
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, deepCopyPlainValue(field)])) as T;
 }
 
 function readResponseHex(value: unknown, label: string): Hex {
@@ -1387,6 +1468,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       tokens: params.tokens,
       at: params.options ?? (await cfg.publicClient.getBlockNumber({ cacheTime: 0 })),
     });
+  }
+
+  async function readErc20AllowSwapSupport(): Promise<Erc20AllowSwapSupport> {
+    const adapter = delegationAdapterOfKind(cfg.delegationAdapters, "erc20_allow");
+    if (adapter === undefined) return "not_served";
+    return readAdapterSwapSupport({ publicClient: cfg.publicClient, adapter });
   }
 
   async function readDslCommitmentAtBlock(
@@ -2054,6 +2141,59 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     return { txHashes, confirmedBlock };
   }
 
+  /**
+   * Applies the whole decision of `findErc20AllowDocumentRefusal` to the text
+   * of `document` for this chain and its adapter, and answers tokens(D) with
+   * their contracts. For a staged value it first recomputes
+   * `dslCommitment(salt, yaml)`, the function of the stage's echo check, and
+   * throws {@link Erc20AllowStagedDocumentMismatchError} when the staged
+   * `commitment` differs. It reads the actions of the text one time, and
+   * first reads the tokens with `readErc20AllowDocumentTokensFromActions`,
+   * which throws each token cause ({@link Erc20AllowSpentTokenUnnamedError}
+   * for an unreadable document or an unnamed send or swap input, also an
+   * arithmetic one that the engine accepts, {@link Erc20AllowNativeSwapTokenError},
+   * and an `Error` for a bought token that is not configured or a native
+   * send), a document with no fee token and a token with no contract. A staged
+   * value whose `tokens` are not these tokens, in order, throws
+   * {@link Erc20AllowStagedDocumentMismatchError}. Past it the reader names
+   * each action, so each `exchange` is among its swaps; only then does a
+   * document with a swap read `swapExecutor()`. The zero executor or a revert
+   * throws {@link Erc20AllowSwapsNotServedError}, and each other failed read
+   * throws {@link Erc20AllowSwapSupportUnreadError}. The stage, the commit and
+   * both forms of the subscription setup call it before any request and any
+   * prompt.
+   */
+  async function readAcceptedErc20AllowDocumentTokens(document: Erc20AllowDecisionDocument): Promise<Erc20Token[]> {
+    const { yaml, adapter } = document.kind === "staged" ? document.staged : document;
+    if (
+      document.kind === "staged" &&
+      dslCommitment(document.staged.salt, yaml).toLowerCase() !== document.staged.commitment.toLowerCase()
+    )
+      throw new Erc20AllowStagedDocumentMismatchError("commitment");
+    const actionTokens = documentActionTokens(yaml);
+    const tokens = readErc20AllowDocumentTokensFromActions(actionTokens, cfg.native, cfg.erc20s);
+    // The read above refused every answer but `named`; a document that it cannot name never reaches the adapter.
+    if (actionTokens.kind !== "named") throw new Erc20AllowSpentTokenUnnamedError(null);
+    if (
+      document.kind === "staged" &&
+      (document.staged.tokens.length !== tokens.length ||
+        document.staged.tokens.some(({ address }, index) => !sameAddress(address, tokens[index].address)))
+    )
+      throw new Erc20AllowStagedDocumentMismatchError("tokens");
+    const swapSupport =
+      actionTokens.swaps.length === 0
+        ? null
+        : await readAdapterSwapSupport({ publicClient: cfg.publicClient, adapter });
+    const refusal = findErc20AllowDocumentRefusalFromActions(actionTokens, {
+      native: cfg.native,
+      erc20s: cfg.erc20s,
+      swapSupport,
+    });
+    if (refusal === null) return tokens;
+    if (refusal.kind === "swaps_not_served") throw new Erc20AllowSwapsNotServedError(refusal.rule, adapter);
+    throw new Error(`the document is refused for ERC20Allow: ${refusal.kind}`);
+  }
+
   /** Refuses a wallet client that cannot report its connected account and its chain. */
   function assertWalletReportsIdentity(
     wallet: AnafiWalletClient,
@@ -2150,9 +2290,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       throw new Error(`${account} is not an address the ERC20Allow leg serves`);
   }
 
-  async function stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl> {
+  async function stageErc20AllowDsl(callerParams: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl> {
+    // The checks, the seal and the stage request read this copy: a later change to the caller's object reaches none.
+    const params = deepCopyPlainValue(callerParams);
     assertErc20AllowAdapter(params.adapter);
-    const tokens = readErc20AllowDocumentTokens(params.yaml, cfg.erc20s);
+    const tokens = await readAcceptedErc20AllowDocumentTokens({
+      kind: "stage_request",
+      yaml: params.yaml,
+      adapter: params.adapter,
+    });
     const tokenAddresses = tokens.map(({ address }) => address);
     const [delegation, { sealed, secret }] = await Promise.all([
       (async () => {
@@ -2220,7 +2366,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   async function commitStagedErc20AllowDsl({
-    staged,
+    staged: callerStaged,
     onStep,
     onSigned,
     onConfirmed,
@@ -2230,8 +2376,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onSigned?: () => void;
     onConfirmed?: (confirmedBlock: bigint) => void;
   }): Promise<DslCommitSubmitResult> {
+    // The checks and each request read this copy, and no callback gets it: a later change to the caller's
+    // object reaches neither.
+    const staged = deepCopyPlainValue(callerStaged);
     assertErc20AllowAdapter(staged.adapter);
     assertStagedAttestationNotLapsed("commitStagedErc20AllowDsl", staged.attestationValidUntilUnixSeconds);
+    // The adapter can stop running swaps after the stage, and a staged document can come from another client,
+    // so the decision also binds its commitment and its tokens to its text.
+    await readAcceptedErc20AllowDocumentTokens({ kind: "staged", staged });
     // The owner can revoke or approve elsewhere after the stage, so the
     // allowance of each token of tokens(D) is read again, all at one tip block.
     const tokens = staged.tokens.map(({ address }) => address);
@@ -2449,11 +2601,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function setUpErc20AllowSubscription(
     params: SetUpErc20AllowSubscriptionParams,
   ): Promise<Erc20AllowSubscriptionOutcome> {
-    const { payer, plan } = params;
+    // The checks and each request read this copy, and no callback gets it: a later change to the caller's
+    // object reaches neither.
+    const { payer, lowestPaymentBlock } = params;
+    let paymentConfirmed = params.paymentConfirmed;
+    const plan = deepCopyPlainValue(params.plan);
     const { staged } = plan;
     assertErc20AllowSubscriptionPlan(payer, plan);
+    // The caller supplies the staged document, and the adapter can stop running swaps after its stage.
+    await readAcceptedErc20AllowDocumentTokens({ kind: "staged", staged });
     assertWalletReportsIdentity(cfg.walletClient);
-    let paymentConfirmed = params.paymentConfirmed;
     let lastReceiptBlock: bigint | null = null;
     // Each step that this setup sent and whose receipt succeeded, with its hash. A step here that a later read
     // still lists did not hold on chain, and the setup ends rather than ask for it again.
@@ -2505,7 +2662,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         const payment = readErc20PaymentOutcome(
           mined,
           { token: plan.token, from: payer, to: plan.payee, amount: plan.amount },
-          params.lowestPaymentBlock,
+          lowestPaymentBlock,
         );
         if (payment.kind === "receipt_below_lowest_block")
           return { kind: "payment_receipt_below_lowest_block", txHash: payment.txHash };
@@ -2707,8 +2864,13 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function setUpErc20AllowSubscriptionInBatch(
     params: SetUpErc20AllowSubscriptionInBatchParams,
   ): Promise<Erc20AllowSubscriptionBatchOutcome> {
-    const { payer, plan } = params;
+    // The checks and each request read this copy, and no callback gets it: a later change to the caller's
+    // object reaches neither.
+    const { payer, paymentConfirmed, lowestPaymentBlock } = params;
+    const plan = deepCopyPlainValue(params.plan);
     assertErc20AllowSubscriptionPlan(payer, plan);
+    // The caller supplies the staged document, and the adapter can stop running swaps after its stage.
+    await readAcceptedErc20AllowDocumentTokens({ kind: "staged", staged: plan.staged });
     const wallet = cfg.walletClient;
     assertWalletReportsIdentity(wallet);
     if (wallet.sendCalls === undefined || wallet.getCallsStatus === undefined)
@@ -2720,7 +2882,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const calls = buildErc20AllowSubscriptionCalls({
       plan,
       dslRegistry: cfg.addresses.dslRegistry,
-      paymentConfirmed: params.paymentConfirmed,
+      paymentConfirmed,
       chain: facts,
     });
     if (calls.length === 0) return { kind: "completed", block: facts.block, payment: null };
@@ -2743,22 +2905,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const statusId = sent.kind === "accepted" ? sent.batchId : batchId;
     if (sent.kind === "accepted") invokeSubmittedCallbackSafely(params.onSubmitted, statusId);
     const statusClass = await waitForBatchStatusClass(statusId, transfer);
-    return settleErc20AllowSubscriptionBatch(payer, plan, statusId, statusClass, params.lowestPaymentBlock);
+    return settleErc20AllowSubscriptionBatch(payer, plan, statusId, statusClass, lowestPaymentBlock);
   }
 
   async function readErc20AllowSubscriptionBatchResult(
     params: ReadErc20AllowSubscriptionBatchResultParams,
   ): Promise<Erc20AllowSubscriptionBatchResult> {
-    assertErc20AllowSubscriptionPlan(params.payer, params.plan);
-    const transfer = params.batchHoldsPayment ? subscriptionPaymentTransfer(params.payer, params.plan) : null;
-    const statusClass = await readBatchStatusClass(params.batchId, transfer, Date.now() + BATCH_STATUS_READ_TIMEOUT_MS);
-    return settleErc20AllowSubscriptionBatch(
-      params.payer,
-      params.plan,
-      params.batchId,
-      statusClass,
-      params.lowestPaymentBlock,
-    );
+    // The checks and each read take this copy: a later change to the caller's object reaches neither.
+    const { payer, batchId, batchHoldsPayment, lowestPaymentBlock } = params;
+    const plan = deepCopyPlainValue(params.plan);
+    assertErc20AllowSubscriptionPlan(payer, plan);
+    const transfer = batchHoldsPayment ? subscriptionPaymentTransfer(payer, plan) : null;
+    const statusClass = await readBatchStatusClass(batchId, transfer, Date.now() + BATCH_STATUS_READ_TIMEOUT_MS);
+    return settleErc20AllowSubscriptionBatch(payer, plan, batchId, statusClass, lowestPaymentBlock);
   }
 
   async function readWalletAtomicBatchSupport(account: Hex): Promise<boolean> {
@@ -2845,6 +3004,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readAccountAdapter,
     classifyErc20AllowAccount,
     readErc20AllowDelegation,
+    readErc20AllowSwapSupport,
     readDslCommitment,
     readDslCommitmentAtBlock,
     readEngineSyncedHeight,
