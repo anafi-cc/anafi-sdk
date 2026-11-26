@@ -1,0 +1,3 @@
+# The installed dependencies and the build output of `npm run build`.
+node_modules/
+dist/

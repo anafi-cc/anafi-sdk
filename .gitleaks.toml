@@ -1,0 +1,28 @@
+# gitleaks configuration for the secret scan of this repository. The
+# `secret-scan` workflow (.github/workflows/secret-scan.yml) runs gitleaks with
+# this file over the full history and over the tree. It extends the maintained
+# default ruleset of gitleaks and adds an allowlist for false positives.
+#
+# A finding fails the scan. When a finding is a false positive, such as a test
+# fixture or a documented example key, add an allowlist here. Do not change or
+# delete a rule. Use the narrowest allowlist that stops the finding: a specific
+# path or commit before a broad regex, and `targetRules` before an allowlist
+# for all rules, so that an unrelated real secret still fails the scan.
+
+title = "anafi-sdk secret scan"
+
+[extend]
+# Use the default rules of gitleaks (private keys, cloud keys, provider API
+# tokens, generic high-entropy assignments, and more), and add to them below.
+useDefault = true
+
+# Do not scan code that this repository does not author. `dist/` is the build
+# output of `npm run build`, and `node_modules/` holds the installed
+# dependencies. Neither is committed, so this allowlist applies to a local
+# `gitleaks dir` scan after an install or a build.
+[[allowlists]]
+description = "Build output and installed dependencies, which this repository does not author."
+paths = [
+  '''(^|/)dist/''',
+  '''(^|/)node_modules/''',
+]
