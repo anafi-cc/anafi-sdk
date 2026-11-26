@@ -91,7 +91,7 @@ export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): str
         // A `"percent"` payee is *not* rewritten here: a Routing payee's unit
         // IS its token, so a fallback would have to invent the asset someone
         // is paid in. The engine refuses the document
-        // (`TriggerValueWithoutTransferTrigger`), and `routingIncompleteReason`
+        // (a `trigger.value` without a transfer trigger), and `routingIncompleteReason`
         // refuses it first with a reason the form can show — see its note.
         // `buildSwapDsl` treats a share under this trigger the same way.
         { type: "at_fixed_time", timestamps: [form.condition.timestamp] }
@@ -234,8 +234,8 @@ export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm
   // Everything above finds the lines it is looking for and ignores every other
   // one, which is not enough on its own: the DSL admits fields this form has no
   // control for on exactly the elements it does read — `from:` on the trigger
-  // (`core/dsl/src/build.rs`'s `incoming_tx` arm accepts `type`/`account`/`from`/`value`)
-  // and `enabled:`/`expiry:` on the rule (its `build_rule`) — so a document
+  // (the DSL build's `incoming_tx` arm accepts `type`/`account`/`from`/`value`)
+  // and `enabled:`/`expiry:` on the rule (the DSL build's rule fields) — so a document
   // carrying one of them matched every pattern above and read back as though
   // the field were absent. That reading is worse than no reading: the caller
   // seeds its form from it, sees no difference against the chain, and reports

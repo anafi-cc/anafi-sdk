@@ -62,7 +62,7 @@ const DCA: DcaForm = {
 const USDC_FEES = { type: "fixed_token", token: "USDC" } as const;
 
 /** The three builders' outputs concatenated under one header — the exact
- * document the webapp's assembler produces from three tabs. */
+ * document the assembler of the Anafi dapp produces from three tabs. */
 function makeMultiRuleDocument(): string {
   const rules = [buildRoutingDsl(ROUTING), buildSwapDsl(SWAP), buildDcaDsl(DCA)].map((yaml) => ({
     name: /^ {2}(\w+):/m.exec(yaml)![1],

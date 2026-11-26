@@ -69,7 +69,7 @@ export interface NotificationEmailCodeSignInFields {
   canonicalEmail: string;
 }
 
-/** Renders the email-code sign-in byte-for-byte like Rust's NotificationEmailCodeSignIn. */
+/** Renders the email-code sign-in byte-for-byte like the Rust email-code sign-in. */
 export function notificationEmailCodeSiweMessage(fields: NotificationEmailCodeSignInFields): string {
   if (canonicalNotificationEmail(fields.canonicalEmail) !== fields.canonicalEmail) {
     throw new Error("canonicalEmail must already be in notification-email canonical form");

@@ -23,9 +23,9 @@ import {
 
 /**
  * The Swap, DCA and Limit order rules as DSL YAML — the forms built around
- * the DSL's `exchange` action (`core/dsl/examples/05_exchange.yaml`), which
+ * the DSL's `exchange` action, which
  * the engine prices through the chain's DEX aggregator and signs as one
- * atomic redeem (`core/engine/src/swap_pricer.rs`: an exact-amount `approve`,
+ * atomic redeem (an exact-amount `approve`,
  * the aggregator's router call, and the approval's reset).
  *
  * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
@@ -66,12 +66,12 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * shared {@link tokenAmountOrShareText}, exactly as a Routing payee's is, and
  * is not rewritten under any trigger: a `"percent"` amount under `atTime` is
  * emitted as written and the engine refuses it
- * (`TriggerValueWithoutTransferTrigger`) — the treatment `buildRoutingDsl` gives a
+ * (a `trigger.value` without a transfer trigger) — the treatment `buildRoutingDsl` gives a
  * share under the same trigger.
  *
  * Under `anyTx` a `"percent"` amount is emitted as written: a share of
- * whichever token arrives. The engine's route checks for that shape are
- * `validate_exchange_actions` and `resolve_swap`.
+ * whichever token arrives. The engine checks that shape when it validates the
+ * exchange actions of a document and when it resolves a swap.
  */
 export function buildSwapDsl(form: SwapForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
@@ -224,7 +224,7 @@ export function dcaScheduleParts(
  * The `time_of_day` one cadence anchors on: the first execution's own
  * `"HH:MM"` for daily, weekly and monthly, and the wildcard `"*:MM"` for
  * hourly — the same minute past every local hour, which is the second of the
- * three forms the DSL's `TimeOfDay` grammar accepts (`core/dsl/src/ast.rs`).
+ * three forms the DSL's time-of-day grammar accepts.
  *
  * Hourly reads its minute off the chosen first execution: a run starting at
  * 12:45 fires at :45 of every hour. `null` while the start is not readable in
@@ -240,8 +240,8 @@ export function dcaTimeOfDay(form: Pick<DcaForm, "cadence" | "startAt" | "timezo
 /** How this builder spells "on every day of the week": the full week,
  * Monday-first. Both the hourly and the daily cadence emit it — they differ in
  * `time_of_day`, not in the day filter. The DSL refuses a `calendar` with *no*
- * day list ("calendar requires at least one of day_of_month or day_of_week",
- * `core/dsl/src/build.rs`), so neither can be spelled by omission. */
+ * day list ("calendar requires at least one of day_of_month or day_of_week"),
+ * so neither can be spelled by omission. */
 const DCA_EVERY_DAY: readonly string[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /** {@link DCA_EVERY_DAY} as the line the normal layout prints it on. */

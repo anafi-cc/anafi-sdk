@@ -4,7 +4,7 @@
  *
  * A payment is not a part of a delegation leg: no adapter and no registry is
  * in it. {@link buildErc20TransferCalldata} is byte-identical to its twin in
- * `core/client/src/erc20_payment.rs`.
+ * the Rust client.
  */
 import { encodeFunctionData, pad, toEventSelector } from "viem";
 import { ERC20_TRANSFER_ABI } from "./abi";

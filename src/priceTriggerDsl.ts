@@ -8,14 +8,13 @@ import {
 } from "./types";
 
 /**
- * The DSL's `price_crossed` trigger (`core/dsl/docs/dsl_spec.schema`) as a
+ * The DSL's `price_crossed` trigger as a
  * builder and a reader, under the contract of `dsl.ts`: the builder prints
  * through the normal layout, and the reader is a line reader over normal text.
  *
  * {@link isPriceUsdText}'s bounds admit only levels the DSL reads back as
- * their own text, so a document carries its level byte for byte. The test
- * `price_crossed_reads_a_plain_float_level_exactly_at_both_ends_of_its_range`
- * in `core/dsl/tests/unit/build.rs` pins both ends.
+ * their own text, so a document carries its level byte for byte. A unit test
+ * of the Rust DSL pins both ends.
  */
 
 /** The level's decimal grammar: no sign, no leading zero, up to 8 decimals. */

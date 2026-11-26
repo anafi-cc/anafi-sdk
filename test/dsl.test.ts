@@ -60,7 +60,7 @@ describe("buildRoutingDsl", () => {
   it("emits an any-amount rule as an open-upper range naming the token, not a value-less trigger", () => {
     // A value-less `incoming_tx` watches every token the chain carries, not
     // only the selected token. "Any amount" must name the token through
-    // `ValueRange::OpenHi`, or unrelated token transfers can fire the rule.
+    // an open-upper range, or unrelated token transfers can fire the rule.
     expect(
       buildRoutingDsl({
         ruleName: "route_incoming",
@@ -206,8 +206,8 @@ describe("buildRoutingDsl — token and value-less triggers", () => {
   });
 
   it("omits `value` entirely for `anyTx`, which is what makes it watch the native coin", () => {
-    // Not cosmetic: `watched_tokens_for`'s `None` arm resolves to
-    // `network.native_token()`, so an omitted `value` is the only spelling that
+    // Not cosmetic: for a trigger with no `value`, the engine's watched-token
+    // set holds the network's native coin, so an omitted `value` is the only spelling that
     // fires on a plain ETH send. Emitting `"0.. ETH"` instead would name a
     // token and take the registry path.
     const yaml = buildRoutingDsl(rule("ETH", { kind: "anyTx" }));
@@ -246,7 +246,7 @@ describe("buildRoutingDsl — payee count picks the send form", () => {
   });
 
   // `send_batch` is one atomic redemption for the whole list
-  // (`core/engine/src/redeem/resolve.rs`), which is the reason a split is one
+  // in the engine, which is the reason a split is one
   // rule with several payees rather than several rules.
   it("emits send_batch with one row per payee once there is more than one", () => {
     const yaml = buildRoutingDsl({
@@ -271,10 +271,10 @@ describe("buildRoutingDsl — a percent payee is a trigger.value expression", ()
   const DEST = "0x1111111111111111111111111111111111111111" as `0x${string}`;
   const DEST2 = "0x2222222222222222222222222222222222222222" as `0x${string}`;
 
-  // The spelling `core/dsl/examples/04_send_forms.yaml` uses, and one the
-  // engine genuinely resolves: `core/engine/src/redeem/resolve.rs` evaluates
-  // every payee's value through `eval_amount` against the firing's own
-  // `trigger.value`. The percentage names no token on purpose — `eval_amount`
+  // The spelling of the DSL's send examples, and one the
+  // engine genuinely resolves: the engine evaluates
+  // every payee's value through its amount evaluation against the firing's own
+  // `trigger.value`. The percentage names no token on purpose — that evaluation
   // keeps the trigger value's symbol, so the share is paid in whatever asset
   // arrived, and a token here would be a second answer to a settled question.
   it("emits `trigger.value * <n>%` with no token beside it", () => {
@@ -551,13 +551,13 @@ describe("parseRoutingDsl", () => {
   // field and change the rule.
   it("returns null for a document carrying a field this form has no control for", () => {
     const body = `    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 USDC"\n`;
-    // `from:` — a legal `incoming_tx` field (`core/dsl/src/build.rs`'s
+    // `from:` — a legal `incoming_tx` field (the DSL build's
     // `incoming_tx` arm admits `["type", "from", "value"]`). The rule fires
     // only for that payer; a form with no sender control cannot say so.
     expect(
       parseRoutingDsl(`rules:\n  r:\n    trigger:\n      type: incoming_tx\n      from: "${DEST2}"\n${body}`, "ETH"),
     ).toBeNull();
-    // `enabled: false` — a legal rule field (`build_rule` admits
+    // `enabled: false` — a legal rule field (the DSL build's rule fields admit
     // `["trigger", "actions", "enabled", "start", "expiry"]`), and the one
     // whose loss is worst: the form would re-commit the rule as enabled.
     expect(

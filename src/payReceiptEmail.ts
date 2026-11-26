@@ -22,7 +22,7 @@ export interface PayReceiptEmailParams {
   mode: PayMode;
 }
 
-/** The backend's result of one pay receipt request, as `core/client/src/api.rs` serializes it. */
+/** The backend's result of one pay receipt request, in the form the backend serializes. */
 export type PayReceiptEmailOutcome =
   | { kind: "sent" }
   | { kind: "already_requested" }
@@ -49,7 +49,7 @@ const FIELDLESS_OUTCOME_KINDS = [
 ] as const;
 
 /**
- * Builds the JSON body of `POST /api/pay/receipt_email`, the `PayReceiptEmailRequest` of `core/client/src/api.rs`.
+ * Builds the JSON body of `POST /api/pay/receipt_email`, the backend's pay receipt request.
  * Throws when `amount` is 0 or less, or when `mode` is not a `PayMode`.
  */
 export function payReceiptEmailRequestBody(params: PayReceiptEmailParams): Record<string, string> {

@@ -8,8 +8,8 @@ import { NETWORKS, type Hex, type Network } from "./types";
  * responses.
  *
  * Pinned as: DHKEM(X25519, HKDF-SHA256) /
- * HKDF-SHA256 / ChaCha20Poly1305. Pinned in `core/common/src/keys.rs` (the
- * `Kem`/`Kdf`/`Aead` type aliases); changing any leg here makes every
+ * HKDF-SHA256 / ChaCha20Poly1305. The engine pins the same suite; changing
+ * any leg here makes every
  * envelope unopenable.
  */
 export const suite = new CipherSuite({
@@ -19,8 +19,8 @@ export const suite = new CipherSuite({
 });
 
 /**
- * The fixed prefix of a DSL seal's HPKE `info` (`core/common/src/seal.rs`'s
- * `DSL_SEAL_INFO_PREFIX`). Never a complete tag on its own — {@link dslSealInfo}
+ * The fixed prefix of a DSL seal's HPKE `info` (the same prefix as in the
+ * engine's Rust implementation). Never a complete tag on its own — {@link dslSealInfo}
  * is what a seal uses.
  *
  * The prefix carries no version.
@@ -30,7 +30,7 @@ const DSL_SEAL_INFO_PREFIX = "anafi/dsl-seal/";
 /**
  * The HPKE `info` a DSL sealed for `aa` on `network` is sealed under: the prefix
  * above, the network's token, a `/`, and the account's 20 raw address bytes.
- * Mirrors `core/common/src/seal.rs`'s `dsl_seal_info`, and the two are pinned
+ * Mirrors the engine's Rust derivation of this tag, and the two are pinned
  * against each other by `test/vectors.json`'s `dslSealInfo` entry, which carries
  * one tag per network.
  *
@@ -61,8 +61,8 @@ export function dslSealInfo(network: Network, aa: Hex): Uint8Array {
 /**
  * The wire form the backend ferries and the engine opens.
  *
- * Both fields are arrays of byte integers, NOT hex strings: the Rust side
- * (`core/common/src/seal.rs::SealedEnvelope`) is `Vec<u8>`, which serde
+ * Both fields are arrays of byte integers, NOT hex strings: on the Rust side
+ * each is a `Vec<u8>`, which serde
  * renders as a JSON array of numbers. Sending hex would fail to deserialise
  * before the engine ever sees the ciphertext.
  *
@@ -93,8 +93,8 @@ function assertX25519PublicKeyBytes(key: Uint8Array): void {
 
 /**
  * One-shot HPKE seal to the engine's X25519 public key (sender side, base
- * mode: no PSK, no sender authentication — matching `setup_sender(&OpModeS::Base,
- * ...)` in `core/common/src/seal.rs`). Runs a fresh ephemeral key per call, so
+ * mode: no PSK, no sender authentication — matching the engine's Rust
+ * `setup_sender(&OpModeS::Base, ...)`). Runs a fresh ephemeral key per call, so
  * two seals of the same payload never produce the same ciphertext.
  */
 export async function seal(enginePubkey: Uint8Array, info: Uint8Array, payload: Uint8Array): Promise<SealedEnvelope> {

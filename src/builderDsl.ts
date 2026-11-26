@@ -100,8 +100,8 @@ export type BuilderActionKind = BuilderAction["kind"];
 export interface BuilderForm {
   ruleName: string;
   trigger: BuilderTrigger;
-  /** The action blocks, in the order the rule lists them. How the engine runs
-   * them is in `frontend/webapp/src/builder/AGENTS.md`. */
+  /** The action blocks, in the order the rule lists them. The engine runs
+   * each action on its own, so the actions are not atomic as a group. */
   actions: BuilderAction[];
   /** Whether the rule emails its account's inbox each time it fires — see
    * {@link RoutingForm.notifyByEmail}. */

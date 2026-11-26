@@ -1,6 +1,6 @@
 /**
  * Renders the shared EIP-4361 text for SDK sign-ins.
- * Its output matches `core/client/src/siwe.rs`.
+ * Its output matches the EIP-4361 renderer of the Rust client.
  */
 import { getAddress } from "viem";
 import type { Hex } from "./types";

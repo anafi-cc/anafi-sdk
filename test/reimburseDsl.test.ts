@@ -141,7 +141,7 @@ describe("the Reimburse rule under the Builder reader", () => {
       actions: [{ kind: "send", recipients: [{ destination: PARTNER, amount: "50", amountUnit: "percent" }] }],
       notifyByEmail: false,
     };
-    // Both readers accept these bytes. The webapp tries the Reimburse reader
+    // Both readers accept these bytes. The Anafi dapp tries the Reimburse reader
     // before the Builder reader, so the rule opens in the Reimburse tab.
     expect(parseBuilderDsl(yaml, "ETH")).toEqual(builder);
     expect(buildBuilderDsl(builder)).toBe(yaml);

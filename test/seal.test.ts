@@ -33,8 +33,8 @@ describe("seal", () => {
 
   it("opens the envelope Rust captured, so both suites agree on the ciphertext and not only on the tag", async () => {
     // `test/vectors.json` supplies the captured bytes to this test, while
-    // `core/client/tests/vectors.rs::open_matches_the_captured_seal_envelope`
-    // opens the same capture with Rust. This test detects suite or envelope drift
+    // a Rust vector test opens the same capture. This test detects suite or
+    // envelope drift
     // between the implementations. Only the open operation is fixed because neither
     // API accepts a fixed ephemeral key.
     const captured = vectors.dslSealEnvelope;
@@ -51,8 +51,8 @@ describe("seal", () => {
 
 describe("dslSealInfo", () => {
   it("names exactly the networks the Rust vector does, so the union cannot drift from the chain table", () => {
-    // `NETWORKS` is this package's copy of `Network::ALL`, and the vector map
-    // is generated from that enum. Equal key sets are what keeps Rust the
+    // `NETWORKS` is this package's copy of the Rust network table, and the vector map
+    // is generated from that table. Equal key sets are what keeps Rust the
     // authority: a chain added or renamed there reds this test instead of
     // reaching a browser as a token no engine answers to.
     const { aa: _aa, ...expectedByNetwork } = vectors.dslSealInfo;
@@ -60,7 +60,7 @@ describe("dslSealInfo", () => {
   });
 
   it("matches the Rust vector on every network the chain table names", () => {
-    // `core/common/src/seal.rs`'s `dsl_seal_info`. The engine derives its
+    // The engine's Rust derivation of this tag. The engine derives its
     // opening context from these exact bytes, so a drift here produces an
     // envelope that decrypts nowhere and reports nothing locally. The vector
     // holds one tag per network and this asserts all of them: agreeing on one

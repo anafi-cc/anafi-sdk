@@ -26,9 +26,9 @@ const MULTI_SEND = vectors.safeTxDigest.multiSend as Hex;
 
 /**
  * The fixed inputs of the cross-language Safe address vector, and the address
- * they derive to, taken from `core/contracts/test/SafeAddressVector.t.sol`
+ * they derive to, copied from the Solidity test of the Anafi contracts
  * (whose formula is checked there against a factory that really creates the
- * proxy) and mirrored in `core/client/src/safe_address.rs`.
+ * proxy) and mirrored in the Rust client.
  */
 const SAFE_ADDRESS_VECTOR = {
   proxyFactory: `0x${"66".repeat(20)}` as Hex,

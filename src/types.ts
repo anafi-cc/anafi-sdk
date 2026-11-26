@@ -14,8 +14,8 @@ export interface OnChainDsl {
 }
 
 /**
- * Each chain's EVM chain id, keyed by its canonical token. Rust's `Network`
- * (`core/common/src/network.rs`) owns both, and `test/network.test.ts` holds
+ * Each chain's EVM chain id, keyed by its canonical token. The Rust
+ * implementation of the network table owns both, and `test/network.test.ts` holds
  * this copy equal to `test/vectors.json`'s `networkChainIds` entry.
  */
 export const NETWORK_CHAIN_IDS = {
@@ -29,10 +29,10 @@ export const NETWORK_CHAIN_IDS = {
 } as const satisfies Record<string, number>;
 
 /**
- * A chain's canonical token, spelled exactly as `anafi_common::Network` writes
+ * A chain's canonical token, spelled exactly as the Rust implementation of the network table writes
  * it — the one string clap, serde and `Display` all encode a variant to.
  *
- * The set is closed, and Rust owns it. A spelling outside `Network::ALL` names
+ * The set is closed, and Rust owns it. A spelling outside the Rust network table names
  * no deployment. The DSL seal's domain tag carries this token. A near miss,
  * such as `x-layer`, produces an envelope that no engine can open.
  */
@@ -52,16 +52,16 @@ export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Ne
  *   along with the amount filter. Such a rule watches *every* token the chain
  *   carries: its native coin plus every token the engine has an address for,
  *   narrowed by `global.token_allowlist` where a document sets one
- *   (`core/engine/src/triggers/transfer.rs`'s `TokenWatch`). That is what
+ *   (the engine's watch set of a transfer trigger). That is what
  *   makes it the one condition firing on a plain wallet-to-wallet send of
  *   anything, and it is what {@link ANY_WATCHED_TOKEN} answers for.
- * - `any` is the open-upper range `0.. <TOKEN>` (`ValueRange::OpenHi`) — any
+ * - `any` is the open-upper range `0.. <TOKEN>` — any
  *   amount, but of a *named* token.
  * - `above` is the open-upper range `<min>.. <TOKEN>` with a positive `min`,
- *   also `ValueRange::OpenHi`.
- * - `below` is `ValueRange::OpenLo`, `between` is `ValueRange::Bounded`.
+ *   also an open-upper range.
+ * - `below` is the open-lower range, `between` is the bounded range.
  *
- * The DSL also has an exact-value shape (`Exact`), which this form doesn't
+ * The DSL also has an exact-value shape, which this form doesn't
  * surface.
  */
 export type RoutingCondition =
@@ -73,7 +73,7 @@ export type RoutingCondition =
 
 /**
  * A token symbol that a Routing rule can name. This type is the on-chain
- * subset of the DSL token set in `core/dsl/src/build.rs`.
+ * subset of the DSL's token set.
  *
  * A symbol uses the canonical, case-sensitive DSL spelling. `USDC.e`
  * distinguishes bridged USDC. `USDT0` uses ASCII for the contract's `USD₮0`
@@ -160,8 +160,8 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
 ];
 
 /**
- * Defines the decimals for each token symbol, as `Token::conventional_decimals`
- * in `core/common/src/token.rs` specifies. Each symbol has the same decimal
+ * Defines the decimals for each token symbol, as the Rust token table
+ * specifies. Each symbol has the same decimal
  * scale on the built-in networks. The engine checks each registered contract's
  * `decimals()` value at boot.
  *
@@ -216,7 +216,7 @@ export type BankHolder =
 
 /**
  * The bank account an off-ramp payee is paid into — the `to:` block of the
- * DSL's `off_ramp` action (`core/dsl/examples/12_off_ramp.yaml`), plus the
+ * DSL's `off_ramp` action, plus the
  * transfer's reference line.
  */
 export interface BankPayee {
@@ -255,8 +255,8 @@ export interface RoutingRecipient {
    * verbatim inside the `value:` text, which is where the engine parses it. */
   amount: string;
   /** Per payee, not per rule: `send_batch` gives every recipient its own
-   * `value:`, and the engine resolves each independently
-   * (`core/engine/src/redeem/resolve.rs`), so one fire can pay one address a
+   * `value:`, and the engine resolves each independently,
+   * so one fire can pay one address a
    * literal 5 ETH, another 20 USDC, and a third half of whatever arrived.
    * Distinct from {@link RoutingForm.token}, which is the asset the *trigger*
    * watches. A percent payee receives the asset from the transfer that fires the
@@ -272,11 +272,11 @@ export interface RoutingRecipient {
  *
  * `atTime` exists because the DSL has no manual trigger — the whole trigger
  * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`/`outgoing_tx`/
- * `price_crossed` (`core/dsl/docs/dsl_spec.schema`), which is exactly what the engine's fold
- * builds fires for (`core/engine/src/fold.rs`) — so "swap now" is
+ * `price_crossed`, which is exactly what the engine's fold
+ * builds fires for — so "swap now" is
  * expressed as a one-shot `at_fixed_time` a moment in the future. The
- * timestamp is the RFC-3339 text the DSL carries verbatim (validated at build
- * time by `core/dsl/src/build.rs`), not a Date or unix number, so the form
+ * timestamp is the RFC-3339 text the DSL carries verbatim (validated when
+ * the DSL builds the document), not a Date or unix number, so the form
  * round-trips byte-for-byte through the emitted document.
  */
 export type RoutingTrigger = RoutingCondition | { kind: "atTime"; timestamp: string };
@@ -287,7 +287,7 @@ export type SwapTrigger = RoutingTrigger;
 /**
  * Everything the Swap form collects: sell `amount`, counted in `amountUnit`,
  * for `toToken` when `trigger` fires — emitted as one rule whose action is the
- * DSL's `exchange` (`core/dsl/examples/05_exchange.yaml`).
+ * DSL's `exchange`.
  *
  * The trigger watches {@link watchedToken} under conditions that name a token.
  * The amount is either a token amount or a share of the transfer that fires the rule.
@@ -428,8 +428,7 @@ export interface LimitForm {
    * concrete symbol, so the document follows from the form alone. */
   trigger: PriceTrigger;
   /** Draft-only, never in the document. `true`: the watched token may follow
-   * the trade's priced side; `false`: the watched token stays as it is. See
-   * `frontend/webapp/src/limit/limitForm.ts`. */
+   * the trade's priced side; `false`: the watched token stays as it is. */
   watchedTokenFollows: boolean;
   /** The number as typed, counted in {@link fromToken}'s units. */
   amount: string;
@@ -449,7 +448,7 @@ export interface LimitForm {
 export type PriceDirection = "above" | "below";
 
 /**
- * A `price_crossed` trigger (`core/dsl/docs/dsl_spec.schema`): the rule fires
+ * A `price_crossed` trigger: the rule fires
  * when the USD price of `token` crosses `priceUsd` in `direction` and stays on
  * that side for `holdSeconds`. A cross less than `cooldownSeconds` after the
  * last fire starts no hold.

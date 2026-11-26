@@ -7,8 +7,8 @@
  * request. The reply is an AEAD ciphertext and its nonce. It has no separate
  * key exchange.
  *
- * The request and export `info` strings must match the constants in
- * `core/common/src/channel.rs` byte for byte. A request-tag mismatch makes the
+ * The request and export `info` strings must match the engine's Rust
+ * constants byte for byte. A request-tag mismatch makes the
  * envelope unreadable. An export-tag mismatch produces a response key that
  * cannot decrypt the reply.
  *
@@ -45,7 +45,7 @@ export interface ResponseSecret {
 /**
  * Seal a request to the engine's public key, keeping the response key.
  *
- * Mirrors `channel::seal_request`: one HPKE seal under `info`, then an export
+ * Mirrors the engine's Rust request sealing: one HPKE seal under `info`, then an export
  * from the resulting context. Pass {@link CONFIDENTIAL_CALL_REQUEST_INFO} for
  * `/user/recover`, or `dslSealInfo(network, aa)` for a DSL push; the opening end
  * must use the same bytes, and a mismatch fails silently until it gets there.
@@ -75,8 +75,8 @@ export async function sealRequest(
  *
  * The AEAD is used directly rather than through an HPKE context, because the
  * response leg has none — it is the suite's ChaCha20-Poly1305 keyed by the
- * exported secret, over an empty AAD, exactly as `ResponseSecret::open_response`
- * does on the Rust side.
+ * exported secret, over an empty AAD, exactly as the Rust side opens a
+ * response.
  */
 export async function openResponse(secret: ResponseSecret, response: SealedResponse): Promise<Uint8Array> {
   const aead = suite.aead.createEncryptionContext(secret.responseKey);

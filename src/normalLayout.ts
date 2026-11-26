@@ -17,12 +17,12 @@ import {
  * The normal layout of a DSL document: the one text this package writes for a
  * document, whatever layout its author typed.
  *
- * Every text the dapp compares, splits, reads, shows or commits is normal
+ * Every text the Anafi dapp compares, splits, reads, shows or commits is normal
  * text, so two documents are the same document exactly when their normal
  * texts are equal — comments, blank lines, indent width, quote style, flow
  * style and the key order inside a rule make no difference. The engine is
- * indifferent to all of them as well: a rule's identity is its parsed content
- * (`core/engine/src/dsl/diff.rs`), never its bytes.
+ * indifferent to all of them as well: a rule's identity is its parsed content,
+ * never its bytes.
  *
  * What normalizing must never do is change what the engine reads. The engine
  * parses with `serde_yaml` 0.9.34, which reads some plain scalars differently
@@ -373,8 +373,8 @@ export interface NormalTree {
   after: Pair[];
 }
 
-/** The rule name the DSL reads for a rule key (`core/dsl/src/build.rs`'s
- * `key_string`): a string key as it is, an integer key as its decimal. */
+/** The rule name the DSL reads for a rule key: a string key as it is, an
+ * integer key as its decimal. */
 function ruleName(key: Scalar): string {
   const read = readScalar(key);
   if (read.kind === "string") return read.value;
@@ -497,8 +497,8 @@ const RECENT_ANSWERS_KEPT = 8;
  * with an indentation digit in its header; a top level that is not a map;
  * a `rules` value that is not a map; a rule key that is not a string or a
  * 64-bit integer; two rules with one name. The engine refuses these inputs
- * too, except tagged values at fields that use `as_text`, `as_nat`, `as_bool`,
- * or `as_seq`, and the parser differences below. Accepted tagged examples
+ * too, except tagged values at fields that the engine reads as a text, a
+ * natural number, a boolean or a sequence, and the parser differences below. Accepted tagged examples
  * include `!!int "5"` and `!!seq [1]`.
  *
  * The parser differences include a `%YAML 1.1` directive and a float rule key.

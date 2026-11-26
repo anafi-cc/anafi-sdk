@@ -33,7 +33,7 @@ function buildTransferLog(token: Hex, from: Hex, to: Hex, amount: bigint): Trans
 const PAYMENT: Erc20PaymentTransfer = { token: USDC, from: PAYER, to: PAYEE, amount: 10_000_000n };
 
 describe("ERC-20 payment calldata", () => {
-  /** The transfer calldata equals the bytes that `core/client` builds. */
+  /** The transfer calldata equals the bytes that the Rust client builds. */
   it("buildErc20TransferCalldata reproduces erc20TransferCall", () => {
     const vector = vectors.erc20TransferCall;
     expect(buildErc20TransferCalldata(vector.to as Hex, BigInt(vector.amount))).toBe(vector.expected);

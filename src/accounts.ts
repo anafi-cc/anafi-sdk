@@ -4,14 +4,14 @@ import type { Hex } from "./types";
 /**
  * The account surface of the backend's API: which accounts an EOA might use.
  *
- * The wire shapes mirror `core/client/src/api.rs`'s account types. Discovery
+ * The wire shapes mirror the backend's Rust account types. Discovery
  * is **advisory** — a suggestion authorizes nothing, and every action on one
  * of the addresses it names is authorized by that account's own signers — which
  * is the whole reason it can aggregate a vendor index beside its own
  * derivations.
  */
 
-/** Which delegation leg an account serves — `core/common`'s `AccountKind`. */
+/** Which delegation leg an account serves — the Rust type of the same name. */
 export type AccountKind = "safe_module" | "erc20_allow";
 
 /** Where a discovery suggestion came from. Advisory provenance, not
@@ -22,7 +22,7 @@ export type AccountSuggestionSource = "predicted_safe" | "safe_transaction_servi
 /** Whether a response lists everything the deployment would have offered, and
  * what stopped it when it does not.
  *
- * The values `core/client/src/api.rs` serialises, and only those. A consumer
+ * The values the backend serialises, and only those. A consumer
  * holds {@link DiscoveryCompletenessRead}, which also covers anything else the
  * wire carried. */
 export type DiscoveryCompleteness =
@@ -107,8 +107,8 @@ const SERIALISED_SUGGESTION_SOURCES: readonly AccountSuggestionSource[] = [
 /**
  * The most rows of a discovery body this package reads.
  *
- * The bound is above the backend's candidate cap, `MAX_DISCOVERED_ACCOUNTS` in
- * `core/backend/src/routes/accounts.rs`, and limits the work a consumer does to
+ * The bound is above the candidate cap of the backend's discovery route,
+ * and limits the work a consumer does to
  * render the rows. {@link readAccountSuggestions} cuts a longer list to this
  * length, and {@link discoverAccounts} then reports
  * {@link UNRECOGNIZED_COMPLETENESS}.

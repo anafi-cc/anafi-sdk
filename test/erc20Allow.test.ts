@@ -75,19 +75,19 @@ function buildDelegation(tokens: Erc20AllowDelegation["tokens"], blocked = false
 }
 
 describe("ERC20Allow calldata", () => {
-  /** The approval calldata equals the bytes that `core/client` builds. */
+  /** The approval calldata equals the bytes that the Rust client builds. */
   it("buildErc20ApproveCalldata reproduces erc20ApproveCall", () => {
     const vector = vectors.erc20ApproveCall;
     expect(buildErc20ApproveCalldata(vector.spender as Hex, BigInt(vector.amount))).toBe(vector.expected);
   });
 
-  /** The block-switch calldata equals the bytes that `core/client` builds. */
+  /** The block-switch calldata equals the bytes that the Rust client builds. */
   it("buildErc20AllowSetBlockedCalldata reproduces erc20AllowSetBlockedCall", () => {
     const vector = vectors.erc20AllowSetBlockedCall;
     expect(buildErc20AllowSetBlockedCalldata(vector.blocked === "true")).toBe(vector.expected);
   });
 
-  /** The caps calldata of 2 entries, in the vector order, equals the bytes that `core/client` builds. */
+  /** The caps calldata of 2 entries, in the vector order, equals the bytes that the Rust client builds. */
   it("buildErc20AllowSetCapsCalldata reproduces erc20AllowSetCapsCall", () => {
     const vector = vectors.erc20AllowSetCapsCall;
     expect(
@@ -98,13 +98,13 @@ describe("ERC20Allow calldata", () => {
     ).toBe(vector.expected);
   });
 
-  /** The cap-clear calldata equals the bytes that `core/client` builds. */
+  /** The cap-clear calldata equals the bytes that the Rust client builds. */
   it("buildErc20AllowClearCapsCalldata reproduces erc20AllowClearCapsCall", () => {
     const vector = vectors.erc20AllowClearCapsCall;
     expect(buildErc20AllowClearCapsCalldata([vector.token0 as Hex, vector.token1 as Hex])).toBe(vector.expected);
   });
 
-  /** The plain commit goes from the owner to the DSL registry with the calldata that `core/client` builds. */
+  /** The plain commit goes from the owner to the DSL registry with the calldata that the Rust client builds. */
   it("buildErc20AllowCommitTransaction reproduces erc20AllowCommitTransaction", () => {
     const vector = vectors.erc20AllowCommitTransaction;
     expect(

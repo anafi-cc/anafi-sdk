@@ -7,7 +7,7 @@
  * and reuses the pair while the backend accepts its session window. The route
  * returns text only.
  *
- * A deployment with no `dsl_generation:` section serves no such route, and
+ * A deployment with no DSL-generation section in its configuration serves no such route, and
  * every call then answers 404 — which {@link GenerateDslError} reports as
  * `unavailable`, a state distinct from a generation that was tried and failed.
  */
@@ -102,7 +102,7 @@ export interface GenerateDslRequest {
  * omits `Expiration Time`. The backend derives expiry from `Issued At` and its
  * configured session window.
  *
- * `domain` must equal the backend's configured `siwe_domain`, which is the
+ * `domain` must equal the SIWE domain in the backend's configuration, which is the
  * host of the page that asks for the signature. `chainId` identifies the
  * chain that the backend serves.
  */

@@ -2,7 +2,7 @@
  * The `AnafiDslRegistry.commitDsl` calldata that lands a staged document
  * under the engine's attestation. The call is the registry's own, so every
  * leg builds it here: the account kind only decides how the call reaches the
- * registry. Byte-identical to its twin in `core/client/src/dsl_commit.rs`.
+ * registry. Byte-identical to its twin in the Rust client.
  */
 import { encodeFunctionData } from "viem";
 import { ANAFI_DSL_REGISTRY_ABI } from "./abi";

@@ -826,7 +826,7 @@ const REQUEST_TIMEOUT_MS = 180_000;
 const ENGINE_HEALTH_TIMEOUT_MS = 10_000;
 /**
  * How long an email-code sign-in's `Expiration Time` lies after its `Issued At`: the engine's
- * replay guard accepts a sign-in for `anafi_common::REQUEST_TTL_SECS` (300 s) after
+ * replay guard accepts a sign-in for the request lifetime of the Rust implementation (300 s) after
  * `Issued At`, so a later expiry would promise a window the engine refuses anyway.
  */
 const SIWE_REQUEST_TTL_MS = 300_000;
@@ -871,7 +871,7 @@ const SELF_FUNDED_REVOKE_HINT =
 /**
  * The topic of Safe's `ExecutionFailure(bytes32,uint256)`. A Safe emits it
  * when its inner call fails under a nonzero `safeTxGas` or `gasPrice`. The
- * backend's relay and `core/admin-cli` read the same event.
+ * backend's relay and the admin command-line tool read the same event.
  */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
 

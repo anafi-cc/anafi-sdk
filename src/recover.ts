@@ -11,7 +11,7 @@ export type RecoveredDslStatus = "active" | "retired";
 
 /**
  * The one DSL a read-back returns for a wallet, and which state it is in
- * (`core/common/src/recover.rs`'s `RecoveredDsl`).
+ * (the engine's Rust type of the same name).
  *
  * A recovered DSL always has one document and exactly one status.
  */
@@ -33,7 +33,7 @@ export interface RecoveredDsl {
 
 /**
  * Where an account stands in the engine's tenant lifecycle
- * (`core/common/src/tenant_status.rs`'s `TenantLifecycle`): `"none"` — no
+ * (the engine's Rust type of the same name): `"none"` — no
  * commit has admitted it; `"active"` — the delegation is servable through the
  * adapter the last admitted commit named, whether or not a document is
  * running; `"parked"` — the tenancy stopped, and {@link TenantStatus.reason}
@@ -42,8 +42,8 @@ export interface RecoveredDsl {
 export type TenantLifecycle = "none" | "active" | "parked";
 
 /**
- * Why a tenant was parked (`core/common/src/tenant_status.rs`'s
- * `ParkedReason`). The Safe leg's reasons: a later commit the engine refused,
+ * Why a tenant was parked (the engine's Rust type of the same
+ * name). The Safe leg's reasons: a later commit the engine refused,
  * the adapter delisted by the registry, the module disabled at the account's
  * own door, the module that an executor found off and the engine's own read
  * confirmed off, or a committed document that an engine update can no longer
@@ -66,7 +66,7 @@ export type ParkedReason =
 
 /**
  * One account's tenant lifecycle as the engine reports it
- * (`core/common/src/tenant_status.rs`'s `TenantStatus`). The first four fields
+ * (the engine's Rust type of the same name). The first four fields
  * are always present on the wire, `null` where they do not apply;
  * `parked_token` is present only when one token caused a park. The field order
  * below is Rust's declaration order — see {@link recoverResponseDigest}.
@@ -92,8 +92,8 @@ export interface TenantStatus {
 
 /**
  * What `POST /user/recover` reads back for a wallet — the engine's own copy of
- * the state the chain only carries hashes of (`core/common/src/recover.rs`'s
- * `RecoveredUserState`).
+ * the state the chain only carries hashes of (the engine's Rust type of the
+ * same name).
  *
  * Snake_case on the wire: this type carries no serde rename, unlike every
  * camelCase body the backend defines, so these names are Rust's. The field
@@ -130,8 +130,8 @@ export interface RecoveredUserState {
 }
 
 /** The engine's reply as it comes off the confidential channel: the state plus
- * the engine's own signature over it (`core/common/src/recover.rs`'s
- * `RecoverPlaintextResponse`). */
+ * the engine's own signature over it (the engine's Rust type of the recover
+ * reply). */
 export interface RecoverResponsePayload {
   state: RecoveredUserState;
   /** 65-byte `r‖s‖v` over {@link recoverResponseDigest}, `0x` hex. */
@@ -245,8 +245,8 @@ function canonicalDslJson(dsl: RecoveredDsl): string {
 
 /**
  * `keccak256(nonce ‖ serde_json::to_vec(state))` — the digest the engine signs
- * a `/user/recover` reply under (`core/engine/src/sign.rs`'s
- * `compute_recover_response_digest`), rebuilt here so a caller can check it.
+ * a `/user/recover` reply under (the engine's digest of a recover reply),
+ * rebuilt here so a caller can check it.
  *
  * The `nonce` is the request's own SIWE nonce, and binding it is what stops a
  * reply to an earlier prompt being presented as the answer to this one.
@@ -254,8 +254,8 @@ function canonicalDslJson(dsl: RecoveredDsl): string {
  * **The encoding is a wire contract.** Anything that changes how the state
  * renders changes the digest and breaks verification for every deployed peer,
  * so both this function and its Rust original are frozen against the same
- * literal pair (see `test/recover.test.ts` and that Rust module's own
- * `recover_digest_is_pinned_against_its_canonical_encoding`).
+ * literal pair (see `test/recover.test.ts` and the unit test of that Rust
+ * module).
  */
 export function recoverResponseDigest(nonce: string, state: RecoveredUserState): Hex {
   return keccak256(stringToHex(nonce + canonicalStateJson(state)));

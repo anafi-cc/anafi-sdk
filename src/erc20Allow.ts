@@ -6,7 +6,7 @@
  * transaction that the address sends itself: the approval goes to the token,
  * the block switch and the caps go to `AnafiDelegationAdapterERC20Allow`, and
  * the commit goes to the DSL registry. Each calldata builder is byte-identical
- * to its twin in `core/client/src/erc20_allow.rs`.
+ * to its twin in the Rust client.
  *
  * The delegation of one account is its block switch, and the allowance and
  * the cap of each token, all read at one block. {@link erc20AllowNotLiveReason}
@@ -37,7 +37,7 @@ import {
 } from "./erc20Payment";
 import type { Erc20Token, Hex, OnChainDsl, RoutingToken } from "./types";
 
-/** The allowance that the dapp asks the owner to approve: `approve(adapter, max)`. */
+/** The allowance that the Anafi dapp asks the owner to approve: `approve(adapter, max)`. */
 export const ERC20_ALLOW_UNLIMITED_ALLOWANCE: bigint = maxUint256;
 
 /**
@@ -352,7 +352,7 @@ export function erc20AllowNotLiveReason(
  * of this kind whose actions spend `tokens.spentTokens`
  * (`documentActionTokens`): each send token and each exchange input token in
  * document order, then the fee token when no action spends it. The stage and
- * the webapp's live check both read tokens(D) here.
+ * the live check of the Anafi dapp both read tokens(D) here.
  */
 export function erc20AllowDocumentTokenSymbols(tokens: {
   feeToken: RoutingToken | null;

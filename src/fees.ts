@@ -10,7 +10,7 @@ export interface WalletSponsorship {
   sponsored: boolean;
 }
 
-/** The least fee that one leg in `token` pays, in the token's raw units: `core/client`'s `TokenFeeFloor`, the wire form of `core/common`'s `TokenFeeFloor`. */
+/** The least fee that one leg in `token` pays, in the token's raw units: the backend's wire form of the Rust type of the same name. */
 export interface TokenFeeFloor {
   token: RoutingToken;
   /** The token contract, or the zero address for the native coin. */

@@ -7,7 +7,7 @@ const SAFE = `0x${"aa".repeat(20)}` as Hex;
 const SAFE_NONCE_ABI = parseAbi(["function nonce() view returns (uint256)", "error NotOwner()"]);
 const PINNED_BLOCK = 15n;
 const NONCE_ANSWER = encodeFunctionResult({ abi: SAFE_NONCE_ABI, functionName: "nonce", result: 7n });
-/** How the providers the dapp uses answer a call above their head. */
+/** How the providers the Anafi dapp uses answer a call above their head. */
 const BEHIND_NODE_ERROR = { code: -32000, message: "unsupported block number" };
 
 /**

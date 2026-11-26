@@ -21,7 +21,7 @@ const PARAMS: PayReceiptEmailParams = {
   mode: "monthly",
 };
 
-/** The request body of `PARAMS`, as `core/client/tests/unit/api.rs` freezes `PayReceiptEmailRequest`. */
+/** The request body of `PARAMS`, copied from the Rust unit test that freezes the backend's pay receipt request. */
 const PARAMS_WIRE_BODY = {
   email: " Payer@Example.Test ",
   txHash: `0x${"ab".repeat(32)}`,

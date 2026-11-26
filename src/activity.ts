@@ -3,7 +3,7 @@ import { DECIMAL_INTEGER } from "./decimalInteger";
 import type { Hex, RoutingToken } from "./types";
 
 /**
- * `core/common/src/outbox_task.rs::OutboxTaskStatus`'s wire spellings.
+ * The wire spellings of the engine's Rust type of the same name.
  */
 export type OutboxTaskStatus =
   | "queued"
@@ -15,7 +15,7 @@ export type OutboxTaskStatus =
   | "superseded";
 
 /**
- * `core/common/src/outbox_task.rs::OutboxTaskWaitReason`'s wire spellings.
+ * The wire spellings of the engine's Rust type of the same name.
  */
 export type OutboxTaskWaitReason =
   | "insufficient_funds"
@@ -31,7 +31,7 @@ export type OutboxTaskWaitReason =
   | "account_blocked";
 
 /**
- * `core/common/src/outbox_task.rs::RedemptionFailureReason`'s wire spellings.
+ * The wire spellings of the engine's Rust type of the same name.
  */
 export type RedemptionFailureReason =
   | "insufficient_funds"
@@ -44,10 +44,10 @@ export type RedemptionFailureReason =
   | "other";
 
 /**
- * One row of a wallet's redemption activity, exactly
- * `core/client/src/api.rs::ActivityItem`'s `camelCase` wire shape.
+ * One row of a wallet's redemption activity, exactly the `camelCase` wire
+ * shape of the backend's Rust type of the same name.
  *
- * Identity and task status only. The engine's `OutboxAction` behind the row is
+ * Identity and task status only. The engine's action of the task behind the row is
  * not served and must not be added here. The route is unauthenticated, so
  * anything on this type is readable by anyone who names a wallet address.
  * The engine's own outbox sequence is held back for the same reason: it runs
@@ -64,8 +64,7 @@ export interface ActivityItem {
    * identity of the row. It stays the same for as long as the engine retains
    * the task and the backend keeps its key. It is unique per task within a
    * wallet, and it carries nothing about any other wallet or the platform.
-   * The backend computes it: see `core/backend/src/redemption_id.rs` and the
-   * activity route in `core/backend/AGENTS.md`.
+   * The backend computes it.
    */
   redemptionId: Hex;
   /** The task status that the engine holds. */
@@ -97,7 +96,7 @@ export interface ActivityItem {
   fee?: ActivityFeeLeg[] | null;
 }
 
-/** One fee leg of a landed task, in the `camelCase` wire shape of `core/client/src/api.rs::ActivityFeeLeg`. */
+/** One fee leg of a landed task, in the `camelCase` wire shape of the backend's Rust type of the same name. */
 export interface ActivityFeeLeg {
   /**
    * The token's symbol, or `null` for a contract that this network's token

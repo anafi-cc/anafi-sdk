@@ -1,6 +1,6 @@
 /**
  * Split a multi-rule DSL document into its per-rule slices, and put it back
- * together — the seam that lets each webapp tab own ONE rule while the wallet
+ * together — the seam that lets each tab of the Anafi dapp own ONE rule while the wallet
  * commits ONE document.
  *
  * Both halves use the normal layout in `normalLayout.ts`. A document accepted
@@ -15,7 +15,7 @@
  * top-level keys above `rules` — `variables:`, `global:`) and
  * the **trailer** (the top-level keys after it, e.g. `agent_envelope:`). Both
  * are carried as normal text. Comments do not survive: the normal layout has
- * none, and the dapp never writes one.
+ * none, and the Anafi dapp never writes one.
  *
  * Whether a document has any rules is {@link documentHasNoRules}'s question,
  * never a split's.
@@ -111,7 +111,7 @@ export function assembleDocument(doc: SplitDocument): string {
  * with or without a final newline, with a trailing comment, followed by blank
  * lines).
  *
- * It follows `core/dsl/src/build.rs`: the top level must be a mapping; a
+ * It follows the DSL's Rust build: the top level must be a mapping; a
  * `rules` key must hold a mapping, and an empty one means zero rules; a missing
  * `rules` means zero rules only beside an `agent_envelope`, the one other key
  * that makes a document valid. Anything else — text that does not parse, a
