@@ -1,4 +1,4 @@
-# @anafi/sdk
+# @anafi-cc/sdk
 
 The shared TypeScript client communicates with an Anafi backend and engine from a browser. It is the wire layer that `frontend/webapp` uses. See `frontend/AGENTS.md` under "Shared code." The generated vectors cover the adapter-bound stage frame and `commitDsl` calldata, Safe adapter calls and owner digest, the ERC20Allow leg's `approve`, `setBlocked`, `setCaps` and `clearCaps` calldata and its commit transaction, DSL commitment, and chain-scoped seal tag. Notification-email encodings use copied Rust literals. The tests check generated ciphertext shape. They compare generated encapsulated keys for randomness. They check decryption against the captured ciphertext vector. See "Cross-language test vectors."
 

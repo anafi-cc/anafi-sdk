@@ -1,8 +1,11 @@
 {
-  "name": "@anafi/sdk",
+  "name": "@anafi-cc/sdk",
   "version": "0.1.0",
-  "private": true,
-  "license": "UNLICENSED",
+  "description": "TypeScript client for Anafi: DSL generation, sealing and the delegation flows of an Anafi backend and engine.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/anafi-cc/anafi-sdk.git" },
+  "homepage": "https://github.com/anafi-cc/anafi-sdk#readme",
+  "bugs": { "url": "https://github.com/anafi-cc/anafi-sdk/issues" },
   "type": "module",
   "engines": { "node": ">=20" },
   "main": "./dist/index.cjs",
@@ -10,6 +13,7 @@
   "types": "./dist/index.d.ts",
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" } },
   "files": ["dist"],
+  "publishConfig": { "access": "public", "provenance": true },
   "scripts": {
     "build": "tsup",
     "prepare": "tsup",

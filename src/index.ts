@@ -1,5 +1,5 @@
 /**
- * `@anafi/sdk` public surface — the barrel this package's exports field uses.
+ * `@anafi-cc/sdk` public surface — the barrel this package's exports field uses.
  *
  * It exposes the supported public SDK surface.
  *
