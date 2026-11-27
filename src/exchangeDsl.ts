@@ -219,8 +219,8 @@ export function dcaScheduleParts(
 /**
  * The `time_of_day` one cadence anchors on: the first execution's own
  * `"HH:MM"` for daily, weekly and monthly, and the wildcard `"*:MM"` for
- * hourly — the same minute past every local hour, which is the second of the
- * three forms the DSL's time-of-day grammar accepts.
+ * hourly — the same minute past every local hour, a form that the DSL's
+ * time-of-day grammar accepts.
  *
  * Hourly reads its minute off the chosen first execution: a run starting at
  * 12:45 fires at :45 of every hour. `null` while the start is not readable in
@@ -316,7 +316,7 @@ const DCA_ONCE_READ_TIMEZONE = "UTC";
  *
  * The cadence is the `calendar` trigger's own shape. The day filter separates
  * the cadences: any other `day_of_week` list is weekly, a `day_of_month`
- * list is monthly, the full seven-day list ({@link DCA_EVERY_DAY_LINE}) is
+ * list is monthly, the list of every day ({@link DCA_EVERY_DAY_LINE}) is
  * hourly or daily. `time_of_day` then separates hourly from daily — a
  * wildcard hour (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless
  * calendar is not read: the DSL itself refuses one, so no builder emits it.
