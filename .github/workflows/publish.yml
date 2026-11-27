@@ -1,10 +1,14 @@
 # Publishes the version of package.json to npm as @anafi-cc/sdk, with a
 # provenance attestation. A push of a tag `v*` starts it, and so does a manual
 # run on a tag ref. The tag must be `v` followed by the version of
-# package.json. When npm already holds the version from the tagged commit,
-# with an attestation, the run publishes nothing. Each successful run moves
-# the `latest` dist-tag up to the highest release number that it reads, and
-# never down, so a second run of a tag also repairs `latest`.
+# package.json. The intended `latest` is the highest release tag `vX.Y.Z` of
+# this repository: each release gets its tag before its publish, and the
+# source repository refuses a release number that is not above every tag. A
+# new publish uses the dist-tag `latest` only for that version, and
+# `backfill` otherwise. When npm already holds the version from the tagged
+# commit, with an attestation, the run publishes nothing and puts `latest`
+# on the highest tag when npm holds it, so a second run of a tag repairs
+# `latest`. No registry read decides `latest`.
 name: publish
 run-name: publish ${{ github.ref_name }}
 
@@ -13,12 +17,11 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
-# One run at a time for the package, so that 2 runs never read the same
-# `latest` and publish against it. GitHub keeps at most one pending run in a
-# group, and a newer run replaces it. A replaced tag run publishes nothing.
-# The release commands of the source repository (`release` and
-# `sdk-publish`) read npm and start this workflow again when the version is
-# missing.
+# One run at a time for the package, so that 2 runs never write a dist-tag
+# at the same time. GitHub keeps at most one pending run in a group, and a
+# newer run replaces it. A replaced tag run publishes nothing. The release
+# commands of the source repository (`release` and `sdk-publish`) start this
+# workflow for each release and wait for its run.
 concurrency:
   group: publish-anafi-cc-sdk
   cancel-in-progress: false
@@ -37,8 +40,12 @@ jobs:
     env:
       PACKAGE: "@anafi-cc/sdk"
     steps:
+      # The full history with each tag, for the highest release tag.
       - name: checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       # No `registry-url`: with it, setup-node writes an `.npmrc` with an auth
       # token line, and npm can then use that token instead of trusted
@@ -61,6 +68,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
           if [ "$REF_TYPE" != tag ]; then
             echo "::error::publish runs only on a tag ref; this run is on the $REF_TYPE $REF_NAME"
             exit 1
@@ -70,7 +78,18 @@ jobs:
             echo "::error::the tag $REF_NAME is not v$version, the version of package.json"
             exit 1
           fi
+          # The highest tag vX.Y.Z, without the `v`. A tag that is not
+          # X.Y.Z does not count. `sort -V` compares each numeric field as a
+          # string of digits, with no limit of a machine integer.
+          tags=$(git tag -l 'v*')
+          highest_tag=$({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || true; } | sed 's/^v//' | sort -V | tail -n 1)
+          if [ -z "$highest_tag" ]; then
+            echo "::error::found no release tag vX.Y.Z in this repository"
+            exit 1
+          fi
+          echo "the highest release tag is v$highest_tag"
           echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "highest_tag=$highest_tag" >>"$GITHUB_OUTPUT"
 
       # `npm view` fails with the code E404 when npm holds no such package or
       # no such version. With `--json`, it prints that code on stdout.
@@ -121,47 +140,6 @@ jobs:
         if: steps.npm_version.outputs.published != 'true'
         run: npm run build
 
-      # The dist-tag is `latest` when npm has no `latest` or when this version
-      # is above it, and `backfill` otherwise, so that an older release never
-      # replaces `latest`.
-      - name: choose the dist-tag
-        id: dist_tag
-        if: steps.npm_version.outputs.published != 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          if latest_json=$(npm view "$PACKAGE" dist-tags.latest --json 2>"$RUNNER_TEMP/npm-view.err"); then
-            latest=$(jq -r '. // empty' <<<"$latest_json")
-          elif [ "$(jq -r '.error.code? // empty' <<<"$latest_json" 2>/dev/null)" = E404 ]; then
-            latest=
-          else
-            cat "$RUNNER_TEMP/npm-view.err" >&2
-            echo "::error::could not read the latest dist-tag of $PACKAGE from npm"
-            exit 1
-          fi
-          release_number='^[0-9]+\.[0-9]+\.[0-9]+$'
-          for number in "$VERSION" ${latest:+"$latest"}; do
-            if ! [[ $number =~ $release_number ]]; then
-              echo "::error::$number is not a release number X.Y.Z"
-              exit 1
-            fi
-          done
-          if [ -z "$latest" ]; then
-            dist_tag=latest
-          else
-            # `sort -V` compares each numeric field of the 2 numbers as a
-            # string of digits, with no limit of a machine integer.
-            highest=$(printf '%s\n%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)
-            if [ "$VERSION" != "$latest" ] && [ "$highest" = "$VERSION" ]; then
-              dist_tag=latest
-            else
-              dist_tag=backfill
-            fi
-          fi
-          echo "the latest dist-tag is '${latest}'; $PACKAGE@$VERSION gets the dist-tag $dist_tag"
-          echo "dist_tag=$dist_tag" >>"$GITHUB_OUTPUT"
-
       # Without an NPM_TOKEN secret, the step writes no auth line, and npm uses
       # trusted publishing through the OIDC token for `npm publish` and
       # `npm dist-tag`. The token path exists only to publish the first
@@ -183,93 +161,88 @@ jobs:
             echo "npm uses trusted publishing"
           fi
 
+      # The dist-tag is `latest` exactly when this version is the highest
+      # release tag, and `backfill` otherwise, so an older release never
+      # replaces `latest`. A new publish needs no later write of a dist-tag.
       - name: publish
         if: steps.npm_version.outputs.published != 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          DIST_TAG: ${{ steps.dist_tag.outputs.dist_tag }}
-        run: npm publish --provenance --access public --tag "$DIST_TAG"
+          VERSION: ${{ steps.version.outputs.version }}
+          HIGHEST_TAG: ${{ steps.version.outputs.highest_tag }}
+        run: |
+          set -euo pipefail
+          dist_tag=backfill
+          if [ "$VERSION" = "$HIGHEST_TAG" ]; then dist_tag=latest; fi
+          echo "the highest release tag is v$HIGHEST_TAG; $PACKAGE@$VERSION gets the dist-tag $dist_tag"
+          npm publish --provenance --access public --tag "$dist_tag"
 
-      # Runs after a new publish and after the check of a version that npm
-      # already holds. It moves `latest` only up, to the highest release
-      # number of: the versions on npm, the version of this tag, and the
-      # current `latest`. The version of this tag counts and `latest` never
-      # moves down, because the registry can answer with a document that is
-      # some minutes old.
+      # Runs only when npm held the version before this run. The one version
+      # that it may write to `latest` is the highest release tag. When npm
+      # does not hold that version yet (E404), the step writes nothing: the
+      # publish of that version sets `latest`. Each other failed read fails
+      # the run.
       #
-      # The step reads the package document of the registry API,
-      # `GET /<name>` with the `/` of the scoped name as `%2F`: its
-      # `versions` object and its `dist-tags` come from one read. It does not
-      # use `npm view <name> versions`, which first resolves the `latest`
-      # tag and answers nothing when `latest` is absent. A document that is
-      # not visible (HTTP 404) gives no facts, so the step writes nothing.
-      #
-      # Directly before the write, the step reads the tags again with
-      # `npm dist-tag ls`, from the dist-tags endpoint
-      # `/-/package/<name>/dist-tags`, which prints one `<tag>: <version>`
-      # line for each tag. When that `latest` is an X.Y.Z at or above the
-      # target, the step writes nothing. A `latest` that is not X.Y.Z, such
-      # as a prerelease, is replaced: this workflow publishes only X.Y.Z.
+      # The current `latest` comes from `npm dist-tag ls`, which reads the
+      # dist-tags endpoint `/-/package/<name>/dist-tags` and prints one
+      # `<tag>: <version>` line for each tag. A failed read fails the run:
+      # npm does not let anyone remove `latest`, so a package that exists has
+      # one. The step writes only when `latest` is not the highest tag, and
+      # it reads the endpoint again directly before the write.
       #
       # With trusted publishing, `npm dist-tag add` needs the permission
       # "Allow npm dist-tag" on the trusted publisher of this workflow; it is
       # off by default.
-      - name: put latest on the highest release number
+      - name: repair latest
+        if: steps.npm_version.outputs.published == 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
+          HIGHEST_TAG: ${{ steps.version.outputs.highest_tag }}
         run: |
           set -euo pipefail
-          document=$RUNNER_TEMP/package-document.json
-          url="https://registry.npmjs.org/${PACKAGE/\//%2F}"
-          if ! status=$(curl -sS -o "$document" -w '%{http_code}' "$url"); then
-            echo "::error::could not read $url"
-            exit 1
-          fi
-          case "$status" in
-            200) ;;
-            404)
-              echo "npm does not show the document of $PACKAGE yet: the publish of this run set its own dist-tag, or the registry lags. A later run repairs latest."
-              exit 0
-              ;;
-            *)
-              echo "::error::$url answered HTTP $status"
+          shopt -s inherit_errexit
+          if highest_json=$(npm view "$PACKAGE@$HIGHEST_TAG" version --json 2>"$RUNNER_TEMP/npm-view.err"); then
+            if [ "$(jq -r '. // empty' <<<"$highest_json")" != "$HIGHEST_TAG" ]; then
+              echo "::error::npm answered the read of $PACKAGE@$HIGHEST_TAG with '$highest_json'"
               exit 1
-              ;;
-          esac
-          versions=$(jq -r '.versions // {} | keys[]' "$document")
-          latest=$(jq -r '."dist-tags".latest // empty' "$document")
-          release_number='^[0-9]+\.[0-9]+\.[0-9]+$'
-          candidates=$(printf '%s\n' "$versions" "$VERSION" "$latest")
-          # `sort -V` compares each numeric field as a string of digits, with
-          # no limit of a machine integer. A number that is not X.Y.Z does
-          # not count.
-          target=$({ grep -E "$release_number" <<<"$candidates" || true; } | sort -V | tail -n 1)
-          if [ -z "$target" ]; then
-            echo "::error::found no release number X.Y.Z of $PACKAGE"
+            fi
+          elif [ "$(jq -r '.error.code? // empty' <<<"$highest_json" 2>/dev/null)" = E404 ]; then
+            echo "npm does not hold $PACKAGE@$HIGHEST_TAG, the highest release tag, yet; its publish sets latest"
+            exit 0
+          else
+            cat "$RUNNER_TEMP/npm-view.err" >&2
+            echo "::error::could not read $PACKAGE@$HIGHEST_TAG from npm"
             exit 1
           fi
-          if [ "$latest" = "$target" ]; then
-            echo "the latest dist-tag is $target, the highest release number"
-            exit 0
-          fi
-          if ! tags=$(npm dist-tag ls "$PACKAGE"); then
+          # Prints the `latest` of the dist-tags endpoint. Fails, with the
+          # error of npm, when the read fails.
+          read_latest_dist_tag() {
+            local tags line
+            tags=$(npm dist-tag ls "$PACKAGE") || return 1
+            while IFS= read -r line; do
+              case "$line" in
+                "latest: "*) printf '%s\n' "${line#"latest: "}" ;;
+              esac
+            done <<<"$tags"
+          }
+          if ! latest=$(read_latest_dist_tag); then
             echo "::error::could not read the dist-tags of $PACKAGE"
             exit 1
           fi
-          current=
-          while IFS= read -r line; do
-            case "$line" in
-              "latest: "*) current=${line#"latest: "} ;;
-            esac
-          done <<<"$tags"
-          if [[ $current =~ $release_number ]] &&
-            [ "$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -n 1)" = "$current" ]; then
-            echo "the dist-tags endpoint shows latest $current, at or above $target; no change"
+          if [ "$latest" = "$HIGHEST_TAG" ]; then
+            echo "the latest dist-tag is $HIGHEST_TAG, the highest release tag"
             exit 0
           fi
-          echo "move the latest dist-tag from '${current}' up to $target"
-          if ! npm dist-tag add "$PACKAGE@$target" latest; then
-            echo "::error::could not move the latest dist-tag of $PACKAGE to $target. With trusted publishing, the trusted publisher of this workflow needs \"Allow npm dist-tag\" on npm."
+          if ! current=$(read_latest_dist_tag); then
+            echo "::error::could not read the dist-tags of $PACKAGE again before the write"
+            exit 1
+          fi
+          if [ "$current" = "$HIGHEST_TAG" ]; then
+            echo "the dist-tags endpoint now shows latest $HIGHEST_TAG; no change"
+            exit 0
+          fi
+          echo "move the latest dist-tag from '${current}' to $HIGHEST_TAG, the highest release tag"
+          if ! npm dist-tag add "$PACKAGE@$HIGHEST_TAG" latest; then
+            echo "::error::could not move the latest dist-tag of $PACKAGE to $HIGHEST_TAG. With trusted publishing, the trusted publisher of this workflow needs \"Allow npm dist-tag\" on npm."
             exit 1
           fi
