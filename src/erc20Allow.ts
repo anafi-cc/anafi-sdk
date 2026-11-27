@@ -351,8 +351,7 @@ export function erc20AllowNotLiveReason(
  * The symbols of tokens(D), the tokens that the engine pulls for a document
  * of this kind whose actions spend `tokens.spentTokens`
  * (`documentActionTokens`): each send token and each exchange input token in
- * document order, then the fee token when no action spends it. The stage and
- * the live check of the Anafi dapp both read tokens(D) here.
+ * document order, then the fee token when no action spends it.
  */
 export function erc20AllowDocumentTokenSymbols(tokens: {
   feeToken: RoutingToken | null;

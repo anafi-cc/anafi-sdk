@@ -270,14 +270,10 @@ export interface RoutingRecipient {
  * When a Routing or Swap rule fires: an incoming-transfer condition or one
  * fixed instant.
  *
- * `atTime` exists because the DSL has no manual trigger — the whole trigger
- * set is `periodic`/`calendar`/`at_fixed_time`/`incoming_tx`/`outgoing_tx`/
- * `price_crossed`, which is exactly what the engine's fold
- * builds fires for — so "swap now" is
- * expressed as a one-shot `at_fixed_time` a moment in the future. The
- * timestamp is the RFC-3339 text the DSL carries verbatim (validated when
- * the DSL builds the document), not a Date or unix number, so the form
- * round-trips byte-for-byte through the emitted document.
+ * `atTime` stands for "swap now": the DSL has no manual trigger, so "swap
+ * now" is a one-shot `at_fixed_time` a moment in the future. The timestamp is
+ * the RFC-3339 text that the DSL carries verbatim, so the form round-trips
+ * byte for byte through the emitted document.
  */
 export type RoutingTrigger = RoutingCondition | { kind: "atTime"; timestamp: string };
 

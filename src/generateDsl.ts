@@ -134,10 +134,8 @@ export interface GenerateDslResponse {
 /**
  * `POST /api/dsl/generate` — turn a description into a DSL document.
  *
- * Returns text only. It deliberately cannot commit, sign or stage anything:
- * generation produces a draft, and every path to the chain still runs through
- * the same review-and-sign the user would face if they had typed it. A model
- * that could commit would be a model that could move funds.
+ * Returns the text of a draft only. The call commits, signs and stages
+ * nothing.
  */
 export async function generateDsl(
   backendUrl: string,

@@ -2,13 +2,11 @@
 # provenance attestation. A push of a tag `v*` starts it, and so does a manual
 # run on a tag ref. The tag must be `v` followed by the version of
 # package.json. The intended `latest` is the highest release tag `vX.Y.Z` of
-# this repository: each release gets its tag before its publish, and the
-# source repository refuses a release number that is not above every tag. A
-# new publish uses the dist-tag `latest` only for that version, and
-# `backfill` otherwise. When npm already holds the version from the tagged
-# commit, with an attestation, the run publishes nothing and puts `latest`
-# on the highest tag when npm holds it, so a second run of a tag repairs
-# `latest`. No registry read decides `latest`.
+# this repository. A new publish uses the dist-tag `latest` only for that
+# version, and `backfill` otherwise. When npm already holds the version from
+# the tagged commit, with an attestation, the run publishes nothing and puts
+# `latest` on the highest tag when npm holds it, so a second run of a tag
+# repairs `latest`. No registry read decides `latest`.
 name: publish
 run-name: publish ${{ github.ref_name }}
 
@@ -19,9 +17,7 @@ on:
 
 # One run at a time for the package, so that 2 runs never write a dist-tag
 # at the same time. GitHub keeps at most one pending run in a group, and a
-# newer run replaces it. A replaced tag run publishes nothing. The release
-# commands of the source repository (`release` and `sdk-publish`) start this
-# workflow for each release and wait for its run.
+# newer run replaces it. A replaced pending run publishes nothing.
 concurrency:
   group: publish-anafi-cc-sdk
   cancel-in-progress: false
@@ -47,10 +43,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # No `registry-url`: with it, setup-node writes an `.npmrc` with an auth
-      # token line, and npm can then use that token instead of trusted
-      # publishing. The step "configure the npm auth" writes an auth line only
-      # for a token.
+      # No `registry-url`, so that no `.npmrc` auth line exists that npm can
+      # use instead of trusted publishing. Only the step "configure the npm
+      # auth" writes an auth line, and only for a token.
       - name: install node
         uses: actions/setup-node@v4
         with:
@@ -79,8 +74,8 @@ jobs:
             exit 1
           fi
           # The highest tag vX.Y.Z, without the `v`. A tag that is not
-          # X.Y.Z does not count. `sort -V` compares each numeric field as a
-          # string of digits, with no limit of a machine integer.
+          # X.Y.Z does not count. Each numeric field compares by its value,
+          # at any length.
           tags=$(git tag -l 'v*')
           highest_tag=$({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || true; } | sed 's/^v//' | sort -V | tail -n 1)
           if [ -z "$highest_tag" ]; then
@@ -140,12 +135,11 @@ jobs:
         if: steps.npm_version.outputs.published != 'true'
         run: npm run build
 
-      # Without an NPM_TOKEN secret, the step writes no auth line, and npm uses
-      # trusted publishing through the OIDC token for `npm publish` and
-      # `npm dist-tag`. The token path exists only to publish the first
-      # version, because npm accepts a trusted publisher only for a package
-      # that exists. The operator procedure of the source repository removes
-      # the secret and this path after the first trusted publish.
+      # With an NPM_TOKEN secret, the step writes an auth line that reads the
+      # token. Without it, the step writes no auth line, and npm uses trusted
+      # publishing through the OIDC token for `npm publish` and `npm dist-tag`.
+      # TODO: remove the NPM_TOKEN path after the first trusted publish; npm
+      # accepts a trusted publisher only for a package that exists.
       - name: configure the npm auth
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

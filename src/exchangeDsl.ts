@@ -63,15 +63,11 @@ function asRoutingToken(symbol: string): RoutingToken | null {
  * The trigger is one of the Routing conditions — emitted as the identical
  * `incoming_tx` shape, ranges spelled by the shared {@link valueRangeText} in
  * `watchedToken` — or a one-shot `at_fixed_time`. The amount is spelled by the
- * shared {@link tokenAmountOrShareText}, exactly as a Routing payee's is, and
- * is not rewritten under any trigger: a `"percent"` amount under `atTime` is
- * emitted as written and the engine refuses it
- * (a `trigger.value` without a transfer trigger) — the treatment `buildRoutingDsl` gives a
- * share under the same trigger.
- *
- * Under `anyTx` a `"percent"` amount is emitted as written: a share of
- * whichever token arrives. The engine checks that shape when it validates the
- * exchange actions of a document and when it resolves a swap.
+ * shared {@link tokenAmountOrShareText} and is not rewritten under any
+ * trigger. A `"percent"` amount is a share of `trigger.value`: under `anyTx`,
+ * a share of whichever token arrives. Under `atTime` the function emits a
+ * `"percent"` amount as written and does not refuse it, although a fixed-time
+ * trigger has no `trigger.value`.
  */
 export function buildSwapDsl(form: SwapForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
@@ -301,12 +297,6 @@ export function dcaScheduleRuleFields(schedule: DcaSchedule): DslMap {
  * A `once` rule is the same document as a Swap rule on a schedule
  * ({@link buildSwapDsl}), apart from the email's message.
  *
- * A rule committed by an *earlier* build of this form is either an
- * `at_fixed_time` list of enumerated instants or a `periodic` hourly rule on
- * the engine's own grid, neither of which {@link parseDcaDsl} reads — the card
- * falls back to its "not one this form can show" note, and the DSL editor
- * still shows the text.
- *
  * The amount is always a literal in the spent token's units: a scheduled fire
  * has no `trigger.value` for a share to be a share of.
  */
@@ -325,11 +315,11 @@ const DCA_ONCE_READ_TIMEZONE = "UTC";
  * rule's trigger lines and the lines after `actions:`, or returns `null`.
  *
  * The cadence is the `calendar` trigger's own shape. The day filter separates
- * three of the four: any other `day_of_week` list is weekly, a `day_of_month`
+ * the cadences: any other `day_of_week` list is weekly, a `day_of_month`
  * list is monthly, the full seven-day list ({@link DCA_EVERY_DAY_LINE}) is
- * hourly or daily. `time_of_day` then separates those two — a wildcard hour
- * (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless calendar is not
- * read: the DSL itself refuses one, so no builder emits it.
+ * hourly or daily. `time_of_day` then separates hourly from daily — a
+ * wildcard hour (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless
+ * calendar is not read: the DSL itself refuses one, so no builder emits it.
  *
  * `startAt` is the `start:` bound, `expiresAt` the `expiry:` one (absent means
  * no end), and the timezone rides back verbatim. It does not check that

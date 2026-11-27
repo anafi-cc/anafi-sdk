@@ -74,12 +74,17 @@ async function requestBackendJson(url: string, fetchImpl: typeof fetch, postBody
   return response.json();
 }
 
+/**
+ * Reads `value` as an address in any letter case and returns its checksummed
+ * form. Throws an `Error` that names `label` when `value` is not an address.
+ */
 function readFeeAddress(value: unknown, label: string): Hex {
   if (typeof value !== "string" || !isAddress(value, { strict: false }))
     throw new Error(`${label}: expected an address`);
   return getAddress(value);
 }
 
+/** Reads `value` as a safe integer from 0 to `max`. Throws an `Error` that names `label` for any other value. */
 function readFeeWholeNumber(value: unknown, label: string, max: number): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
     throw new Error(`${label}: expected an integer from 0 to ${max}`);
