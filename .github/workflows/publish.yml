@@ -6,7 +6,9 @@
 # version, and `backfill` otherwise. When npm already holds the version from
 # the tagged commit, with an attestation, the run publishes nothing and puts
 # `latest` on the highest tag when npm holds it, so a second run of a tag
-# repairs `latest`. No registry read decides `latest`.
+# repairs `latest`. When the publish fails because another run of the tag
+# published the version first, the run waits until npm shows the version and
+# then checks it the same way. No registry read decides `latest`.
 name: publish
 run-name: publish ${{ github.ref_name }}
 
@@ -15,9 +17,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
-# One run at a time for the package, so that 2 runs never write a dist-tag
-# at the same time. GitHub keeps at most one pending run in a group, and a
-# newer run replaces it. A replaced pending run publishes nothing.
+# One run at a time for the package, so that 2 runs, also 2 runs of one tag,
+# never publish or write a dist-tag at the same time. GitHub keeps at most
+# one pending run in a group, and a newer run replaces it. A replaced pending
+# run publishes nothing.
 concurrency:
   group: publish-anafi-cc-anafi-sdk
   cancel-in-progress: false
@@ -87,37 +90,26 @@ jobs:
           echo "highest_tag=$highest_tag" >>"$GITHUB_OUTPUT"
 
       # `npm view` fails with the code E404 when npm holds no such package or
-      # no such version. With `--json`, it prints that code on stdout.
-      - name: stop when npm already holds this version
+      # no such version. It also fails with E404 for a short time after a
+      # publish, while npm holds the version as staged. With `--json`, it
+      # prints that code on stdout.
+      - name: read whether npm holds this version
         id: npm_version
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          if git_head_json=$(npm view "$PACKAGE@$VERSION" gitHead --json 2>"$RUNNER_TEMP/npm-view.err"); then
-            :
-          elif [ "$(jq -r '.error.code? // empty' <<<"$git_head_json" 2>/dev/null)" = E404 ]; then
+          if view_json=$(npm view "$PACKAGE@$VERSION" gitHead --json 2>"$RUNNER_TEMP/npm-view.err"); then
+            echo "npm holds $PACKAGE@$VERSION; this run checks it and publishes nothing"
+            echo "published=true" >>"$GITHUB_OUTPUT"
+          elif [ "$(jq -r '.error.code? // empty' <<<"$view_json" 2>/dev/null)" = E404 ]; then
             echo "npm holds no $PACKAGE@$VERSION; this run publishes it"
             echo "published=false" >>"$GITHUB_OUTPUT"
-            exit 0
           else
             cat "$RUNNER_TEMP/npm-view.err" >&2
             echo "::error::could not read $PACKAGE@$VERSION from npm"
             exit 1
           fi
-          git_head=$(jq -r '. // empty' <<<"$git_head_json")
-          if ! attestations_json=$(npm view "$PACKAGE@$VERSION" dist.attestations --json); then
-            echo "::error::could not read the attestations of $PACKAGE@$VERSION from npm"
-            exit 1
-          fi
-          attestations=$(jq -c '. // empty' <<<"$attestations_json")
-          if [ "$git_head" = "$GITHUB_SHA" ] && jq -e 'type == "object" and length > 0' <<<"$attestations_json" >/dev/null; then
-            echo "npm holds $PACKAGE@$VERSION from $GITHUB_SHA with a provenance attestation"
-            echo "published=true" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "::error::npm holds $PACKAGE@$VERSION with gitHead '$git_head' and attestations '$attestations'; the tag names $GITHUB_SHA, and a published version needs that gitHead and an attestation"
-          exit 1
 
       - name: install deps
         if: steps.npm_version.outputs.published != 'true'
@@ -158,18 +150,82 @@ jobs:
       # The dist-tag is `latest` exactly when this version is the highest
       # release tag, and `backfill` otherwise, so an older release never
       # replaces `latest`. A new publish needs no later write of a dist-tag.
+      #
+      # npm refuses the publish with E409 or EPUBLISHCONFLICT when it holds
+      # the version already, also as staged: another run of the tag published
+      # it after this run read E404. Then the step reads the version every
+      # PUBLISH_CONFLICT_READ_INTERVAL_SECONDS, for at most
+      # PUBLISH_CONFLICT_WAIT_SECONDS, until `npm view` shows it, and the step
+      # "check the version on npm" checks it. The step fails when the wait
+      # ends first, and at once for each other failed publish.
       - name: publish
+        id: publish
         if: steps.npm_version.outputs.published != 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           HIGHEST_TAG: ${{ steps.version.outputs.highest_tag }}
+          PUBLISH_CONFLICT_WAIT_SECONDS: "300"
+          PUBLISH_CONFLICT_READ_INTERVAL_SECONDS: "10"
         run: |
           set -euo pipefail
           dist_tag=backfill
           if [ "$VERSION" = "$HIGHEST_TAG" ]; then dist_tag=latest; fi
           echo "the highest release tag is v$HIGHEST_TAG; $PACKAGE@$VERSION gets the dist-tag $dist_tag"
-          npm publish --provenance --access public --tag "$dist_tag"
+          if npm publish --provenance --access public --tag "$dist_tag" 2>&1 | tee "$RUNNER_TEMP/npm-publish.log"; then
+            echo "publisher=this_run" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! grep -Eqw 'E409|EPUBLISHCONFLICT' "$RUNNER_TEMP/npm-publish.log"; then
+            echo "::error::npm refused the publish of $PACKAGE@$VERSION"
+            exit 1
+          fi
+          echo "npm already holds $PACKAGE@$VERSION, maybe as staged; this run waits at most $PUBLISH_CONFLICT_WAIT_SECONDS seconds until npm shows it"
+          deadline=$((SECONDS + PUBLISH_CONFLICT_WAIT_SECONDS))
+          while :; do
+            if version_json=$(npm view "$PACKAGE@$VERSION" version --json 2>"$RUNNER_TEMP/npm-view.err"); then
+              if [ "$(jq -r '. // empty' <<<"$version_json")" = "$VERSION" ]; then
+                echo "npm shows $PACKAGE@$VERSION, which another run published"
+                echo "publisher=other_run" >>"$GITHUB_OUTPUT"
+                exit 0
+              fi
+            elif [ "$(jq -r '.error.code? // empty' <<<"$version_json" 2>/dev/null)" != E404 ]; then
+              cat "$RUNNER_TEMP/npm-view.err" >&2
+              echo "::error::could not read $PACKAGE@$VERSION from npm"
+              exit 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::npm did not show $PACKAGE@$VERSION within $PUBLISH_CONFLICT_WAIT_SECONDS seconds after the publish conflict"
+              exit 1
+            fi
+            sleep "$PUBLISH_CONFLICT_READ_INTERVAL_SECONDS"
+          done
+
+      # Runs when npm held the version before this run, and when another run
+      # published it during this run. The version passes only when its
+      # gitHead is the tagged commit and it has a provenance attestation.
+      - name: check the version on npm
+        if: steps.publish.outputs.publisher != 'this_run'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! git_head_json=$(npm view "$PACKAGE@$VERSION" gitHead --json); then
+            echo "::error::could not read the gitHead of $PACKAGE@$VERSION from npm"
+            exit 1
+          fi
+          git_head=$(jq -r '. // empty' <<<"$git_head_json")
+          if ! attestations_json=$(npm view "$PACKAGE@$VERSION" dist.attestations --json); then
+            echo "::error::could not read the attestations of $PACKAGE@$VERSION from npm"
+            exit 1
+          fi
+          attestations=$(jq -c '. // empty' <<<"$attestations_json")
+          if [ "$git_head" = "$GITHUB_SHA" ] && jq -e 'type == "object" and length > 0' <<<"$attestations_json" >/dev/null; then
+            echo "npm holds $PACKAGE@$VERSION from $GITHUB_SHA with a provenance attestation"
+            exit 0
+          fi
+          echo "::error::npm holds $PACKAGE@$VERSION with gitHead '$git_head' and attestations '$attestations'; the tag names $GITHUB_SHA, and a published version needs that gitHead and an attestation"
+          exit 1
 
       # Runs only when npm held the version before this run. The one version
       # that it may write to `latest` is the highest release tag. When npm
