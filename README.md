@@ -1,5 +1,7 @@
 # @anafi-cc/anafi-sdk
 
+[![npm](https://img.shields.io/npm/v/@anafi-cc/anafi-sdk)](https://www.npmjs.com/package/@anafi-cc/anafi-sdk) [![ci](https://github.com/anafi-cc/anafi-sdk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anafi-cc/anafi-sdk/actions/workflows/ci.yml)
+
 The TypeScript client for Anafi. It generates rule documents, seals them to the engine, and drives the delegation flows of an Anafi backend.
 
 ## Install
