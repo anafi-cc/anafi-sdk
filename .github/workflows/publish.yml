@@ -1,4 +1,4 @@
-# Publishes the version of package.json to npm as @anafi-cc/sdk, with a
+# Publishes the version of package.json to npm as @anafi-cc/anafi-sdk, with a
 # provenance attestation. A push of a tag `v*` starts it, and so does a manual
 # run on a tag ref. The tag must be `v` followed by the version of
 # package.json. The intended `latest` is the highest release tag `vX.Y.Z` of
@@ -19,7 +19,7 @@ on:
 # at the same time. GitHub keeps at most one pending run in a group, and a
 # newer run replaces it. A replaced pending run publishes nothing.
 concurrency:
-  group: publish-anafi-cc-sdk
+  group: publish-anafi-cc-anafi-sdk
   cancel-in-progress: false
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PACKAGE: "@anafi-cc/sdk"
+      PACKAGE: "@anafi-cc/anafi-sdk"
     steps:
       # The full history with each tag, for the highest release tag.
       - name: checkout

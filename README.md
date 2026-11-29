@@ -1,11 +1,11 @@
-# @anafi-cc/sdk
+# @anafi-cc/anafi-sdk
 
 The TypeScript client for Anafi. It generates rule documents, seals them to the engine, and drives the delegation flows of an Anafi backend.
 
 ## Install
 
 ```sh
-npm install @anafi-cc/sdk
+npm install @anafi-cc/anafi-sdk
 ```
 
 ## Example
@@ -13,7 +13,7 @@ npm install @anafi-cc/sdk
 This example creates a client for one chain and reads the public encryption key of the engine. It uses [viem](https://viem.sh) for the chain clients. Replace each `0x<...>` value with the address of the Anafi deployment on that chain.
 
 ```ts
-import { createAnafiClient } from "@anafi-cc/sdk";
+import { createAnafiClient } from "@anafi-cc/anafi-sdk";
 import { createPublicClient, createWalletClient, custom, http, type EIP1193Provider } from "viem";
 import { xLayerTestnet } from "viem/chains";
 

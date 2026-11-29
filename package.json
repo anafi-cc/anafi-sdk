@@ -1,5 +1,5 @@
 {
-  "name": "@anafi-cc/sdk",
+  "name": "@anafi-cc/anafi-sdk",
   "version": "0.1.1",
   "description": "TypeScript client for Anafi: DSL generation, sealing and the delegation flows of an Anafi backend and engine.",
   "license": "MIT",
