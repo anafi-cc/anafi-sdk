@@ -4,12 +4,13 @@ import {
   parseBuilderDsl,
   type BuilderAction,
   type BuilderForm,
+  type BuilderPriceTrigger,
   type BuilderTransferDirection,
 } from "../src/builderDsl";
 import { buildRoutingDsl, FORM_NOTIFY_MESSAGES } from "../src/dsl";
-import { buildDcaDsl, buildSwapDsl } from "../src/exchangeDsl";
+import { buildDcaDsl, buildLimitDsl, buildSwapDsl } from "../src/exchangeDsl";
 import { readFeesMethod } from "../src/document";
-import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type Hex, type PriceTrigger } from "../src/types";
+import { PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS, type Hex } from "../src/types";
 
 const PAYEE_A = "0x1111111111111111111111111111111111111111" as Hex;
 const PAYEE_B = "0x2222222222222222222222222222222222222222" as Hex;
@@ -38,12 +39,13 @@ const SEND_40_TO_B: BuilderAction = {
 };
 
 /** The price half the reader fills in for `ETH` when a price does not fire the rule. */
-const NO_PRICE_ON_ETH: PriceTrigger = {
+const NO_PRICE_ON_ETH: BuilderPriceTrigger = {
   token: "ETH",
   direction: "above",
   priceUsd: "",
   holdSeconds: 0,
   cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+  expiresAt: "",
 };
 
 /** Any USDC fires the rule; the other halves are the placeholders the reader fills in. */
@@ -78,6 +80,7 @@ const ETH_ABOVE_5000: BuilderForm["trigger"] = {
     priceUsd: "5000",
     holdSeconds: 300,
     cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+    expiresAt: "",
   },
 };
 
@@ -235,6 +238,45 @@ describe("buildBuilderDsl", () => {
         out: USDC
 `);
   });
+
+  it("ends a price rule at its end with the rule's expiry, as a Limit order rule does", () => {
+    const swap: BuilderAction = { kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" };
+    const ending = {
+      ...ETH_ABOVE_5000,
+      // Any spelling of the instant prints as the same UTC one.
+      price: { ...ETH_ABOVE_5000.price, expiresAt: "2026-12-31T22:00:00+01:00" },
+    };
+    const yaml = buildBuilderDsl({ ...SPLIT, trigger: ending, actions: [swap] });
+    expect(yaml).toBe(`rules:
+  split:
+    trigger:
+      type: price_crossed
+      token: ETH
+      direction: above
+      price_usd: 5000
+      hold_seconds: 300
+      cooldown_seconds: 3153600000
+    actions:
+      - type: exchange
+        in: "1 ETH"
+        out: USDC
+    expiry: "2026-12-31T21:00:00.000Z"
+`);
+    expect(yaml).toBe(
+      buildLimitDsl({
+        ruleName: "split",
+        trigger: ETH_ABOVE_5000.price,
+        watchedTokenFollows: false,
+        amount: "1",
+        fromToken: "ETH",
+        toToken: "USDC",
+        expiresAt: "2026-12-31T21:00:00.000Z",
+        notifyByEmail: false,
+      }),
+    );
+    // The end is the price trigger's alone: another source emits no expiry.
+    expect(buildBuilderDsl({ ...SPLIT, trigger: { ...ending, source: "transfer" } })).not.toContain("expiry");
+  });
 });
 
 describe("parseBuilderDsl", () => {
@@ -327,9 +369,21 @@ describe("parseBuilderDsl", () => {
         ...SPLIT,
         trigger: {
           ...ETH_ABOVE_5000,
-          price: { token: "USDC.e", direction: "below", priceUsd: "0.9995", holdSeconds: 0, cooldownSeconds: 86400 },
+          price: {
+            token: "USDC.e",
+            direction: "below",
+            priceUsd: "0.9995",
+            holdSeconds: 0,
+            cooldownSeconds: 86400,
+            expiresAt: "",
+          },
         },
         actions: [SEND_60_TO_A],
+      },
+      {
+        ...SPLIT,
+        trigger: { ...ETH_ABOVE_5000, price: { ...ETH_ABOVE_5000.price, expiresAt: "2026-12-31T21:00:00.000Z" } },
+        actions: [{ kind: "swap", amount: "1", amountUnit: "ETH", toToken: "USDC" }],
       },
     ];
     for (const form of forms) {

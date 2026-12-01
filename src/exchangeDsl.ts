@@ -260,7 +260,7 @@ function dcaTrigger(form: Pick<DcaSchedule, "cadence" | "startAt" | "timezone">)
 /** `at`'s instant re-spelled through `toISOString()` — normalised UTC whatever
  * spelling it arrived in, which is what makes the re-emission check a test of
  * meaning rather than of formatting — or `""` while unreadable. */
-function normalisedInstant(at: string): string {
+export function normalisedInstant(at: string): string {
   const ms = Date.parse(at);
   return Number.isNaN(ms) ? "" : new Date(ms).toISOString();
 }

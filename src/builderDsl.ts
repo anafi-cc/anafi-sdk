@@ -14,6 +14,7 @@ import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } fr
 import {
   dcaScheduleRuleFields,
   exchangeAction,
+  normalisedInstant,
   parseDcaSchedule,
   parseExchangeAction,
   parseSingleRuleName,
@@ -73,8 +74,15 @@ export interface BuilderTrigger {
   };
   /** The schedule, as the DCA form holds it. */
   schedule: DcaSchedule;
-  /** The price level whose cross fires the rule. */
-  price: PriceTrigger;
+  /** The price level whose cross fires the rule, and the rule's end under it. */
+  price: BuilderPriceTrigger;
+}
+
+/** The price part of a Builder trigger: the `price_crossed` trigger, and
+ * the instant the rule stops, as a Limit order rule carries it. */
+export interface BuilderPriceTrigger extends PriceTrigger {
+  /** RFC-3339 instant of the rule's `expiry:`, or `""` for no end. */
+  expiresAt: string;
 }
 
 /** A block that pays one or more payees, on chain or to bank accounts. */
@@ -108,10 +116,17 @@ export interface BuilderForm {
   notifyByEmail: boolean;
 }
 
-/** The trigger map that `trigger` emits; a schedule emits only its trigger here. */
+/** The trigger map that `trigger` emits; a schedule emits only its trigger
+ * here, and a price its trigger and, with an end, the rule's `expiry`. */
 function builderTriggerMap(trigger: BuilderTrigger): DslMap {
   if (trigger.source === "schedule") return dcaScheduleRuleFields(trigger.schedule);
-  if (trigger.source === "price") return { trigger: priceCrossedTriggerMap(trigger.price) };
+  if (trigger.source === "price") {
+    const { expiresAt } = trigger.price;
+    return {
+      trigger: priceCrossedTriggerMap(trigger.price),
+      ...(expiresAt === "" ? {} : { expiry: normalisedInstant(expiresAt) }),
+    };
+  }
   const { condition, token, direction, account, counterparty } = trigger.transfer;
   return {
     trigger: {
@@ -162,7 +177,9 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
  * the normal layout orders them. An incoming transfer on
  * this account is the `incoming_tx` trigger that Routing emits. A schedule
  * emits {@link dcaScheduleRuleFields}, and a price source emits
- * `priceCrossedTriggerMap`'s `price_crossed` trigger.
+ * `priceCrossedTriggerMap`'s `price_crossed` trigger, then the rule's
+ * `expiry:` where the price part has an end. Without the email, a price
+ * source and one Swap block of a literal amount are a Limit order rule.
  *
  * Each block emits its actions in block order. A Send block emits
  * {@link payeeActions}, and a Swap block emits one `exchange`. Under
@@ -183,21 +200,23 @@ export function buildBuilderDsl(form: BuilderForm, feesMethod?: FeesMethod): str
 const PLACEHOLDER_SCHEDULE: DcaSchedule = { cadence: "once", timezone: "UTC", startAt: "", expiresAt: "" };
 
 /** The placeholder price trigger of a Builder rule that a price does not
- * fire: no level, on `native`. */
-function buildPlaceholderPriceTrigger(native: RoutingToken): PriceTrigger {
+ * fire: no level, on `native`, with no end. */
+function buildPlaceholderPriceTrigger(native: RoutingToken): BuilderPriceTrigger {
   return {
     token: native,
     direction: "above",
     priceUsd: "",
     holdSeconds: 0,
     cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+    expiresAt: "",
   };
 }
 
 /** Reads the trigger of a Builder rule, or returns `null`. Each part that the
  * rule does not use holds a placeholder: an incoming transfer on this account
  * from anyone with `any` and `native`, {@link PLACEHOLDER_SCHEDULE}, or
- * {@link buildPlaceholderPriceTrigger}. A transfer trigger reads its type, its
+ * {@link buildPlaceholderPriceTrigger}. A price trigger reads its end from the
+ * rule's `expiry:` among `tailLines`. A transfer trigger reads its type, its
  * `account`, its other party ({@link parseTransferTriggerCounterparty}) and
  * its range. */
 function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native: RoutingToken): BuilderTrigger | null {
@@ -209,10 +228,11 @@ function parseBuilderTrigger(triggerLines: string[], tailLines: string[], native
     counterparty: null,
   };
   if (triggerLines.some((l) => /^\s*type:\s*price_crossed\s*$/.test(l))) {
-    const price = parsePriceCrossedTrigger(triggerLines);
-    return price === null
-      ? null
-      : { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
+    const crossed = parsePriceCrossedTrigger(triggerLines);
+    if (crossed === null) return null;
+    const expiry = tailLines.map((l) => l.match(/^ {4}expiry:\s*"([^"]*)"\s*$/)).find((m) => m);
+    const price: BuilderPriceTrigger = { ...crossed, expiresAt: expiry ? expiry[1] : "" };
+    return { source: "price", transfer: transferPlaceholder, schedule: PLACEHOLDER_SCHEDULE, price };
   }
   const transferType = triggerLines.map((l) => l.match(/^\s*type:\s*(incoming_tx|outgoing_tx)\s*$/)).find((m) => m);
   if (transferType) {

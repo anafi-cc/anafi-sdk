@@ -78,6 +78,7 @@ describe("buildStandingOrderDsl", () => {
           priceUsd: "",
           holdSeconds: 0,
           cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+          expiresAt: "",
         },
       },
       actions: [{ kind: "send", recipients: RENT.recipients }],

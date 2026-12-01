@@ -136,6 +136,7 @@ describe("the Reimburse rule under the Builder reader", () => {
           priceUsd: "",
           holdSeconds: 0,
           cooldownSeconds: PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
+          expiresAt: "",
         },
       },
       actions: [{ kind: "send", recipients: [{ destination: PARTNER, amount: "50", amountUnit: "percent" }] }],
