@@ -25,10 +25,11 @@ const PRICE_USD_BOUND_E8 = 1_000_000_000_000n * 100_000_000n;
 
 /**
  * `text`, a level as someone types it, in the form {@link isPriceUsdText}
- * reads: trimmed, its fraction without trailing zeros ("2500.50" is 2500.5,
- * "2500." is 2500), and its commas dropped only where they can only be
- * thousands separators: groups of three digits after each comma, and either
- * a point after them ("2,500.50") or two commas or more ("1,250,000"). A
+ * reads: trimmed, its whole part without leading zeros ("007" is 7), its
+ * fraction without trailing zeros ("2500.50" is 2500.5, "2500." is 2500),
+ * and its commas dropped only where they can only be thousands separators:
+ * groups of three digits after each comma, and either a point after them
+ * ("2,500.50", and "2,500." is 2500) or two commas or more ("1,250,000"). A
  * single comma before three digits ("1,250") is a decimal comma in many
  * countries, so that text, and any other, comes back trimmed for the check to
  * refuse. A builder prints this form, so a level typed either way signs the
