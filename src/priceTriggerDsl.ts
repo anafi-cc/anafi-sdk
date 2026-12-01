@@ -1,11 +1,5 @@
 import { DslNumberText, type DslMap } from "./normalLayout";
-import {
-  PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS,
-  PRICE_TRIGGER_OFFERED_HOLD_SECONDS,
-  ROUTING_TOKENS,
-  type PriceTrigger,
-  type RoutingToken,
-} from "./types";
+import { ROUTING_TOKENS, type PriceTrigger, type RoutingToken } from "./types";
 
 /**
  * The DSL's `price_crossed` trigger as a
@@ -28,6 +22,24 @@ const PRICE_USD_MIN_E8 = 10_000n;
 
 /** The bound every level stays below, a trillion dollars, in units of 1e-8 dollars. */
 const PRICE_USD_BOUND_E8 = 1_000_000_000_000n * 100_000_000n;
+
+/**
+ * `text`, a level as someone types it, in the form {@link isPriceUsdText}
+ * reads: trimmed, its thousands separators dropped where they group the whole
+ * part in threes ("2,500"), and its fraction without trailing zeros
+ * ("2500.50" is 2500.5, "2500." is 2500). Any other text comes back trimmed,
+ * for the check to refuse. A builder prints this form, so a level typed
+ * either way signs the same rule.
+ */
+export function priceUsdCanonicalText(text: string): string {
+  const typed = text.trim();
+  const grouped = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed) ? typed.replace(/,/g, "") : typed;
+  const match = /^(\d+)(?:\.(\d*))?$/.exec(grouped);
+  if (!match) return typed;
+  const whole = match[1].replace(/^0+(?=\d)/, "");
+  const fraction = (match[2] ?? "").replace(/0+$/, "");
+  return fraction === "" ? whole : `${whole}.${fraction}`;
+}
 
 /**
  * Whether `text` is a level a price trigger may carry: a decimal of
@@ -54,7 +66,9 @@ export function priceCrossedTriggerMap(trigger: PriceTrigger): DslMap {
     type: "price_crossed",
     token: trigger.token,
     direction: trigger.direction,
-    price_usd: new DslNumberText(isPriceUsdText(trigger.priceUsd) ? trigger.priceUsd : "0"),
+    price_usd: new DslNumberText(
+      isPriceUsdText(priceUsdCanonicalText(trigger.priceUsd)) ? priceUsdCanonicalText(trigger.priceUsd) : "0",
+    ),
     hold_seconds: trigger.holdSeconds,
     cooldown_seconds: trigger.cooldownSeconds,
   };
@@ -63,11 +77,12 @@ export function priceCrossedTriggerMap(trigger: PriceTrigger): DslMap {
 /** The keys of a `price_crossed` map, in the order {@link priceCrossedTriggerMap} prints them. */
 const PRICE_CROSSED_KEYS = ["type", "token", "direction", "price_usd", "hold_seconds", "cooldown_seconds"];
 
-/** `text` as a count of seconds out of `offered`, or `null`: a decimal
- * integer written as `String` prints it, and one of the offered values. */
-function parseOfferedSeconds(text: string, offered: readonly number[]): number | null {
+/** `text` as a whole count of seconds, or `null`: a decimal integer written
+ * as `String` prints it, no larger than a number holds exactly. The DSL takes
+ * any natural number here, and the engine any it can hold. */
+function parseWholeSeconds(text: string): number | null {
   const seconds = Number(text);
-  return /^\d+$/.test(text) && String(seconds) === text && offered.includes(seconds) ? seconds : null;
+  return /^\d+$/.test(text) && String(seconds) === text && Number.isSafeInteger(seconds) ? seconds : null;
 }
 
 /**
@@ -78,8 +93,7 @@ function parseOfferedSeconds(text: string, offered: readonly number[]): number |
  * {@link priceCrossedTriggerMap} prints, in its order: `token` a
  * {@link ROUTING_TOKENS} symbol, plain or double-quoted; `direction` a
  * `PriceDirection`; `price_usd` a plain level {@link isPriceUsdText} accepts;
- * `hold_seconds` one of {@link PRICE_TRIGGER_OFFERED_HOLD_SECONDS}; and
- * `cooldown_seconds` one of {@link PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS}.
+ * `hold_seconds` and `cooldown_seconds` whole numbers of seconds.
  */
 export function parsePriceCrossedTrigger(triggerLines: readonly string[]): PriceTrigger | null {
   const at = triggerLines.findIndex((line) => /^\s*trigger:\s*$/.test(line));
@@ -97,8 +111,8 @@ export function parsePriceCrossedTrigger(triggerLines: readonly string[]): Price
   const token = (ROUTING_TOKENS as readonly string[]).includes(symbol) ? (symbol as RoutingToken) : null;
   const direction = fields.get("direction");
   const priceUsd = fields.get("price_usd")!;
-  const holdSeconds = parseOfferedSeconds(fields.get("hold_seconds")!, PRICE_TRIGGER_OFFERED_HOLD_SECONDS);
-  const cooldownSeconds = parseOfferedSeconds(fields.get("cooldown_seconds")!, PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS);
+  const holdSeconds = parseWholeSeconds(fields.get("hold_seconds")!);
+  const cooldownSeconds = parseWholeSeconds(fields.get("cooldown_seconds")!);
   if (
     token === null ||
     (direction !== "above" && direction !== "below") ||

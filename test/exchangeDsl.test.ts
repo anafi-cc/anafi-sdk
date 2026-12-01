@@ -409,10 +409,20 @@ describe("buildLimitDsl and parseLimitDsl", () => {
       (y: string) =>
         `${y}      - type: send_one\n        to: "0x1111111111111111111111111111111111111111"\n        value: "1 USDC"\n`,
     ],
-    ["a hold outside the list", (y: string) => y.replace("hold_seconds: 300", "hold_seconds: 37")],
-    ["a cooldown outside the list", (y: string) => y.replace("cooldown_seconds: 3153600000", "cooldown_seconds: 437")],
+    ["a hold that is not whole seconds", (y: string) => y.replace("hold_seconds: 300", "hold_seconds: 3.5")],
+    [
+      "a cooldown written with a leading zero",
+      (y: string) => y.replace("cooldown_seconds: 3153600000", "cooldown_seconds: 0437"),
+    ],
   ])("refuses %s", (_name, edit) => {
     expect(parseLimitDsl(edit(buildLimitDsl(LIMIT)))).toBeNull();
+  });
+
+  it("reads any whole hold and cooldown, as the DSL takes them", () => {
+    const yaml = buildLimitDsl(LIMIT)
+      .replace("hold_seconds: 300", "hold_seconds: 37")
+      .replace("cooldown_seconds: 3153600000", "cooldown_seconds: 437");
+    expect(parseLimitDsl(yaml)?.trigger).toMatchObject({ holdSeconds: 37, cooldownSeconds: 437 });
   });
 });
 

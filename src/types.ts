@@ -455,28 +455,17 @@ export interface PriceTrigger {
   /** The level in US dollars, as typed: a decimal text that `isPriceUsdText`
    * (`priceTriggerDsl.ts`) accepts once the form is complete. */
   priceUsd: string;
-  /** One of {@link PRICE_TRIGGER_OFFERED_HOLD_SECONDS}. */
+  /** How long the price stays past the level before the rule fires, in whole
+   * seconds; `0` fires at the cross. */
   holdSeconds: number;
-  /** One of {@link PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS}. */
+  /** How long after a fire a cross is skipped, in whole seconds; `0` skips
+   * none, and {@link PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS} fires the rule once. */
   cooldownSeconds: number;
 }
 
 /** The cooldown that makes a price trigger fire once: 100 years, which no
  * second cross can outlast. */
 export const PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS = 3_153_600_000;
-
-/** The hold durations a price trigger offers, in seconds, in display order. */
-export const PRICE_TRIGGER_OFFERED_HOLD_SECONDS: readonly number[] = [0, 60, 300, 900, 3600, 86400];
-
-/** The cooldowns a price trigger offers, in seconds, in display order: the
- * one-shot cooldown first, then none, then the durations. */
-export const PRICE_TRIGGER_OFFERED_COOLDOWN_SECONDS: readonly number[] = [
-  PRICE_TRIGGER_ONE_SHOT_COOLDOWN_SECONDS,
-  0,
-  3600,
-  86400,
-  604800,
-];
 
 /**
  * Defines the values that the Routing form collects.
