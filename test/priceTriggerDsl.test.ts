@@ -51,11 +51,21 @@ describe("priceCrossedTriggerMap", () => {
 
 describe("priceUsdCanonicalText", () => {
   it("drops thousands separators and trailing zeros, and leaves anything else for the check to refuse", () => {
-    expect(priceUsdCanonicalText("2,500")).toBe("2500");
     expect(priceUsdCanonicalText("2500.50")).toBe("2500.5");
     expect(priceUsdCanonicalText(" 2,500.00 ")).toBe("2500");
     expect(priceUsdCanonicalText("2500,5")).toBe("2500,5");
     expect(priceUsdCanonicalText("abc")).toBe("abc");
+  });
+
+  it("drops a comma only where it cannot be a decimal comma", () => {
+    // A point after the groups, or two groups or more, makes each comma a thousands separator.
+    expect(priceUsdCanonicalText("2,500.50")).toBe("2500.5");
+    expect(priceUsdCanonicalText("1,250,000")).toBe("1250000");
+    // One comma before three digits reads as 1250 or as 1.25: it is refused, as a decimal comma is.
+    for (const ambiguous of ["1,250", "1,25", "1.250,5", "0,5"]) {
+      expect(priceUsdCanonicalText(ambiguous), ambiguous).toBe(ambiguous);
+      expect(isPriceUsdText(priceUsdCanonicalText(ambiguous)), ambiguous).toBe(false);
+    }
   });
 
   it("is what the trigger prints, so either typing signs the same rule", () => {

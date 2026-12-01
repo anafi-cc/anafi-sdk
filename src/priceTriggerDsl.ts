@@ -25,15 +25,20 @@ const PRICE_USD_BOUND_E8 = 1_000_000_000_000n * 100_000_000n;
 
 /**
  * `text`, a level as someone types it, in the form {@link isPriceUsdText}
- * reads: trimmed, its thousands separators dropped where they group the whole
- * part in threes ("2,500"), and its fraction without trailing zeros
- * ("2500.50" is 2500.5, "2500." is 2500). Any other text comes back trimmed,
- * for the check to refuse. A builder prints this form, so a level typed
- * either way signs the same rule.
+ * reads: trimmed, its fraction without trailing zeros ("2500.50" is 2500.5,
+ * "2500." is 2500), and its commas dropped only where they can only be
+ * thousands separators: groups of three digits after each comma, and either
+ * a point after them ("2,500.50") or two commas or more ("1,250,000"). A
+ * single comma before three digits ("1,250") is a decimal comma in many
+ * countries, so that text, and any other, comes back trimmed for the check to
+ * refuse. A builder prints this form, so a level typed either way signs the
+ * same rule.
  */
 export function priceUsdCanonicalText(text: string): string {
   const typed = text.trim();
-  const grouped = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed) ? typed.replace(/,/g, "") : typed;
+  const grouping = /^\d{1,3}(?:,\d{3})+(\.\d*)?$/.exec(typed);
+  const unambiguous = grouping !== null && (grouping[1] !== undefined || (typed.match(/,/g) ?? []).length > 1);
+  const grouped = unambiguous ? typed.replace(/,/g, "") : typed;
   const match = /^(\d+)(?:\.(\d*))?$/.exec(grouped);
   if (!match) return typed;
   const whole = match[1].replace(/^0+(?=\d)/, "");
