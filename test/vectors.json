@@ -13,10 +13,10 @@
   },
   "dslSealEnvelope": {
     "aa": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "ctHex": "0x5964a68a3921cd98f3ff3a52ef32cdb604eedf5ccbc8cde4747f76e4711da6fb7aa3",
+    "ctHex": "0x407f517d09189d9ae8973a5898a1ec5bf625189900f94165fe9d9b380b218181a5d5",
     "expected": "anafi dsl seal KAT",
-    "kemPkHex": "0x02f59b9043dd3358e3be4c2d8fb6957a965ded06dd8b0c401f86182d1989697f",
-    "network": "xlayer-testnet",
+    "kemPkHex": "0x3fad7321c193f7abdc4dc0032fba52cf53fa7924264b9f274cf51fe399b28944",
+    "network": "polygon-amoy",
     "recipientSecretHex": "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
   },
   "dslSealInfo": {
@@ -26,8 +26,7 @@
     "ethereum-sepolia": "0x616e6166692f64736c2d7365616c2f657468657265756d2d7365706f6c69612fdddddddddddddddddddddddddddddddddddddddd",
     "polygon": "0x616e6166692f64736c2d7365616c2f706f6c79676f6e2fdddddddddddddddddddddddddddddddddddddddd",
     "polygon-amoy": "0x616e6166692f64736c2d7365616c2f706f6c79676f6e2d616d6f792fdddddddddddddddddddddddddddddddddddddddd",
-    "xlayer": "0x616e6166692f64736c2d7365616c2f786c617965722fdddddddddddddddddddddddddddddddddddddddd",
-    "xlayer-testnet": "0x616e6166692f64736c2d7365616c2f786c617965722d746573746e65742fdddddddddddddddddddddddddddddddddddddddd"
+    "xlayer": "0x616e6166692f64736c2d7365616c2f786c617965722fdddddddddddddddddddddddddddddddddddddddd"
   },
   "dslStagePayload": {
     "adapter": "0x9999999999999999999999999999999999999999",
@@ -231,8 +230,7 @@
     "ethereum-sepolia": "11155111",
     "polygon": "137",
     "polygon-amoy": "80002",
-    "xlayer": "196",
-    "xlayer-testnet": "1952"
+    "xlayer": "196"
   },
   "recoverReplyNullVersion": {
     "json": "{\"dsl\":{\"status\":\"active\",\"yaml\":\"rules: {}\",\"version\":null,\"commitment\":\"0x1111111111111111111111111111111111111111111111111111111111111111\"},\"tenant\":{\"state\":\"parked\",\"adapter\":\"0xabababababababababababababababababababab\",\"since_block\":777,\"reason\":\"safe_module_disabled\"},\"verified_notification_email\":\"alice@example.com\"}"

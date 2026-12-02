@@ -17,14 +17,14 @@ This example creates a client for one chain and reads the public encryption key 
 ```ts
 import { createAnafiClient } from "@anafi-cc/anafi-sdk";
 import { createPublicClient, createWalletClient, custom, http, type EIP1193Provider } from "viem";
-import { xLayerTestnet } from "viem/chains";
+import { polygonAmoy } from "viem/chains";
 
 // The browser wallet's EIP-1193 provider, for example `window.ethereum`.
 declare const provider: EIP1193Provider;
 
 const anafi = createAnafiClient({
-  chainId: 1952,
-  network: "xlayer-testnet",
+  chainId: 80002,
+  network: "polygon-amoy",
   backendUrl: "https://backend.example.com",
   addresses: {
     anafiRegistry: "0x<AnafiRegistry address>",
@@ -33,10 +33,10 @@ const anafi = createAnafiClient({
   delegationAdapters: {
     erc20_allow: "0x<AnafiDelegationAdapterERC20Allow address>",
   },
-  native: "OKB",
+  native: "POL",
   erc20s: [{ symbol: "USDC", address: "0x<USDC address>" }],
-  publicClient: createPublicClient({ chain: xLayerTestnet, transport: http() }),
-  walletClient: createWalletClient({ chain: xLayerTestnet, transport: custom(provider) }),
+  publicClient: createPublicClient({ chain: polygonAmoy, transport: http() }),
+  walletClient: createWalletClient({ chain: polygonAmoy, transport: custom(provider) }),
 });
 
 const engineEncKey: Uint8Array = await anafi.readEngineEncKey();

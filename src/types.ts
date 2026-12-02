@@ -23,7 +23,6 @@ export const NETWORK_CHAIN_IDS = {
   "ethereum-sepolia": 11155111,
   ethereum: 1,
   xlayer: 196,
-  "xlayer-testnet": 1952,
   polygon: 137,
   "polygon-amoy": 80002,
 } as const satisfies Record<string, number>;
