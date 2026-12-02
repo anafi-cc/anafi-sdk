@@ -72,15 +72,14 @@ export type RoutingCondition =
   | { kind: "between"; min: string; max: string };
 
 /**
- * A token symbol that a Routing rule can name. This type is the on-chain
- * subset of the DSL's token set.
+ * A token symbol that a Routing rule can name. This type holds every symbol of
+ * the DSL's token set.
  *
  * A symbol uses the canonical, case-sensitive DSL spelling. `USDC.e`
  * distinguishes bridged USDC. `USDT0` uses ASCII for the contract's `USD₮0`
  * symbol. `xETH`, `WETH`, and `ETH` name different assets.
  *
- * Emit these case-sensitive symbols from the form. The engine parser also
- * accepts EURC, which this form's token set excludes.
+ * Emit these case-sensitive symbols from the form.
  *
  * This type does not encode token availability or native status for a network.
  * ETH is native on Anvil and Ethereum networks. OKB is native on X Layer, and
@@ -111,7 +110,16 @@ export type RoutingToken =
   | "wSPYx"
   | "wNVDAx"
   | "PAXGy"
-  | "EURe";
+  | "EURe"
+  | "DAI"
+  | "USDS"
+  | "RLUSD"
+  | "wstETH"
+  | "weETH"
+  | "cbBTC"
+  | "UNI"
+  | "PAXG"
+  | "EURC";
 
 /** One ERC-20 of the chain: the symbol a document names and its contract. */
 export interface Erc20Token {
@@ -157,6 +165,15 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
   "wNVDAx",
   "PAXGy",
   "EURe",
+  "DAI",
+  "USDS",
+  "RLUSD",
+  "wstETH",
+  "weETH",
+  "cbBTC",
+  "UNI",
+  "PAXG",
+  "EURC",
 ];
 
 /**
@@ -166,7 +183,8 @@ export const ROUTING_TOKENS: readonly RoutingToken[] = [
  * `decimals()` value at boot.
  *
  * Native coins and most ERC-20 tokens use 18 decimals. xSOL uses 9. WBTC,
- * xBTC, and uniBTC use 8. USDC, USDC.e, USDT, USDT0, USDG, and PYUSD use 6.
+ * xBTC, uniBTC, and cbBTC use 8. USDC, USDC.e, USDT, USDT0, USDG, PYUSD, and
+ * EURC use 6.
  */
 export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   ETH: 18,
@@ -194,6 +212,15 @@ export const TOKEN_DECIMALS: Record<RoutingToken, number> = {
   wNVDAx: 18,
   PAXGy: 18,
   EURe: 18,
+  DAI: 18,
+  USDS: 18,
+  RLUSD: 18,
+  wstETH: 18,
+  weETH: 18,
+  cbBTC: 8,
+  UNI: 18,
+  PAXG: 18,
+  EURC: 6,
 };
 
 /**

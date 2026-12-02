@@ -137,8 +137,8 @@ function readFeeTokens(value: unknown): RoutingToken[] {
 
 /**
  * Reads the floors that a form can name. A row in a token outside
- * {@link ROUTING_TOKENS} (EURC, which no form offers) is dropped. A row of
- * any other wrong shape refuses the answer.
+ * {@link ROUTING_TOKENS} is dropped. A row of any other wrong shape refuses
+ * the answer.
  */
 function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
   if (!Array.isArray(value)) throw new Error("fee terms floors: expected an array");

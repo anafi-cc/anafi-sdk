@@ -15,7 +15,7 @@ const BACKEND = "https://api.example";
 const AA: Hex = "0x1111111111111111111111111111111111111111";
 const TREASURY: Hex = "0x2222222222222222222222222222222222222222";
 const USDC: Hex = "0x3333333333333333333333333333333333333333";
-const EURC: Hex = "0x4444444444444444444444444444444444444444";
+const SOL: Hex = "0x4444444444444444444444444444444444444444";
 const USDC_FLOOR = { token: "USDC", tokenAddress: USDC, amountRaw: "200000" };
 const FEES_ON = {
   feesOn: true,
@@ -108,8 +108,8 @@ describe("fetchFeeTerms", () => {
   });
 
   it("drops a floor in a token no form names, and keeps no term while fees are off", async () => {
-    const withEurc = { ...FEES_ON, floors: [{ token: "EURC", tokenAddress: EURC, amountRaw: "200000" }, USDC_FLOOR] };
-    await expect(fetchFeeTerms(BACKEND, answering(withEurc) as unknown as typeof fetch)).resolves.toEqual({
+    const withSol = { ...FEES_ON, floors: [{ token: "SOL", tokenAddress: SOL, amountRaw: "200000" }, USDC_FLOOR] };
+    await expect(fetchFeeTerms(BACKEND, answering(withSol) as unknown as typeof fetch)).resolves.toEqual({
       ...FEES_ON,
       gas: null,
     });
@@ -149,7 +149,7 @@ describe("fetchFeeTerms", () => {
   });
 
   it.each([
-    { ...FEES_ON, feeTokens: ["USDC", "EURC"] },
+    { ...FEES_ON, feeTokens: ["USDC", "SOL"] },
     { ...FEES_ON, feeTokens: ["USDC", "USDC"] },
     { ...FEES_ON, feeTokens: undefined },
     { ...FEES_ON, observedAt: -1 },
