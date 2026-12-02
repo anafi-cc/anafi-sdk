@@ -1,6 +1,6 @@
 {
   "name": "@anafi-cc/anafi-sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TypeScript client for Anafi: DSL generation, sealing and the delegation flows of an Anafi backend and engine.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/anafi-cc/anafi-sdk.git" },
