@@ -524,7 +524,7 @@ describe("parseRoutingDsl", () => {
     // A token outside `RoutingToken` — the form has no control that selects it.
     expect(
       parseRoutingDsl(
-        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 DAI"\n`,
+        `rules:\n  r:\n    trigger:\n      type: incoming_tx\n    actions:\n      - type: send_one\n        to: "${DEST}"\n        value: "1 SOL"\n`,
         "ETH",
       ),
     ).toBeNull();

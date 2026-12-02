@@ -206,7 +206,7 @@ describe("document fee method", () => {
     expect(ruleBodyOfBuilt(usdc)).toBe(ruleBodyOfBuilt(buildRoutingDsl(ROUTING)));
     expect(documentWithFeesMethod(usdc, null)).toBe(buildRoutingDsl(ROUTING));
     expect(readFeesMethod("global:\n  fees_method: USDC\nrules: {}\n")).toBeNull();
-    expect(readFeesMethod("global:\n  fees_method:\n    type: fixed_token\n    token: EURC\nrules: {}\n")).toBeNull();
+    expect(readFeesMethod("global:\n  fees_method:\n    type: fixed_token\n    token: SOL\nrules: {}\n")).toBeNull();
   });
 });
 
