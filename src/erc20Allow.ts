@@ -132,6 +132,15 @@ export function erc20AllowCapAfterSetCaps(current: Erc20AllowCap | null, entry: 
   return { limit: entry.limit, periodSeconds: entry.periodSeconds, spentInPeriod };
 }
 
+/**
+ * Whether the chain cap `cap` gives at least the room of `entry`: it has the
+ * window length of `entry` and a limit at or above the limit of `entry`.
+ * `false` when no cap is set.
+ */
+export function isErc20AllowCapAtLeast(cap: Erc20AllowCap | null, entry: Erc20AllowCapEntry): boolean {
+  return cap !== null && cap.periodSeconds === entry.periodSeconds && cap.limit >= entry.limit;
+}
+
 /** What one token grants the adapter: the allowance, and the cap, `null` when no cap is set. */
 export interface Erc20AllowTokenDelegation {
   token: Hex;
@@ -596,8 +605,12 @@ export interface Erc20AllowOwnerTransactionsResult {
   confirmedBlock: bigint | null;
 }
 
-/** One step of the subscription setup. The setup runs them in this order: the first payment, the approval, the cap and the commit. */
-export type Erc20AllowSubscriptionStep = "payment" | "approve" | "cap" | "commit";
+/**
+ * One step of the subscription setup. The setup runs them in this order: the
+ * first payment, the reset of a finite nonzero allowance to zero, the
+ * approval, the cap and the commit.
+ */
+export type Erc20AllowSubscriptionStep = "payment" | "allowance_reset" | "approve" | "cap" | "commit";
 
 /** One plain transaction of the subscription setup, which the payer sends: the step that it does, its target and its calldata. */
 export interface Erc20AllowSubscriptionCall {
@@ -610,7 +623,8 @@ export interface Erc20AllowSubscriptionCall {
  * A monthly payment that `AnafiClient.setUpErc20AllowSubscription` puts on
  * chain for the payer `staged.account`: the first payment of `amount` base
  * units of `token` to `payee`, the unlimited approval of `token` to
- * `staged.adapter`, the cap `cap`, and the commit of `staged`.
+ * `staged.adapter`, with a reset to zero before it when the allowance is
+ * finite and not zero, the cap `cap`, and the commit of `staged`.
  */
 export interface Erc20AllowSubscriptionPlan {
   token: Hex;
@@ -646,10 +660,13 @@ export function isExpectedErc20AllowSubscriptionCommitment(plan: Erc20AllowSubsc
  * step order, from the facts of one block and from `paymentConfirmed`:
  *
  * - the `transfer` of the payment to the token, unless `paymentConfirmed`;
+ * - `approve(adapter, 0)` to the token, when the allowance is finite and not
+ *   zero, because some tokens, such as USDT, refuse a change from one
+ *   nonzero allowance to another;
  * - `approve(adapter, max)` to the token, unless the allowance is unlimited
  *   ({@link isUnlimitedErc20Allowance});
- * - `setCaps([plan.cap])` to the adapter, unless the cap has the limit and
- *   the window of `plan.cap`;
+ * - `setCaps([plan.cap])` to the adapter, unless the cap gives at least the
+ *   room of `plan.cap` ({@link isErc20AllowCapAtLeast});
  * - the commit of `plan.staged` to `dslRegistry`, unless the chain
  *   commitment is one that the plan expects
  *   ({@link isExpectedErc20AllowSubscriptionCommitment}). Any other chain
@@ -667,13 +684,15 @@ export function buildErc20AllowSubscriptionCalls(params: {
   if (!params.paymentConfirmed)
     calls.push({ step: "payment", to: plan.token, data: buildErc20TransferCalldata(plan.payee, plan.amount) });
   if (!isUnlimitedErc20Allowance(chain.allowance)) {
+    if (chain.allowance !== 0n)
+      calls.push({ step: "allowance_reset", to: plan.token, data: buildErc20ApproveCalldata(staged.adapter, 0n) });
     calls.push({
       step: "approve",
       to: plan.token,
       data: buildErc20ApproveCalldata(staged.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
     });
   }
-  if (chain.cap === null || chain.cap.limit !== plan.cap.limit || chain.cap.periodSeconds !== plan.cap.periodSeconds)
+  if (!isErc20AllowCapAtLeast(chain.cap, plan.cap))
     calls.push({ step: "cap", to: staged.adapter, data: buildErc20AllowSetCapsCalldata([plan.cap]) });
   if (chain.commitment === null || !isExpectedErc20AllowSubscriptionCommitment(plan, chain.commitment.hash)) {
     const commit = buildErc20AllowCommitTransaction({

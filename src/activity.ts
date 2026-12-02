@@ -28,7 +28,8 @@ export type OutboxTaskWaitReason =
   | "in_flight"
   | "nonce_already_used"
   | "deadline_margin"
-  | "account_blocked";
+  | "account_blocked"
+  | "account_redeem_in_flight";
 
 /**
  * The wire spellings of the engine's Rust type of the same name.
@@ -41,7 +42,8 @@ export type RedemptionFailureReason =
   | "swap_below_market"
   | "reverted_on_chain"
   | "wrong_network"
-  | "other";
+  | "other"
+  | "legs_failed_on_chain";
 
 /**
  * One row of a wallet's redemption activity, exactly the `camelCase` wire
@@ -94,6 +96,16 @@ export interface ActivityItem {
    * reads as `null`, so it costs the fee and not the row.
    */
   fee?: ActivityFeeLeg[] | null;
+  /** The real network fee, or null for an uncharged item and an old response. */
+  gasCharge: ActivityGasCharge | null;
+}
+
+/** The network fee charged by the adapter for one activity item. */
+export interface ActivityGasCharge {
+  /** The charged token contract, or the zero address for the native coin. */
+  tokenAddress: Hex;
+  /** The charged amount in the token's smallest unit. */
+  amountRaw: bigint;
 }
 
 /** One fee leg of a landed task, in the `camelCase` wire shape of the backend's Rust type of the same name. */
@@ -139,7 +151,8 @@ export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
  * `GET /api/wallets/:aa/activity` — this wallet's redemption rows, newest
  * first (the backend orders by `seq DESC`; this function does not re-sort).
  * The reader rejects an unknown task `kind`. It checks each `fee` list, sets
- * a malformed one to `null`, and keeps the row.
+ * a malformed one to `null`, and keeps the row. It reads each `gasCharge` as
+ * an {@link ActivityGasCharge}, and sets a missing or malformed one to `null`.
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
   const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, {
@@ -149,7 +162,7 @@ export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }
   const items = (await res.json()) as ActivityItem[];
-  return items.map((item, index) => dropMalformedActivityFee(readActivityKind(item, index)));
+  return items.map((item, index) => readActivityGasCharge(dropMalformedActivityFee(readActivityKind(item, index))));
 }
 
 /** Keeps a known activity kind and refuses an unknown wire value. */
@@ -163,6 +176,26 @@ function dropMalformedActivityFee(item: ActivityItem): ActivityItem {
   const fee: unknown = item.fee;
   if (fee === undefined || fee === null || (Array.isArray(fee) && fee.every(isActivityFeeLeg))) return item;
   return { ...item, fee: null };
+}
+
+/** `item`, with its wire `gasCharge` read as an {@link ActivityGasCharge}, or `null` when it is missing or malformed. */
+function readActivityGasCharge(item: ActivityItem): ActivityItem {
+  const value: unknown = (item as unknown as Record<string, unknown>).gasCharge;
+  if (value === undefined || value === null) return { ...item, gasCharge: null };
+  if (typeof value !== "object") return { ...item, gasCharge: null };
+  const wireCharge = value as Record<string, unknown>;
+  if (
+    typeof wireCharge.tokenAddress !== "string" ||
+    !isAddress(wireCharge.tokenAddress, { strict: false }) ||
+    typeof wireCharge.amountRaw !== "string" ||
+    !DECIMAL_INTEGER.test(wireCharge.amountRaw)
+  ) {
+    return { ...item, gasCharge: null };
+  }
+  return {
+    ...item,
+    gasCharge: { tokenAddress: wireCharge.tokenAddress as Hex, amountRaw: BigInt(wireCharge.amountRaw) },
+  };
 }
 
 function isActivityFeeLeg(value: unknown): boolean {

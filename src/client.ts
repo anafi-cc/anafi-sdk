@@ -57,6 +57,7 @@ import {
   classifyErc20AllowSubscriptionBatchStatus,
   findErc20AllowDocumentRefusalFromActions,
   isExpectedErc20AllowSubscriptionCommitment,
+  isUnlimitedErc20Allowance,
   readErc20AllowAllowances,
   readErc20AllowDelegation as readErc20AllowDelegationAtBlock,
   readErc20AllowDocumentTokensFromActions,
@@ -478,6 +479,9 @@ export interface AnafiClient {
    * With `minReadBlock`, the block of an earlier write on the Safe, such as
    * the provision that just made it, the owner checks and the nonce read at
    * or above that block.
+   * With `ownerSent: true`, the owner's EOA sends the transaction and pays
+   * its gas, and the client reads no sponsorship and asks no relay. A call
+   * that the backend does not relay, such as one to an adapter, needs it.
    */
   executeSafeOwnerCalls(params: {
     safe: Hex;
@@ -485,6 +489,7 @@ export interface AnafiClient {
     legs: readonly SafeBatchLeg[];
     onSigned?: () => void;
     minReadBlock?: bigint | null;
+    ownerSent?: boolean;
   }): Promise<SafeOwnerExecResult>;
   /**
    * Stages `yaml` for `write` and opens the engine's sanity findings. An
@@ -625,10 +630,17 @@ export interface AnafiClient {
     onConfirmed?: (confirmedBlock: bigint) => void;
   }): Promise<Erc20AllowOwnerTransactionsResult>;
   /**
-   * Sends `approve(adapter, max)` from `account` to each of `tokens`, in
-   * order, with `onStep(token)` before each prompt. `onConfirmed` gets the
-   * block of each successful receipt as it arrives, also when a later
-   * transaction fails.
+   * Reads the allowance of `account` to the adapter on each of `tokens` at
+   * one tip block, then raises each allowance to the unlimited amount, in
+   * order. A token whose allowance is already unlimited
+   * ({@link isUnlimitedErc20Allowance}) gets no prompt. A token with a zero
+   * allowance gets `approve(adapter, max)`. A token with a finite nonzero
+   * allowance first gets `approve(adapter, 0)`, because some tokens, such as
+   * USDT, refuse a change from one nonzero allowance to another, and then
+   * `approve(adapter, max)`. `onStep(token)` runs before each reset prompt
+   * and before each maximum prompt. `onConfirmed` gets the block of each
+   * successful receipt as it arrives, also when a later transaction fails.
+   * With no such token it sends nothing.
    */
   approveErc20AllowTokens(params: {
     account: Hex;
@@ -1982,6 +1994,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     legs: readonly SafeBatchLeg[];
     onSigned?: () => void;
     minReadBlock?: bigint | null;
+    ownerSent?: boolean;
   }): Promise<SafeOwnerExecResult> {
     const [firstLeg] = params.legs;
     if (!firstLeg) throw new Error("a Safe owner operation needs at least one call");
@@ -1990,7 +2003,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         ? undefined
         : await pinReadsAfterOwnWrite(params.minReadBlock);
     const [relayed] = await Promise.all([
-      isOwnerOperationRelayed(params.safe),
+      params.ownerSent === true ? false : isOwnerOperationRelayed(params.safe),
       assertSingleSignatureSafe(params.safe, params.eoa, readsAt),
     ]);
     const nonce = await readSafeNonce(params.safe, readsAt);
@@ -2485,16 +2498,28 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onConfirmed?: (confirmedBlock: bigint) => void;
   }): Promise<Erc20AllowOwnerTransactionsResult> {
     assertErc20AllowAdapter(params.adapter);
-    const calldata = buildErc20ApproveCalldata(params.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE);
-    return sendErc20AllowOwnerTransactions(
-      params.account,
-      params.tokens.map((token) => ({
+    const at = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
+    const allowances = await readErc20AllowAllowances({
+      publicClient: cfg.publicClient,
+      adapter: params.adapter,
+      account: params.account,
+      tokens: params.tokens,
+      at,
+    });
+    const calls = params.tokens.flatMap((token, index) => {
+      const allowance = allowances[index];
+      if (isUnlimitedErc20Allowance(allowance)) return [];
+      const announce = () => invokeStepCallbackSafely(params.onStep, token);
+      const unlimited = {
         to: token,
-        data: calldata,
-        announce: () => invokeStepCallbackSafely(params.onStep, token),
-      })),
-      params.onConfirmed,
-    );
+        data: buildErc20ApproveCalldata(params.adapter, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        announce,
+      };
+      return allowance === 0n
+        ? [unlimited]
+        : [{ to: token, data: buildErc20ApproveCalldata(params.adapter, 0n), announce }, unlimited];
+    });
+    return sendErc20AllowOwnerTransactions(params.account, calls, params.onConfirmed);
   }
 
   async function revokeErc20Allowances(params: {

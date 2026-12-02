@@ -42,21 +42,17 @@ export interface RecoveredDsl {
 export type TenantLifecycle = "none" | "active" | "parked";
 
 /**
- * Why a tenant was parked (the engine's Rust type of the same
- * name). The Safe leg's reasons: a later commit the engine refused,
- * the adapter delisted by the registry, the module disabled at the account's
- * own door, the module that an executor found off and the engine's own read
- * confirmed off, or a committed document that an engine update can no longer
- * load at boot. The ERC20Allow leg's reasons: the owner's block on the
- * adapter, a token allowance of 0, a token allowance below a redeem, a token
- * cap with no room left in its period, or a redeem above the room of a token
- * cap.
+ * Why a tenant was parked, in the engine's Rust wire spelling.
+ * Safe reasons cover a refused commit, adapter removal, module disable,
+ * reported disable, a module guard, and a document that fails at boot.
+ * ERC20Allow reasons cover its block, allowance, and cap checks.
  */
 export type ParkedReason =
   | "commit_refused"
   | "adapter_removed"
   | "safe_module_disabled"
   | "safe_reported_disable"
+  | "safe_module_guard_set"
   | "dsl_unloadable_at_boot"
   | "erc20_allow_delegation_blocked"
   | "erc20_allow_allowance_revoked"
@@ -308,6 +304,7 @@ const PARKED_REASONS: readonly ParkedReason[] = [
   "adapter_removed",
   "safe_module_disabled",
   "safe_reported_disable",
+  "safe_module_guard_set",
   "dsl_unloadable_at_boot",
   "erc20_allow_delegation_blocked",
   "erc20_allow_allowance_revoked",

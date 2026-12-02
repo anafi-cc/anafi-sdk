@@ -535,6 +535,7 @@ describe("buildErc20AllowSubscriptionCalls", () => {
   /** Each call of the setup, built by the calldata builders that the vectors pin. */
   const CALL_OF_STEP: Record<Erc20AllowSubscriptionStep, Erc20AllowSubscriptionCall> = {
     payment: { step: "payment", to: USDC, data: buildErc20TransferCalldata(PAYEE, AMOUNT) },
+    allowance_reset: { step: "allowance_reset", to: USDC, data: buildErc20ApproveCalldata(ADAPTER, 0n) },
     approve: {
       step: "approve",
       to: USDC,
@@ -555,20 +556,22 @@ describe("buildErc20AllowSubscriptionCalls", () => {
     },
   };
 
-  /** Each allowance case, and whether it needs the approval. */
+  /** Each allowance case, whether it needs the reset to zero, and whether it needs the approval. */
   const ALLOWANCE_CASES = [
-    ["allowance zero", 0n, true],
-    ["a finite allowance", 5_000_000n, true],
-    ["an unlimited allowance lowered by pulls", ERC20_ALLOW_UNLIMITED_ALLOWANCE - 25_000_000n, false],
+    ["allowance zero", 0n, false, true],
+    ["a finite allowance", 5_000_000n, true, true],
+    ["an unlimited allowance lowered by pulls", ERC20_ALLOW_UNLIMITED_ALLOWANCE - 25_000_000n, false, false],
   ] as const;
   /** Each cap case, and whether it needs the cap call. */
   const CAP_CASES = [
     ["no cap", null, true],
     ["the target cap", { limit: CAP.limit, periodSeconds: CAP.periodSeconds, spentInPeriod: 7n }, false],
-    ["another limit", { limit: AMOUNT, periodSeconds: CAP.periodSeconds, spentInPeriod: 0n }, true],
+    ["a higher limit", { limit: CAP.limit + 1n, periodSeconds: CAP.periodSeconds, spentInPeriod: 0n }, false],
+    ["a lower limit", { limit: CAP.limit - 1n, periodSeconds: CAP.periodSeconds, spentInPeriod: 0n }, true],
+    ["a higher limit in another window", { limit: CAP.limit + 1n, periodSeconds: 86_400, spentInPeriod: 0n }, true],
     ["another window", { limit: CAP.limit, periodSeconds: 86_400, spentInPeriod: 0n }, true],
   ] as const;
-  const COMBINATIONS = ALLOWANCE_CASES.flatMap(([allowanceLabel, allowance, needsApprove]) =>
+  const COMBINATIONS = ALLOWANCE_CASES.flatMap(([allowanceLabel, allowance, needsReset, needsApprove]) =>
     CAP_CASES.flatMap(([capLabel, cap, needsCap]) =>
       [false, true].map(
         (paymentConfirmed) =>
@@ -579,6 +582,7 @@ describe("buildErc20AllowSubscriptionCalls", () => {
             paymentConfirmed,
             [
               ...(paymentConfirmed ? [] : (["payment"] as const)),
+              ...(needsReset ? (["allowance_reset"] as const) : []),
               ...(needsApprove ? (["approve"] as const) : []),
               ...(needsCap ? (["cap"] as const) : []),
               "commit" as const,

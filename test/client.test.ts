@@ -58,6 +58,7 @@ import {
   safeSetupInitializer,
 } from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
+import { buildClaimGasCreditCalldata } from "../src/gasCredit";
 import type { Erc20Token, Hex } from "../src/types";
 import type { DelegationAdapters } from "../src/adapters";
 import { NotificationEmailNotVerifiedError } from "../src/notificationEmail";
@@ -1475,6 +1476,27 @@ describe("who pays for an owner operation", () => {
     expect(postedBodies(fetchImpl)).toHaveLength(0);
   });
 
+  it("sends an ownerSent Safe call of a sponsored account from the owner's EOA, with no sponsorship read and no relay", async () => {
+    const fetchImpl = makeSpyRoutedFetch({
+      "/sponsorship": { feesOn: true, sponsored: true },
+      "/safe/sponsor_exec": { txHash: "0xabc", success: true },
+    });
+    const { client, wallet } = makeClient(buildOwnerSentPublicClient(), fetchImpl);
+    const claim = buildClaimGasCreditCalldata(zeroAddress, SAFE);
+    await expect(
+      client.executeSafeOwnerCalls({
+        safe: SAFE,
+        eoa: EOA,
+        legs: [{ target: SAFE_ADAPTER, calldata: claim }],
+        ownerSent: true,
+      }),
+    ).resolves.toEqual({ txHash: OWNER_TX_HASH, success: true, confirmedBlock: RECEIPT_BLOCK });
+    const sent = ownerSentExecTransaction(wallet);
+    expect([sent.account, sent.to, sent.innerCalldata]).toEqual([EOA, SAFE, claim]);
+    expect(wallet.signTypedData).not.toHaveBeenCalled();
+    expect(vi.mocked(fetchImpl).mock.calls).toEqual([]);
+  });
+
   it("reads an ExecutionFailure of the Safe in the owner's receipt as an inner revert", async () => {
     const fetchImpl = makeSpyRoutedFetch({ ...UNSPONSORED_WITH_FEES_ON, "/dsl/commit/stage": makeStagedDslReply() });
     const { client } = makeClient(
@@ -2681,10 +2703,50 @@ rules:
     ]);
   });
 
-  /** Each token gets its own unlimited approval, in order, each announced before its prompt. */
-  it("approveErc20AllowTokens approves each token with the unlimited amount", async () => {
+  /** A token with a zero allowance gets one prompt, straight to the unlimited amount. */
+  it("raises a zero allowance directly to the unlimited amount", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDC, 0n]]) });
+    await client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [
+        {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+    ]);
+  });
+
+  /** A token with a finite nonzero allowance gets `approve(adapter, 0)` first, for a token that refuses a change between two nonzero allowances. */
+  it("resets a finite nonzero allowance before it raises the allowance", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDC, 7n]]) });
+    await client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] });
+    expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: USDC, data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, 0n) }],
+      [
+        {
+          account: EOA,
+          to: USDC,
+          data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE),
+        },
+      ],
+    ]);
+  });
+
+  /** Each token is reset and then raised in order, and `onStep` names the token before each of the 4 prompts. */
+  it("announces each reset and each unlimited prompt of 2 tokens before the prompt", async () => {
     const events: string[] = [];
-    const { client, wallet } = makeErc20AllowClient({}, undefined, events);
+    const { client, wallet } = makeErc20AllowClient(
+      {
+        allowances: new Map([
+          [USDC, 7n],
+          [USDT0, 9n],
+        ]),
+      },
+      undefined,
+      events,
+    );
     await expect(
       client.approveErc20AllowTokens({
         account: EOA,
@@ -2692,13 +2754,34 @@ rules:
         tokens: [USDC, USDT0],
         onStep: (token) => events.push(`approve ${token}`),
       }),
-    ).resolves.toEqual({ txHashes: [OWNER_TX_HASH, OWNER_TX_HASH], confirmedBlock: RECEIPT_BLOCK });
+    ).resolves.toEqual({ txHashes: Array(4).fill(OWNER_TX_HASH), confirmedBlock: RECEIPT_BLOCK });
+    const reset = buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, 0n);
     const unlimited = buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE);
     expect(wallet.sendTransaction.mock.calls).toEqual([
+      [{ account: EOA, to: USDC, data: reset }],
       [{ account: EOA, to: USDC, data: unlimited }],
+      [{ account: EOA, to: USDT0, data: reset }],
       [{ account: EOA, to: USDT0, data: unlimited }],
     ]);
-    expect(events).toEqual([`approve ${USDC}`, `send ${USDC}`, `approve ${USDT0}`, `send ${USDT0}`]);
+    expect(events).toEqual([
+      `approve ${USDC}`,
+      `send ${USDC}`,
+      `approve ${USDC}`,
+      `send ${USDC}`,
+      `approve ${USDT0}`,
+      `send ${USDT0}`,
+      `approve ${USDT0}`,
+      `send ${USDT0}`,
+    ]);
+  });
+
+  /** A token whose allowance already reads as unlimited gets no prompt. */
+  it("sends no approval when the current allowance is unlimited", async () => {
+    const { client, wallet } = makeErc20AllowClient({ allowances: new Map([[USDC, 2n ** 255n]]) });
+    await expect(
+      client.approveErc20AllowTokens({ account: EOA, adapter: ERC20_ALLOW_ADAPTER, tokens: [USDC] }),
+    ).resolves.toEqual({ txHashes: [], confirmedBlock: null });
+    expect(wallet.sendTransaction).not.toHaveBeenCalled();
   });
 
   /** An approval that landed before a later prompt failed still reaches `onConfirmed`. */
@@ -3222,6 +3305,8 @@ describe("ERC20Allow subscription setup", () => {
     switch (step) {
       case "payment":
         return { account: EOA, to: USDC, data: buildErc20TransferCalldata(PAYEE, AMOUNT) };
+      case "allowance_reset":
+        return { account: EOA, to: USDC, data: buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, 0n) };
       case "approve":
         return {
           account: EOA,
@@ -3289,6 +3374,12 @@ describe("ERC20Allow subscription setup", () => {
     /** The steps whose transaction reverts. */
     revertedSteps?: readonly Erc20AllowSubscriptionStep[];
     batch?: SubscriptionBatchOptions;
+    /**
+     * Whether the token refuses a change from one nonzero allowance to
+     * another, as USDT does: an `approve` of the unlimited amount over a
+     * nonzero allowance reverts.
+     */
+    refusesNonzeroAllowanceChange?: boolean;
     /** What the adapter's `swapExecutor()` answers, or the error its read throws; with none, the read fails the test. */
     swapExecutor?: Hex | Error;
   }
@@ -3298,6 +3389,7 @@ describe("ERC20Allow subscription setup", () => {
     if (to === DSL_REGISTRY) return "commit";
     if (to === ERC20_ALLOW_ADAPTER) return "cap";
     if (to === USDC && data === buildErc20TransferCalldata(PAYEE, AMOUNT)) return "payment";
+    if (to === USDC && data === buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, 0n)) return "allowance_reset";
     if (to === USDC && data === buildErc20ApproveCalldata(ERC20_ALLOW_ADAPTER, ERC20_ALLOW_UNLIMITED_ALLOWANCE))
       return "approve";
     throw new Error(`unexpected transaction to ${to}`);
@@ -3335,13 +3427,20 @@ describe("ERC20Allow subscription setup", () => {
     let sends = 0;
     let statusReads = 0;
     let batchReceipts: Record<string, unknown>[] = [];
+    let batchReverted = false;
+    /** Whether the token refuses `step` in the current state: an approval over a nonzero allowance of a USDT-like token. */
+    function isRefusedByToken(step: Erc20AllowSubscriptionStep): boolean {
+      return (options.refusesNonzeroAllowanceChange ?? false) && step === "approve" && state.allowance !== 0n;
+    }
     /**
      * Writes the chain state of one landed setup `step` with calldata `data`
-     * into `state`: the unlimited allowance, the planned cap, or the committed
-     * commitment at the next version. A new cap keeps the spent amount of an
-     * enabled cap with the same period, and starts at 0 otherwise.
+     * into `state`: the zero allowance, the unlimited allowance, the planned
+     * cap, or the committed commitment at the next version. A new cap keeps
+     * the spent amount of an enabled cap with the same period, and starts at
+     * 0 otherwise.
      */
     function applyStepEffect(step: Erc20AllowSubscriptionStep, data: Hex): void {
+      if (step === "allowance_reset") state.allowance = 0n;
       if (step === "approve") state.allowance = ERC20_ALLOW_UNLIMITED_ALLOWANCE;
       if (step === "cap") {
         const spentKept = state.cap[0] && state.cap[2] === CAP.periodSeconds ? state.cap[3] : 0n;
@@ -3389,7 +3488,7 @@ describe("ERC20Allow subscription setup", () => {
         sends += 1;
         events.push(`send ${step}`);
         const txHash = txHashOfSend(sends);
-        const reverted = options.revertedSteps?.includes(step) ?? false;
+        const reverted = (options.revertedSteps?.includes(step) ?? false) || isRefusedByToken(step);
         const changesState = !reverted && !(options.inertSteps?.includes(step) ?? false);
         if (changesState) applyStepEffect(step, data);
         receipts.set(txHash, {
@@ -3413,9 +3512,21 @@ describe("ERC20Allow subscription setup", () => {
           if (batch.sendError !== undefined) throw batch.sendError;
           sends += 1;
           const landed = steps.filter((step) => batch.landedSteps?.includes(step) ?? true);
-          calls.forEach(({ data }, index) => {
-            if (landed.includes(steps[index])) applyStepEffect(steps[index], data);
-          });
+          // The batch is atomic: a call that the token refuses undoes each call before it.
+          const stateBefore = structuredClone(state);
+          batchReverted = false;
+          for (const [index, { data }] of calls.entries()) {
+            if (!landed.includes(steps[index])) continue;
+            if (isRefusedByToken(steps[index])) {
+              batchReverted = true;
+              break;
+            }
+            applyStepEffect(steps[index], data);
+          }
+          if (batchReverted) {
+            Object.assign(state, stateBefore);
+            landed.length = 0;
+          }
           const txHash = txHashOfSend(sends);
           const blockNumber = FIRST_RECEIPT_BLOCK + BigInt(sends - 1);
           const paid = landed.includes("payment");
@@ -3444,7 +3555,7 @@ describe("ERC20Allow subscription setup", () => {
       ),
       getCallsStatus: vi.fn(async ({ id }: { id: string }) => {
         if (batch.statusError !== undefined) throw batch.statusError;
-        const codes = batch.statusCodes ?? [200];
+        const codes = batch.statusCodes ?? [batchReverted ? 500 : 200];
         const statusCode = codes[Math.min(statusReads, codes.length - 1)];
         statusReads += 1;
         const status = statusCode < 200 ? "pending" : statusCode < 300 ? "success" : "failure";
@@ -3636,6 +3747,67 @@ describe("ERC20Allow subscription setup", () => {
     expect(outcome).toEqual({ kind: "completed", block: 10n });
     expect(chain.wallet.sendTransaction).not.toHaveBeenCalled();
     expect(chain.wallet.getAddresses).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Each allowance case of a token that refuses a change from one nonzero
+   * allowance to another, as USDT does, and the steps that the setup sends
+   * for it.
+   */
+  const ALLOWANCE_CASES_OF_USDT_LIKE_TOKEN = [
+    ["a zero allowance", 0n, ["payment", "approve", "cap", "commit"]],
+    ["a finite nonzero allowance", 5_000_000n, ["payment", "allowance_reset", "approve", "cap", "commit"]],
+    ["an unlimited allowance lowered by pulls", ERC20_ALLOW_UNLIMITED_ALLOWANCE - 25n, ["payment", "cap", "commit"]],
+  ] as const;
+
+  /** A finite nonzero allowance goes to zero first, so a token such as USDT accepts the unlimited approval. */
+  it.each(ALLOWANCE_CASES_OF_USDT_LIKE_TOKEN)(
+    "sets up a token that refuses a nonzero allowance change from %s",
+    async (_label, allowance, steps) => {
+      const chain = buildSubscriptionChain({ initial: { allowance }, refusesNonzeroAllowanceChange: true });
+      const plan = buildPlan();
+      const log: string[] = [];
+
+      const outcome = await chain.client.setUpErc20AllowSubscription({
+        lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        payer: EOA,
+        plan,
+        paymentConfirmed: false,
+        ...buildLoggingCallbacks(log),
+      });
+
+      expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK + BigInt(steps.length - 1) });
+      expect(chain.events).toEqual(["tip", ...steps.flatMap((step) => [`send ${step}`, "tip"])]);
+      expect(chain.wallet.sendTransaction.mock.calls.map(([transaction]) => transaction)).toEqual(
+        steps.map((step) => expectedTransaction(step, plan.staged)),
+      );
+      expect(log).toEqual(
+        steps.flatMap((step, index) => [
+          `requested ${step}`,
+          `submitted ${step} ${txHashOfSend(index + 1)}`,
+          `confirmed ${step} ${txHashOfSend(index + 1)} ${FIRST_RECEIPT_BLOCK + BigInt(index)}`,
+        ]),
+      );
+    },
+  );
+
+  /** A reset that succeeds and leaves the allowance nonzero ends the setup, so the token never gets the refused approval. */
+  it("ends after a reset that leaves the allowance nonzero", async () => {
+    const chain = buildSubscriptionChain({
+      initial: { allowance: 5_000_000n },
+      refusesNonzeroAllowanceChange: true,
+      inertSteps: ["allowance_reset"],
+    });
+
+    const outcome = await chain.client.setUpErc20AllowSubscription({
+      lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+      payer: EOA,
+      plan: buildPlan(),
+      paymentConfirmed: true,
+    });
+
+    expect(outcome).toEqual({ kind: "step_without_effect", step: "allowance_reset", txHash: txHashOfSend(1) });
+    expect(chain.events).toEqual(["tip", "send allowance_reset", "tip"]);
   });
 
   /** An earlier commitment of the plan is this caller's own document, so the setup sends no commit. */
@@ -4215,6 +4387,25 @@ describe("ERC20Allow subscription setup", () => {
       expect(chain.events).toEqual(["tip", "batch cap,commit", "tip"]);
       expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: null });
     });
+
+    /** A finite nonzero allowance goes to zero inside the batch, so a token such as USDT accepts the unlimited approval. */
+    it.each(ALLOWANCE_CASES_OF_USDT_LIKE_TOKEN)(
+      "batches the setup of a token that refuses a nonzero allowance change from %s",
+      async (_label, allowance, steps) => {
+        const chain = buildSubscriptionChain({ initial: { allowance }, refusesNonzeroAllowanceChange: true });
+        const plan = buildPlan();
+
+        const outcome = await chain.client.setUpErc20AllowSubscriptionInBatch({
+          payer: EOA,
+          plan,
+          paymentConfirmed: false,
+          lowestPaymentBlock: TIP_BLOCK_AT_REQUEST,
+        });
+
+        expect(chain.wallet.sendCalls.mock.calls[0][0].calls).toEqual(expectedBatchCalls(steps, plan.staged));
+        expect(outcome).toEqual({ kind: "completed", block: FIRST_RECEIPT_BLOCK, payment: BATCH_PAYMENT });
+      },
+    );
 
     /** A setup that is complete on chain asks the wallet nothing. */
     it("completes with no request when every step is on chain", async () => {

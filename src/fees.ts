@@ -36,6 +36,36 @@ export interface FeeTerms {
   feeTokens: RoutingToken[];
   /** Unix seconds of the price observation behind `floors`, or `null`. */
   observedAt: number | null;
+  /** The gas-cost terms, or `null` when the answer has no `gas` field. */
+  gas: FeeGasTerms | null;
+}
+
+/** The gas-cost terms of `GET /api/fees`, with wire decimal integers parsed to bigint. */
+export interface FeeGasTerms {
+  transferCostBoundBaseWei: bigint;
+  transferCostBoundPerLegWei: bigint;
+  swapCostBoundWei: bigint;
+  maxSendBatchRecipients: number;
+  rates: TokenGasRate[];
+}
+
+/** The gas rate of one fee token: the price of 1 native coin in its smallest unit. */
+export interface TokenGasRate {
+  token: RoutingToken;
+  tokenAddress: Hex;
+  tokenUnitsPerNativeCoin: bigint;
+}
+
+/** Returns the maximum native-coin cost of a transfer with `legs` adapter legs. */
+export function transferCostBoundWei(gas: FeeGasTerms, legs: number): bigint {
+  if (!Number.isSafeInteger(legs) || legs < 0) throw new RangeError("transfer legs must be a nonnegative integer");
+  return gas.transferCostBoundBaseWei + gas.transferCostBoundPerLegWei * BigInt(legs);
+}
+
+/** Converts a wei cost to token base units and rounds every remainder up. */
+export function tokenAmountOfWei(costWei: bigint, tokenUnitsPerNativeCoin: bigint): bigint {
+  const weiPerNativeCoin = 10n ** 18n;
+  return (costWei * tokenUnitsPerNativeCoin + weiPerNativeCoin - 1n) / weiPerNativeCoin;
 }
 
 /** How long one fee, sponsorship or testing request may take; the backend answers each from one engine call or two. */
@@ -126,7 +156,62 @@ function readTokenFeeFloors(value: unknown): TokenFeeFloor[] {
   return floors;
 }
 
-/** Reads `GET /api/fees` without a cast. A missing or malformed field refuses the answer. */
+/** Reads `value` as a decimal integer string and returns it as a bigint. Throws an `Error` that names `label` for any other value. */
+function readFeeDecimalBigInt(value: unknown, label: string): bigint {
+  if (typeof value !== "string" || !DECIMAL_INTEGER.test(value)) {
+    throw new Error(`${label}: expected a decimal integer`);
+  }
+  return BigInt(value);
+}
+
+/** Reads the gas rates, one row for each unique token that the SDK can route. A row of any wrong shape refuses the answer. */
+function readTokenGasRates(value: unknown): TokenGasRate[] {
+  if (!Array.isArray(value)) throw new Error("fee terms gas.rates: expected an array");
+  const rates = value.map((entry, index) => {
+    const label = `fee terms gas.rates[${index}]`;
+    const row = responseRecord(entry, label);
+    if (typeof row.token !== "string" || !(ROUTING_TOKENS as readonly string[]).includes(row.token)) {
+      throw new Error(`${label}.token: expected a known token`);
+    }
+    return {
+      token: row.token as RoutingToken,
+      tokenAddress: readFeeAddress(row.tokenAddress, `${label}.tokenAddress`),
+      tokenUnitsPerNativeCoin: readFeeDecimalBigInt(row.tokenUnitsPerNativeCoin, `${label}.tokenUnitsPerNativeCoin`),
+    };
+  });
+  if (new Set(rates.map((row) => row.token)).size !== rates.length) {
+    throw new Error("fee terms gas.rates: expected unique tokens");
+  }
+  return rates;
+}
+
+/** Reads the complete `gas` object of `GET /api/fees`. A missing or malformed field refuses the answer. */
+function readFeeGasTerms(value: unknown): FeeGasTerms {
+  const body = responseRecord(value, "fee terms gas");
+  return {
+    transferCostBoundBaseWei: readFeeDecimalBigInt(
+      body.transferCostBoundBaseWei,
+      "fee terms gas.transferCostBoundBaseWei",
+    ),
+    transferCostBoundPerLegWei: readFeeDecimalBigInt(
+      body.transferCostBoundPerLegWei,
+      "fee terms gas.transferCostBoundPerLegWei",
+    ),
+    swapCostBoundWei: readFeeDecimalBigInt(body.swapCostBoundWei, "fee terms gas.swapCostBoundWei"),
+    maxSendBatchRecipients: readFeeWholeNumber(
+      body.maxSendBatchRecipients,
+      "fee terms gas.maxSendBatchRecipients",
+      Number.MAX_SAFE_INTEGER,
+    ),
+    rates: readTokenGasRates(body.rates),
+  };
+}
+
+/**
+ * Reads `GET /api/fees` without a cast. A missing or malformed field refuses
+ * the answer. An answer with no `gas` field gives `gas: null`; an explicit
+ * `gas: null` is malformed.
+ */
 export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch): Promise<FeeTerms> {
   const body = responseRecord(await requestBackendJson(`${backendUrl}/api/fees`, fetchImpl), "fee terms");
   const feeTokens = readFeeTokens(body.feeTokens);
@@ -135,8 +220,9 @@ export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch)
       ? null
       : readFeeWholeNumber(body.observedAt, "fee terms observedAt", Number.MAX_SAFE_INTEGER);
   if (typeof body.feesOn !== "boolean") throw new Error("fee terms feesOn: expected a boolean");
+  const gas = body.gas === undefined ? null : readFeeGasTerms(body.gas);
   if (!body.feesOn)
-    return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], feeTokens, observedAt };
+    return { feesOn: false, treasury: null, bps: null, floorUsdCents: null, floors: [], feeTokens, observedAt, gas };
   return {
     feesOn: true,
     treasury: readFeeAddress(body.treasury, "fee terms treasury"),
@@ -145,6 +231,7 @@ export async function fetchFeeTerms(backendUrl: string, fetchImpl: typeof fetch)
     floors: readTokenFeeFloors(body.floors),
     feeTokens,
     observedAt,
+    gas,
   };
 }
 

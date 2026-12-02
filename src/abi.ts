@@ -51,6 +51,12 @@ export const ANAFI_ERC20_ALLOW_ADAPTER_ABI = parseAbi([
   "function swapExecutor() view returns (address)",
 ]);
 
+/** Gas-credit methods shared by both delegation adapters. */
+export const ANAFI_GAS_CREDIT_ABI = parseAbi([
+  "function gasCredit(address payee, address token) view returns (uint256)",
+  "function claimGasCredit(address token, address to)",
+]);
+
 /** The ERC-20 approval entry and view that the ERC20Allow leg uses. */
 export const ERC20_APPROVAL_ABI = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",

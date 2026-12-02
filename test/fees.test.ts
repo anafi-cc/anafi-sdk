@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendRequestError } from "../src/backendErrors";
-import { fetchFeeTerms, fetchTestingRoutesEnabled, fetchWalletSponsorship, setTestingSponsorship } from "../src/fees";
+import {
+  type FeeGasTerms,
+  fetchFeeTerms,
+  fetchTestingRoutesEnabled,
+  fetchWalletSponsorship,
+  setTestingSponsorship,
+  tokenAmountOfWei,
+  transferCostBoundWei,
+} from "../src/fees";
 import type { Hex } from "../src/types";
 
 const BACKEND = "https://api.example";
@@ -18,6 +26,16 @@ const FEES_ON = {
   feeTokens: ["ETH", "USDC"],
   observedAt: 1_700_000_000,
 };
+const GAS_WIRE = {
+  transferCostBoundBaseWei: "210000000000000",
+  transferCostBoundPerLegWei: "50000000000000",
+  swapCostBoundWei: "900000000000000",
+  maxSendBatchRecipients: 32,
+  rates: [
+    { token: "ETH", tokenAddress: "0x0000000000000000000000000000000000000000", tokenUnitsPerNativeCoin: "0" },
+    { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: "1700000000" },
+  ],
+};
 
 function answering(body: unknown, status = 200) {
   return vi.fn(
@@ -27,15 +45,74 @@ function answering(body: unknown, status = 200) {
 }
 
 describe("fetchFeeTerms", () => {
-  it("reads the live terms from GET /api/fees and keeps each raw amount a string", async () => {
+  it("maps an old response with no gas object to gas null", async () => {
     const fetchImpl = answering(FEES_ON);
-    await expect(fetchFeeTerms(BACKEND, fetchImpl as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
+    await expect(fetchFeeTerms(BACKEND, fetchImpl as unknown as typeof fetch)).resolves.toEqual({
+      ...FEES_ON,
+      gas: null,
+    });
     expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/fees`, { method: "GET", signal: expect.any(AbortSignal) });
+  });
+
+  it("strictly parses the complete gas object", async () => {
+    await expect(
+      fetchFeeTerms(BACKEND, answering({ ...FEES_ON, gas: GAS_WIRE }) as unknown as typeof fetch),
+    ).resolves.toEqual({
+      ...FEES_ON,
+      gas: {
+        transferCostBoundBaseWei: 210000000000000n,
+        transferCostBoundPerLegWei: 50000000000000n,
+        swapCostBoundWei: 900000000000000n,
+        maxSendBatchRecipients: 32,
+        rates: [
+          { token: "ETH", tokenAddress: "0x0000000000000000000000000000000000000000", tokenUnitsPerNativeCoin: 0n },
+          { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: 1700000000n },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    null,
+    { ...GAS_WIRE, transferCostBoundBaseWei: 1 },
+    { ...GAS_WIRE, transferCostBoundPerLegWei: "1.5" },
+    { ...GAS_WIRE, swapCostBoundWei: "" },
+    { ...GAS_WIRE, maxSendBatchRecipients: -1 },
+    { ...GAS_WIRE, rates: [{ token: "DOGE", tokenAddress: USDC, tokenUnitsPerNativeCoin: "1" }] },
+    { ...GAS_WIRE, rates: [{ token: "USDC", tokenAddress: "bad", tokenUnitsPerNativeCoin: "1" }] },
+    { ...GAS_WIRE, rates: [{ token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: 1 }] },
+    {
+      ...GAS_WIRE,
+      rates: [
+        { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: "1" },
+        { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: "2" },
+      ],
+    },
+  ])("refuses a malformed gas object", async (gas) => {
+    await expect(fetchFeeTerms(BACKEND, answering({ ...FEES_ON, gas }) as unknown as typeof fetch)).rejects.toThrow(
+      /fee terms gas/,
+    );
+  });
+
+  it("computes a transfer bound and rounds the token amount up", () => {
+    const gas: FeeGasTerms = {
+      transferCostBoundBaseWei: 100n,
+      transferCostBoundPerLegWei: 25n,
+      swapCostBoundWei: 400n,
+      maxSendBatchRecipients: 32,
+      rates: [],
+    };
+    expect(transferCostBoundWei(gas, 3)).toBe(175n);
+    expect(tokenAmountOfWei(1n, 1n)).toBe(1n);
+    expect(tokenAmountOfWei(10n ** 18n, 1_700_000_000n)).toBe(1_700_000_000n);
   });
 
   it("drops a floor in a token no form names, and keeps no term while fees are off", async () => {
     const withEurc = { ...FEES_ON, floors: [{ token: "EURC", tokenAddress: EURC, amountRaw: "200000" }, USDC_FLOOR] };
-    await expect(fetchFeeTerms(BACKEND, answering(withEurc) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
+    await expect(fetchFeeTerms(BACKEND, answering(withEurc) as unknown as typeof fetch)).resolves.toEqual({
+      ...FEES_ON,
+      gas: null,
+    });
     const feesOff = {
       ...FEES_ON,
       feesOn: false,
@@ -45,11 +122,17 @@ describe("fetchFeeTerms", () => {
       floors: [],
       observedAt: null,
     };
-    await expect(fetchFeeTerms(BACKEND, answering(feesOff) as unknown as typeof fetch)).resolves.toEqual(feesOff);
+    await expect(fetchFeeTerms(BACKEND, answering(feesOff) as unknown as typeof fetch)).resolves.toEqual({
+      ...feesOff,
+      gas: null,
+    });
   });
 
   it("reads the new fee fields", async () => {
-    await expect(fetchFeeTerms(BACKEND, answering(FEES_ON) as unknown as typeof fetch)).resolves.toEqual(FEES_ON);
+    await expect(fetchFeeTerms(BACKEND, answering(FEES_ON) as unknown as typeof fetch)).resolves.toEqual({
+      ...FEES_ON,
+      gas: null,
+    });
     const off = {
       ...FEES_ON,
       feesOn: false,
@@ -59,7 +142,10 @@ describe("fetchFeeTerms", () => {
       floors: [],
       observedAt: null,
     };
-    await expect(fetchFeeTerms(BACKEND, answering(off) as unknown as typeof fetch)).resolves.toEqual(off);
+    await expect(fetchFeeTerms(BACKEND, answering(off) as unknown as typeof fetch)).resolves.toEqual({
+      ...off,
+      gas: null,
+    });
   });
 
   it.each([

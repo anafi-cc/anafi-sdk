@@ -29,12 +29,14 @@ describe("getActivity", () => {
       { ...LANDED_ROW, redemptionId: `0x${"03".repeat(32)}`, status: "failed", fee: null },
       { ...LANDED_ROW, redemptionId: `0x${"04".repeat(32)}` },
     ];
-    await expect(getActivity(BACKEND, AA, answering(rows))).resolves.toEqual(rows);
+    await expect(getActivity(BACKEND, AA, answering(rows))).resolves.toEqual(
+      rows.map((row) => ({ ...row, gasCharge: null })),
+    );
   });
 
   it("keeps the task kind and refuses an unknown kind", async () => {
     const feeTask = { ...LANDED_ROW, kind: "off_ramp_fee" as const };
-    await expect(getActivity(BACKEND, AA, answering([feeTask]))).resolves.toEqual([feeTask]);
+    await expect(getActivity(BACKEND, AA, answering([feeTask]))).resolves.toEqual([{ ...feeTask, gasCharge: null }]);
     await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, kind: "rebate" }]))).rejects.toThrow(
       "activity[0].kind: expected payment or off_ramp_fee",
     );
@@ -53,8 +55,29 @@ describe("getActivity", () => {
     ];
     for (const fee of malformedFees) {
       await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, fee }])), JSON.stringify(fee)).resolves.toEqual(
-        [{ ...LANDED_ROW, fee: null }],
+        [{ ...LANDED_ROW, fee: null, gasCharge: null }],
       );
     }
+  });
+
+  it("parses a gas charge and maps an old row without one to null", async () => {
+    const charged = {
+      ...LANDED_ROW,
+      gasCharge: { tokenAddress: USDC, amountRaw: "123456" },
+    };
+    await expect(getActivity(BACKEND, AA, answering([charged, LANDED_ROW]))).resolves.toEqual([
+      { ...charged, gasCharge: { tokenAddress: USDC, amountRaw: 123456n } },
+      { ...LANDED_ROW, gasCharge: null },
+    ]);
+  });
+
+  it.each([
+    { tokenAddress: "bad", amountRaw: "1" },
+    { tokenAddress: USDC, amountRaw: "1.5" },
+    { tokenAddress: USDC, amountRaw: 1 },
+  ])("keeps a row but drops a malformed gas charge", async (gasCharge) => {
+    await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, gasCharge }]))).resolves.toEqual([
+      { ...LANDED_ROW, gasCharge: null },
+    ]);
   });
 });

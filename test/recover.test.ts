@@ -351,6 +351,14 @@ describe("assertRecoveredTenantValid", () => {
     expect(() => assertRecoveredTenantValid(state)).not.toThrow();
   });
 
+  it("accepts a Safe parked after it sets a module guard", () => {
+    const state: RecoveredUserState = {
+      ...PINNED_STATE,
+      tenant: { ...PINNED_STATE.tenant!, reason: "safe_module_guard_set" },
+    };
+    expect(() => assertRecoveredTenantValid(state)).not.toThrow();
+  });
+
   /** A parked tenant may carry each reason of the ERC20Allow leg. */
   it("accepts each ERC20Allow parked reason", () => {
     for (const reason of [
