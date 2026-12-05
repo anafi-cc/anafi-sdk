@@ -4,7 +4,7 @@
   "description": "TypeScript client for Anafi: DSL generation, sealing and the delegation flows of an Anafi backend and engine.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/anafi-cc/anafi-sdk.git" },
-  "homepage": "https://github.com/anafi-cc/anafi-sdk#readme",
+  "homepage": "https://docs.ana.fi/sdk/overview",
   "bugs": { "url": "https://github.com/anafi-cc/anafi-sdk/issues" },
   "type": "module",
   "engines": { "node": ">=20" },

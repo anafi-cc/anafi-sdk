@@ -4,6 +4,8 @@
 
 The TypeScript client for Anafi. It generates rule documents, seals them to the engine, and drives the delegation flows of an Anafi backend.
 
+The documentation is at [docs.ana.fi](https://docs.ana.fi): start with the [quickstart](https://docs.ana.fi/quickstart), or read the [SDK reference](https://docs.ana.fi/sdk/overview).
+
 ## Install
 
 ```sh
