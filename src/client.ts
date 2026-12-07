@@ -366,7 +366,8 @@ export interface SafeOwnerExecResult {
   txHash: Hex;
   /**
    * `true` when the Safe's inner call succeeded, and `false` when the
-   * transaction's receipt holds the Safe's `ExecutionFailure`. A write whose
+   * transaction's receipt holds the Safe's `ExecutionFailure`. An owner-sent
+   * write reads this from its own successful receipt. A relayed write whose
    * outcome the chain does not prove rejects instead (see {@link AnafiClient}).
    */
   success: boolean;
