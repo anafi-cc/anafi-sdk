@@ -74,5 +74,15 @@ export const ERC20_TRANSFER_EVENT_ABI = parseAbiItem(
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 );
 
+/**
+ * The Safe `ExecutionSuccess` event alone: the event filter of a log read for
+ * the executions of a Safe. A read without `args` filters on the event's topic
+ * only, which the Safe 1.3.0 layout (the SafeTx hash in `data`) and the 1.4.1
+ * layout (the SafeTx hash indexed) share.
+ */
+export const SAFE_EXECUTION_SUCCESS_EVENT_ABI = parseAbiItem(
+  "event ExecutionSuccess(bytes32 indexed txHash, uint256 payment)",
+);
+
 /** Safe MultiSend's single batch entry point. */
 export const SAFE_MULTI_SEND_ABI = parseAbi(["function multiSend(bytes transactions) payable"]);

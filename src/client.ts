@@ -14,6 +14,7 @@ import {
   ANAFI_REGISTRY_ABI,
   ERC20_TRANSFER_EVENT_ABI,
   SAFE_ABI,
+  SAFE_EXECUTION_SUCCESS_EVENT_ABI,
   SAFE_PROXY_FACTORY_ABI,
 } from "./abi";
 import {
@@ -214,6 +215,13 @@ export interface AnafiPublicClient extends AdapterPublicClient {
     fromBlock: bigint;
     toBlock: bigint;
   }): Promise<unknown[]>;
+  /** The `ExecutionSuccess` logs of the Safe `address` in the blocks `fromBlock` to `toBlock`, as viem's `getLogs` answers them. */
+  getLogs?(args: {
+    address: Hex;
+    event: typeof SAFE_EXECUTION_SUCCESS_EVENT_ABI;
+    fromBlock: bigint;
+    toBlock: bigint;
+  }): Promise<unknown[]>;
 }
 
 /** The wallet methods the SDK uses: signatures for writes and SIWE sign-ins, the owner's own transactions, and the wallet's present account and chain. */
@@ -287,8 +295,9 @@ export interface DslCommitSubmitResult {
   /** `inner_reverted` only for an owner-sent receipt that holds the Safe's
    * `ExecutionFailure` (see {@link SafeOwnerExecResult.success}). */
   kind: "committed" | "inner_reverted";
-  /** The block of the commit's receipt; `null` when a relayed commit's receipt
-   * did not arrive and the Safe's nonce proved the commit. */
+  /** The block of the commit's receipt or, when a relayed commit's receipt did
+   * not arrive, the block of the Safe's `ExecutionSuccess` log over the signed
+   * SafeTx (see {@link SafeOwnerExecResult.success}). */
   confirmedBlock: bigint | null;
 }
 
@@ -359,17 +368,19 @@ export interface StagedSafeDsl {
 export interface SafeOwnerExecResult {
   txHash: Hex;
   /**
-   * Whether the Safe reports that its inner call succeeded: `true` when this
-   * client's receipt holds the Safe's `ExecutionSuccess` over the signed
-   * SafeTx, or when no relayed receipt arrived and the Safe's nonce moved past
-   * the transaction's. `false` only when an owner-sent receipt holds the
-   * Safe's `ExecutionFailure`, which a transaction this client builds
-   * (`safeTxGas` and `gasPrice` of 0) does not emit. A reverted receipt, and a
-   * relayed hash whose receipt does not execute this SafeTx, reject.
+   * Whether the Safe reports that its inner call succeeded: `true` when the
+   * Safe's `ExecutionSuccess` over the signed SafeTx is on chain, in this
+   * client's receipt or, when no relayed receipt arrived, in a log scan from
+   * the tip read before the relay request. `false` only when an owner-sent
+   * receipt holds the Safe's `ExecutionFailure`, which a transaction this
+   * client builds (`safeTxGas` and `gasPrice` of 0) does not emit. A reverted
+   * receipt, a relayed hash whose receipt does not execute this SafeTx, and a
+   * relayed write with no receipt and no such log reject.
    */
   success: boolean;
-  /** The block of the transaction's receipt; `null` when a relayed transaction's
-   * receipt did not arrive and the Safe's nonce proved the write. */
+  /** The block of the transaction's receipt or, when a relayed transaction's
+   * receipt did not arrive, the block of the Safe's `ExecutionSuccess` log
+   * over the signed SafeTx. */
   confirmedBlock: bigint | null;
 }
 
@@ -386,8 +397,9 @@ export interface OnChainDslAtBlock {
  * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
  * otherwise. A relayed Safe write resolves on this client's own receipt of the
  * relayed hash, which must hold the Safe's `ExecutionSuccess` over the signed
- * SafeTx, or, when no receipt arrives within the bounded wait, on the Safe's
- * nonce past the transaction's; otherwise it rejects. A relayed deploy passes
+ * SafeTx, or, when no receipt arrives within the bounded wait, on that log in
+ * a bounded log scan from the tip read before the relay request; otherwise it
+ * rejects. A relayed deploy passes
  * through {@link waitForRelayedTransaction}. An owner-sent write resolves on
  * its own receipt. An owner operation of the ERC20Allow leg is never relayed:
  * the account sends each one as a plain transaction, and no such method reads
@@ -871,6 +883,11 @@ const SAFE_MODULE_PAGE_SIZE = 50n;
 const SAFE_MODULE_PAGE_LIMIT = 20;
 /** How long a relayed write waits for this client's RPC to return its receipt; see {@link waitForRelayedTransaction}. */
 const RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS = 60_000;
+/**
+ * The most blocks that the log scan of a relayed Safe write with no receipt reads, in one `eth_getLogs` call,
+ * from the tip read before the relay request.
+ */
+const RELAYED_SAFE_EXEC_LOG_SCAN_MAX_BLOCKS = 2_000n;
 /** How long an owner-sent transaction may take to return its receipt: the bound that a relayed request gets, {@link REQUEST_TIMEOUT_MS}. */
 const OWNER_TRANSACTION_RECEIPT_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 /** How long a subscription batch may stay pending after the wallet accepted it: the bound of an owner-sent receipt. */
@@ -1065,15 +1082,14 @@ function readErc20PaymentOutcome(
   return verdict;
 }
 
-/** One `Transfer` log that a scan read: the log, where it is, and whether the node removed it in a reorganization. */
-interface ScannedTransferLog extends Erc20PaymentTransferLocation {
+/** One log that a scan read: the log, where it is, and whether the node removed it in a reorganization. */
+interface ScannedLog extends Erc20PaymentTransferLocation {
   log: TransactionLog;
   removed: boolean;
 }
 
-/** Reads log `index` of a scan in viem's form, and throws on a missing or malformed field. */
-function readScannedTransferLog(value: unknown, index: number): ScannedTransferLog {
-  const label = `Transfer scan log ${index}`;
+/** Reads one log of a scan in viem's form, `label` in its errors, and throws on a missing or malformed field. */
+function readScannedLog(value: unknown, label: string): ScannedLog {
   const entry = responseRecord(value, label);
   const { address, topics, data, transactionHash, blockNumber, logIndex, removed } = entry;
   if (typeof address !== "string" || !isAddress(address, { strict: false }))
@@ -1953,14 +1969,42 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
+   * Returns the block of `safe`'s `ExecutionSuccess` log over the SafeTx
+   * `safeTxHash`, read in one log query from `fromBlock` to the uncached tip,
+   * at most {@link RELAYED_SAFE_EXEC_LOG_SCAN_MAX_BLOCKS} blocks; `null` when
+   * no such log is in that range. The query filters on the Safe and the event
+   * topic, so a log in the Safe 1.3.0 layout and one in the 1.4.1 layout both
+   * match. A log that the node removed in a reorganization does not count. It
+   * rejects for a public client with no `getLogs`, and when a read fails.
+   */
+  async function fetchSafeExecutionSuccessBlock(safe: Hex, safeTxHash: Hex, fromBlock: bigint): Promise<bigint | null> {
+    const { publicClient } = cfg;
+    if (publicClient.getLogs === undefined) throw new Error("this public client cannot read logs");
+    const tip = await publicClient.getBlockNumber({ cacheTime: 0 });
+    const lastAllowedBlock = fromBlock + RELAYED_SAFE_EXEC_LOG_SCAN_MAX_BLOCKS - 1n;
+    const toBlock = tip < lastAllowedBlock ? tip : lastAllowedBlock;
+    if (toBlock < fromBlock) return null;
+    const logs = await publicClient.getLogs({
+      address: safe,
+      event: SAFE_EXECUTION_SUCCESS_EVENT_ABI,
+      fromBlock,
+      toBlock,
+    });
+    const execution = logs
+      .map((log, index) => readScannedLog(log, `ExecutionSuccess scan log ${index}`))
+      .find((scanned) => !scanned.removed && logsHoldSafeExecutionSuccess([scanned.log], safe, safeTxHash));
+    return execution === undefined ? null : execution.blockNumber;
+  }
+
+  /**
    * Has the owner sign `tx` for `safe`, relays it through `sponsor_exec`, and
    * resolves from this client's own view of the chain, never from the relay's
    * `success` flag. The receipt of the relayed hash must succeed and hold the
    * Safe's `ExecutionSuccess` over the SafeTx hash of `tx`; else the write
-   * rejects. With no receipt in time, a Safe nonce above `tx.nonce` proves the
-   * write, with `confirmedBlock: null`. That proves only that a SafeTx at
-   * `tx.nonce` succeeded: another device of the owner can have sent it. A
-   * nonce at or below `tx.nonce` rejects.
+   * rejects. With no receipt in time, the write resolves only on that log,
+   * found by {@link fetchSafeExecutionSuccessBlock} from the tip read before
+   * the relay request, with the log's block. With no such log, or when that
+   * read fails, it rejects with an error that calls the outcome unconfirmed.
    */
   async function sponsorSafeExec(
     safe: Hex,
@@ -1971,6 +2015,8 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onStep?.();
     const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
     invokeSignedCallbackSafely(onSigned);
+    // The relay sends the signed calldata only after this request, so the transaction lands above this tip.
+    const tipBeforeRelay = await cfg.publicClient.getBlockNumber({ cacheTime: 0 });
     const txHash = readSponsoredSafeExecTxHash(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
@@ -1981,16 +2027,22 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const safeTxHash = safeTxSigningHash(safe, cfg.chainId, tx);
     const rawReceipt = await waitForRelayedTransactionReceipt(cfg.publicClient, txHash);
     if (rawReceipt === null) {
-      // The relay reads the chain through another provider. With no receipt here, the Safe's nonce
-      // decides: this client builds `tx` with `safeTxGas` and `gasPrice` of 0, so a failed inner call
-      // reverts the whole transaction and the nonce stays.
-      const nonce = await readSafeNonce(safe, await pinReadsAfterOwnWrite(null));
-      if (nonce <= tx.nonce) {
+      // The relay reads the chain through another provider, so this client's RPC can miss the receipt of a
+      // landed transaction. Only the Safe's own log over this SafeTx proves the write: a nonce past
+      // `tx.nonce` shows that some SafeTx at that nonce ran, and another owner transaction can take it.
+      const unconfirmed = `the outcome of relayed transaction ${txHash} for Safe transaction ${safeTxHash} of Safe ${safe} is unconfirmed: this client's RPC returned no receipt within ${RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS / 1000} s`;
+      let executionBlock: bigint | null;
+      try {
+        executionBlock = await fetchSafeExecutionSuccessBlock(safe, safeTxHash, tipBeforeRelay);
+      } catch (error) {
         throw new Error(
-          `relayed Safe transaction ${txHash} is not proven executed: this client's RPC returned no receipt within ${RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS / 1000} s, and the nonce of Safe ${safe} is ${nonce}, not above ${tx.nonce}`,
+          `${unconfirmed}, and the read of its ExecutionSuccess log failed: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
         );
       }
-      return { txHash, success: true, confirmedBlock: null };
+      if (executionBlock === null)
+        throw new Error(`${unconfirmed}, and no ExecutionSuccess log of it was found from block ${tipBeforeRelay} on`);
+      return { txHash, success: true, confirmedBlock: executionBlock };
     }
     const receipt = readTransactionOutcomeReceipt(rawReceipt, txHash);
     if (receipt.status !== "success") throw new Error(`relayed Safe transaction ${txHash} reverted`);
@@ -3095,7 +3147,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     });
     const transfer = { token: params.token, from: params.payer, to: params.payee, amount: params.amount };
     const transfers = logs
-      .map(readScannedTransferLog)
+      .map((log, index) => readScannedLog(log, `Transfer scan log ${index}`))
       .filter((scanned) => !scanned.removed && logsHoldErc20Transfer([scanned.log], transfer))
       .map(({ txHash, blockNumber, logIndex }) => ({ txHash, blockNumber, logIndex }))
       .sort((left, right) =>

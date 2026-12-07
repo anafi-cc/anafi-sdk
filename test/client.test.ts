@@ -24,7 +24,13 @@ import {
 } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
-import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
+import {
+  ANAFI_ERC20_ALLOW_ADAPTER_ABI,
+  ERC20_TRANSFER_EVENT_ABI,
+  SAFE_ABI,
+  SAFE_EXECUTION_SUCCESS_EVENT_ABI,
+  SAFE_PROXY_FACTORY_ABI,
+} from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, waitForRelayedTransaction, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
@@ -810,63 +816,148 @@ describe("Safe sponsored orchestration", () => {
     },
   );
 
-  it("proves a relayed commit by the Safe's nonce when this client's RPC returns no receipt", async () => {
-    let nonce = 3n;
+  /**
+   * A log of `safe`'s `ExecutionSuccess` over `safeTxHash` at `blockNumber`, in
+   * viem's `getLogs` form, in the Safe 1.4.1 layout (the hash in `topics[1]`)
+   * or the Safe 1.3.0 layout (the hash in the first word of `data`).
+   */
+  function buildScannedExecutionSuccessLog(safe: Hex, safeTxHash: Hex, layout: "1.4.1" | "1.3.0", blockNumber: bigint) {
+    const payment = pad("0x00", { size: 32 });
+    const placement =
+      layout === "1.4.1"
+        ? { topics: [SAFE_EXECUTION_SUCCESS_TOPIC, safeTxHash], data: payment }
+        : { topics: [SAFE_EXECUTION_SUCCESS_TOPIC], data: concatHex([safeTxHash, payment]) };
+    const transactionHash = `0x${"5e".repeat(32)}`;
+    return { address: safe, ...placement, transactionHash, blockNumber, logIndex: 0, removed: false };
+  }
+
+  /**
+   * A client whose relay answers each Safe execution as `0xdead`, a hash for
+   * which this client's RPC returns no receipt. The uncached tip is 10 until
+   * the relay request and 14 after it, and the request runs `onRelayRequest`.
+   * `getLogs` answers `scanLogs` over the last relayed SafeTx hash; with
+   * `scanLogs` of `null` the public client has no `getLogs`.
+   */
+  function makeNoReceiptRelayedClient(options: {
+    scanLogs: ((safeTxHash: Hex) => Promise<unknown[]>) | null;
+    chain?: FakeSafeChainOptions;
+    routes?: Record<string, unknown>;
+    onRelayRequest?: () => void;
+  }) {
     const relay = buildFakeSafeRelay({ txHash: "0xdead", receipt: "none" });
+    let tip = 10n;
+    const { scanLogs } = options;
+    const getLogs = vi.fn(async (_args: unknown) => {
+      const safeTxHash = relay.safeTxHashes[relay.safeTxHashes.length - 1];
+      if (scanLogs === null || safeTxHash === undefined) throw new Error("no Safe execution was relayed");
+      return scanLogs(safeTxHash);
+    });
     const publicClient: AnafiPublicClient = {
-      ...buildFakeSafePublicClient({ nonce: () => nonce }),
+      ...buildFakeSafePublicClient(options.chain),
+      getBlockNumber: vi.fn(async () => tip),
       waitForTransactionReceipt: relay.waitForTransactionReceipt,
+      ...(scanLogs === null ? {} : { getLogs }),
     };
     const fetchImpl = makeSpyRoutedFetch({
-      "/dsl/commit/stage": makeStagedDslReply(),
       "/safe/sponsor_exec": (body: Record<string, unknown>) => {
-        nonce = 4n;
+        tip = 14n;
+        options.onRelayRequest?.();
         return relay.route(body);
       },
+      ...options.routes,
     });
-    const { client } = makeClient(publicClient, fetchImpl);
-    // Silences the expected warning; the contract is the resolved outcome below.
+    return { ...makeClient(publicClient, fetchImpl), publicClient, getLogs, relay };
+  }
+
+  /** Runs `body` with the expected warning of a missing receipt silenced. */
+  async function withReceiptWarningSilenced(body: () => Promise<void>): Promise<void> {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
-      await expect(
-        client.commitDslFromSafe({
-          safe: SAFE,
-          eoa: EOA,
-          adapter: SAFE_ADAPTER,
-          yaml: EMPTY_RULES_YAML,
-          salt: SALT,
-          parent: null,
-        }),
-      ).resolves.toEqual({
-        txHash: "0xdead",
-        kind: "committed",
-        confirmedBlock: null,
-      });
+      await body();
     } finally {
       warn.mockRestore();
     }
-    const readContract = vi.mocked(publicClient.readContract).mock;
-    const nonceReadOrders = readContract.calls.flatMap(([call], index) =>
-      call.functionName === "nonce" ? [readContract.invocationCallOrder[index]] : [],
-    );
-    const receiptWaitOrder = relay.waitForTransactionReceipt.mock.invocationCallOrder[0];
-    expect(nonceReadOrders).toHaveLength(2);
-    expect(nonceReadOrders[0]).toBeLessThan(receiptWaitOrder);
-    expect(nonceReadOrders[1]).toBeGreaterThan(receiptWaitOrder);
-    expect(publicClient.getBlockNumber).toHaveBeenLastCalledWith({ cacheTime: 0 });
+  }
+
+  it.each(["1.4.1", "1.3.0"] as const)(
+    "proves a relayed commit with no receipt by the Safe's %s ExecutionSuccess log over its SafeTx",
+    async (layout) => {
+      const { client, publicClient, getLogs } = makeNoReceiptRelayedClient({
+        scanLogs: async (safeTxHash) => [
+          buildScannedExecutionSuccessLog(SAFE, `0x${"99".repeat(32)}`, layout, 11n),
+          buildScannedExecutionSuccessLog(SAFE, safeTxHash, layout, 12n),
+        ],
+        routes: { "/dsl/commit/stage": makeStagedDslReply() },
+      });
+      await withReceiptWarningSilenced(async () => {
+        await expect(
+          client.commitDslFromSafe({
+            safe: SAFE,
+            eoa: EOA,
+            adapter: SAFE_ADAPTER,
+            yaml: EMPTY_RULES_YAML,
+            salt: SALT,
+            parent: null,
+          }),
+        ).resolves.toEqual({ txHash: "0xdead", kind: "committed", confirmedBlock: 12n });
+      });
+      // The scan starts at the tip read before the relay request, 10, and ends at the uncached tip after the wait.
+      expect(getLogs.mock.calls).toEqual([
+        [{ address: SAFE, event: SAFE_EXECUTION_SUCCESS_EVENT_ABI, fromBlock: 10n, toBlock: 14n }],
+      ]);
+      expect(publicClient.getBlockNumber).toHaveBeenLastCalledWith({ cacheTime: 0 });
+    },
+  );
+
+  it("rejects a relayed write with no receipt when another SafeTx moved the Safe's nonce", async () => {
+    let nonce = 3n;
+    const { client, relay } = makeNoReceiptRelayedClient({
+      scanLogs: async () => [buildScannedExecutionSuccessLog(SAFE, `0x${"99".repeat(32)}`, "1.4.1", 12n)],
+      chain: { nonce: () => nonce },
+      onRelayRequest: () => {
+        nonce = 4n;
+      },
+    });
+    await withReceiptWarningSilenced(async () => {
+      const disabling = client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER });
+      await expect(disabling).rejects.toThrow(/no ExecutionSuccess log of it was found from block 10 on/);
+      await expect(disabling).rejects.toThrow(
+        `the outcome of relayed transaction 0xdead for Safe transaction ${relay.safeTxHashes[0]} of Safe ${SAFE} is unconfirmed`,
+      );
+    });
   });
 
-  it("rejects a relayed write with no receipt while the Safe's nonce has not moved", async () => {
-    const { client } = makeRelayedClient({}, {}, { receipt: "none" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
+  it("rejects a relayed write with no receipt when the Safe has not executed it", async () => {
+    const { client } = makeNoReceiptRelayedClient({ scanLogs: async () => [] });
+    await withReceiptWarningSilenced(async () => {
       await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
-        /nonce of Safe .* is 3, not above 3/,
+        /is unconfirmed: .* no ExecutionSuccess log of it was found from block 10 on/,
       );
-    } finally {
-      warn.mockRestore();
-    }
+    });
   });
+
+  it.each([
+    ["has no log query", null, /the read of its ExecutionSuccess log failed: this public client cannot read logs/],
+    [
+      "fails the log query",
+      async () => {
+        throw new Error("eth_getLogs refused");
+      },
+      /the read of its ExecutionSuccess log failed: eth_getLogs refused/,
+    ],
+  ] as const)(
+    "rejects a relayed write with no receipt as unconfirmed when the public client %s",
+    async (_, scanLogs, error) => {
+      const { client } = makeNoReceiptRelayedClient({ scanLogs });
+      await withReceiptWarningSilenced(async () => {
+        const disabling = client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER });
+        await expect(disabling).rejects.toThrow(
+          /relayed transaction 0xdead for Safe transaction 0x[0-9a-f]{64} .* is unconfirmed/,
+        );
+        await expect(disabling).rejects.toThrow(error);
+      });
+    },
+  );
 
   it("waits out an RPC whose nodes know the mined relayed transaction before they serve its receipt", async () => {
     // A load-balanced RPC: one node already has the transaction in block
