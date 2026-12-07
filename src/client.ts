@@ -1,4 +1,14 @@
-import { bytesToHex, encodeFunctionData, hexToBytes, isAddress, isHex, toEventSelector, zeroAddress } from "viem";
+import {
+  bytesToHex,
+  encodeFunctionData,
+  hexToBytes,
+  isAddress,
+  isHex,
+  size,
+  slice,
+  toEventSelector,
+  zeroAddress,
+} from "viem";
 import {
   ANAFI_DSL_REGISTRY_ABI,
   ANAFI_REGISTRY_ABI,
@@ -141,6 +151,7 @@ import {
   previousSafeModule,
   safeSaltNonce,
   safeSetupInitializer,
+  safeTxSigningHash,
   safeTxTypedData,
   SAFE_MODULE_LIST_SENTINEL,
   type SafeBatchLeg,
@@ -273,9 +284,11 @@ export interface ProvisionWalletResult {
 /** Result of a DSL commit, including the actual inner execution outcome. */
 export interface DslCommitSubmitResult {
   txHash: Hex;
+  /** `inner_reverted` only for an owner-sent receipt that holds the Safe's
+   * `ExecutionFailure` (see {@link SafeOwnerExecResult.success}). */
   kind: "committed" | "inner_reverted";
   /** The block of the commit's receipt; `null` when a relayed commit's receipt
-   * did not arrive (see {@link waitForRelayedTransaction}). */
+   * did not arrive and the Safe's nonce proved the commit. */
   confirmedBlock: bigint | null;
 }
 
@@ -345,10 +358,18 @@ export interface StagedSafeDsl {
 /** The outcome of one owner-authorized Safe execution, relayed or sent from the owner's EOA. */
 export interface SafeOwnerExecResult {
   txHash: Hex;
-  /** Whether the Safe reports that its inner call succeeded. */
+  /**
+   * Whether the Safe reports that its inner call succeeded: `true` when this
+   * client's receipt holds the Safe's `ExecutionSuccess` over the signed
+   * SafeTx, or when no relayed receipt arrived and the Safe's nonce moved past
+   * the transaction's. `false` only when an owner-sent receipt holds the
+   * Safe's `ExecutionFailure`, which a transaction this client builds
+   * (`safeTxGas` and `gasPrice` of 0) does not emit. A reverted receipt, and a
+   * relayed hash whose receipt does not execute this SafeTx, reject.
+   */
   success: boolean;
   /** The block of the transaction's receipt; `null` when a relayed transaction's
-   * receipt did not arrive (see {@link waitForRelayedTransaction}). */
+   * receipt did not arrive and the Safe's nonce proved the write. */
   confirmedBlock: bigint | null;
 }
 
@@ -363,10 +384,14 @@ export interface OnChainDslAtBlock {
  * Safe deploy, or one owner-authorized Safe transaction — is relayed when the
  * backend pays for it (fees are off, or the account has a sponsor: see
  * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
- * otherwise. A relayed write passes through {@link waitForRelayedTransaction}
- * before it resolves. An owner-sent write resolves on its own receipt. An
- * owner operation of the ERC20Allow leg is never relayed: the account sends
- * each one as a plain transaction, and no such method reads the sponsorship.
+ * otherwise. A relayed Safe write resolves on this client's own receipt of the
+ * relayed hash, which must hold the Safe's `ExecutionSuccess` over the signed
+ * SafeTx, or, when no receipt arrives within the bounded wait, on the Safe's
+ * nonce past the transaction's; otherwise it rejects. A relayed deploy passes
+ * through {@link waitForRelayedTransaction}. An owner-sent write resolves on
+ * its own receipt. An owner operation of the ERC20Allow leg is never relayed:
+ * the account sends each one as a plain transaction, and no such method reads
+ * the sponsorship.
  *
  * A read that takes {@link BlockReadOptions} reads at its block under the
  * retry rule of {@link readAtBlock}; without them it reads as it always did.
@@ -886,11 +911,17 @@ const SELF_FUNDED_REVOKE_HINT =
  * backend's relay and the admin command-line tool read the same event.
  */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
+/**
+ * The topic of Safe's `ExecutionSuccess(bytes32,uint256)`: a Safe emits it from
+ * `execTransaction` once its inner call succeeded. From Safe 1.4.1 on the SafeTx
+ * hash is indexed (`topics[1]`); Safe 1.3.0 puts it in the first 32-byte word of `data`.
+ */
+const SAFE_EXECUTION_SUCCESS_TOPIC = toEventSelector("ExecutionSuccess(bytes32,uint256)");
 
-/** The receipt fields that decide an owner-sent transaction's outcome, and the block it landed in. */
-interface OwnerTransactionReceipt {
+/** The receipt fields that decide a transaction's outcome: its status, its logs, and the block it landed in. */
+interface TransactionOutcomeReceipt {
   status: "success" | "reverted";
-  logs: { address: Hex; topics: Hex[] }[];
+  logs: TransactionLog[];
   blockNumber: bigint;
 }
 
@@ -901,8 +932,11 @@ function readReceiptBlockNumber(receipt: Record<string, unknown>, label: string)
   return receipt.blockNumber;
 }
 
-/** Reads the receipt that `publicClient` returned for `txHash`, rather than casting it. */
-function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransactionReceipt {
+/**
+ * Reads the receipt that `publicClient` returned for `txHash`, rather than
+ * casting it. A log with no valid address, topics or hex `data` is refused.
+ */
+function readTransactionOutcomeReceipt(value: unknown, txHash: Hex): TransactionOutcomeReceipt {
   const label = `receipt of ${txHash}`;
   const receipt = responseRecord(value, label);
   if (receipt.status !== "success" && receipt.status !== "reverted") throw new Error(`${label}: invalid status`);
@@ -913,12 +947,30 @@ function readOwnerTransactionReceipt(value: unknown, txHash: Hex): OwnerTransact
       throw new Error(`${label} log ${index}: invalid address`);
     if (!Array.isArray(log.topics) || !log.topics.every((topic) => typeof topic === "string" && isHex(topic)))
       throw new Error(`${label} log ${index}: invalid topics`);
-    return { address: log.address as Hex, topics: log.topics as Hex[] };
+    if (typeof log.data !== "string" || !isHex(log.data)) throw new Error(`${label} log ${index}: invalid data`);
+    return { address: log.address as Hex, topics: log.topics as Hex[], data: log.data };
   });
   return { status: receipt.status, logs, blockNumber: readReceiptBlockNumber(receipt, label) };
 }
 
-/** The receipt of a payment: what an owner receipt holds, plus the data of each log and the hash of the transaction that was mined. */
+/** The SafeTx hash that a Safe execution log names: `topics[1]` from Safe 1.4.1 on, the first 32-byte word of `data` on Safe 1.3.0, `null` when the log holds neither. */
+function readSafeExecutionLogTxHash(log: TransactionLog): Hex | null {
+  if (log.topics.length >= 2) return log.topics[1];
+  return size(log.data) >= 32 ? slice(log.data, 0, 32) : null;
+}
+
+/** Whether `logs` of a mined transaction hold `safe`'s `ExecutionSuccess` over the SafeTx `safeTxHash`. */
+function logsHoldSafeExecutionSuccess(logs: readonly TransactionLog[], safe: Hex, safeTxHash: Hex): boolean {
+  const wanted = safeTxHash.toLowerCase();
+  return logs.some(
+    (log) =>
+      sameAddress(log.address, safe) &&
+      log.topics[0] === SAFE_EXECUTION_SUCCESS_TOPIC &&
+      readSafeExecutionLogTxHash(log)?.toLowerCase() === wanted,
+  );
+}
+
+/** The receipt of a payment: what an outcome receipt holds, plus the hash of the transaction that was mined. */
 interface Erc20PaymentReceipt {
   status: "success" | "reverted";
   logs: TransactionLog[];
@@ -928,28 +980,18 @@ interface Erc20PaymentReceipt {
 
 /**
  * Reads the receipt of a payment that the wallet submitted as
- * `submittedTxHash`. On top of {@link readOwnerTransactionReceipt} it reads
- * the data of each log, which holds the amount of a `Transfer` event, and
+ * `submittedTxHash`. On top of {@link readTransactionOutcomeReceipt} it reads
  * the hash of the mined transaction, which differs from `submittedTxHash`
- * after a replacement. A log with no hex `data` and a missing or malformed
- * `transactionHash` are refused, because the outcome names the mined
- * transaction.
+ * after a replacement. A missing or malformed `transactionHash` is refused,
+ * because the outcome names the mined transaction.
  */
 function readErc20PaymentReceipt(value: unknown, submittedTxHash: Hex): Erc20PaymentReceipt {
-  const ownerReceipt = readOwnerTransactionReceipt(value, submittedTxHash);
+  const outcomeReceipt = readTransactionOutcomeReceipt(value, submittedTxHash);
   const label = `receipt of ${submittedTxHash}`;
-  const receipt = responseRecord(value, label);
-  // readOwnerTransactionReceipt refused a receipt whose logs are not an array of records.
-  const rawLogs = receipt.logs as Record<string, unknown>[];
-  const logs = ownerReceipt.logs.map((log, index) => {
-    const data = rawLogs[index]?.data;
-    if (typeof data !== "string" || !isHex(data)) throw new Error(`${label} log ${index}: invalid data`);
-    return { ...log, data };
-  });
-  const transactionHash = receipt.transactionHash;
+  const transactionHash = responseRecord(value, label).transactionHash;
   if (typeof transactionHash !== "string") throw new Error(`${label}: invalid transactionHash`);
   assertBytes32Hex(transactionHash as Hex, `${label} transactionHash`);
-  return { ...ownerReceipt, logs, transactionHash: transactionHash as Hex };
+  return { ...outcomeReceipt, transactionHash: transactionHash as Hex };
 }
 
 /** How a wallet replaced a pending owner transaction, in viem's words. */
@@ -1056,6 +1098,30 @@ function readScannedTransferLog(value: unknown, index: number): ScannedTransferL
 /**
  * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
  * `publicClient`'s own RPC to return the receipt of `txHash`, a transaction
+ * the backend's relay reported landed, with the wait that
+ * {@link waitForRelayedTransaction} describes. Resolves with the receipt as
+ * the RPC answered it, not yet read, or with `null` when it did not arrive.
+ * It never rejects.
+ */
+async function waitForRelayedTransactionReceipt(publicClient: AnafiPublicClient, txHash: Hex): Promise<unknown | null> {
+  try {
+    return await publicClient.waitForTransactionReceipt({
+      hash: txHash,
+      timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS,
+      checkReplacement: false,
+    });
+  } catch (error) {
+    console.warn(
+      `this client's RPC returned no receipt for relayed transaction ${txHash}; reading on without it`,
+      error,
+    );
+    return null;
+  }
+}
+
+/**
+ * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
+ * `publicClient`'s own RPC to return the receipt of `txHash`, a transaction
  * the backend's relay reported landed. Resolves with the receipt's block, or
  * with `null` when the receipt did not arrive or carried no valid block.
  *
@@ -1070,13 +1136,10 @@ function readScannedTransferLog(value: unknown, index: number): ScannedTransferL
  * to read its receipt from a node behind it, and stop the wait at once.
  */
 export async function waitForRelayedTransaction(publicClient: AnafiPublicClient, txHash: Hex): Promise<bigint | null> {
+  const receipt = await waitForRelayedTransactionReceipt(publicClient, txHash);
+  if (receipt === null) return null;
+  const label = `receipt of relayed transaction ${txHash}`;
   try {
-    const label = `receipt of relayed transaction ${txHash}`;
-    const receipt = await publicClient.waitForTransactionReceipt({
-      hash: txHash,
-      timeout: RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS,
-      checkReplacement: false,
-    });
     return readReceiptBlockNumber(responseRecord(receipt, label), label);
   } catch (error) {
     console.warn(
@@ -1171,11 +1234,9 @@ function readProvisionWalletResult(value: unknown): Omit<ProvisionWalletResult, 
   return { aa: account, accountKind: body.accountKind, kind: body.kind, ...(txHash === undefined ? {} : { txHash }) };
 }
 
-/** Reads the relay's reply to a Safe execution; the block comes from this client's own receipt wait. */
-function readSafeOwnerExecResult(value: unknown): Omit<SafeOwnerExecResult, "confirmedBlock"> {
-  const body = responseRecord(value, "safe.sponsor_exec");
-  if (typeof body.success !== "boolean") throw new Error("safe.sponsor_exec: invalid success flag");
-  return { txHash: readResponseHex(body.txHash, "safe.sponsor_exec.txHash"), success: body.success };
+/** Reads the hash of the transaction that the relay reports mined for a Safe execution; the chain decides the outcome. */
+function readSponsoredSafeExecTxHash(value: unknown): Hex {
+  return readResponseHex(responseRecord(value, "safe.sponsor_exec").txHash, "safe.sponsor_exec.txHash");
 }
 
 /** Gives `step` to `onStep`; a thrown callback does not stop the flow, and the warning names the step, an object step as its JSON. */
@@ -1708,11 +1769,11 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     to: Hex,
     data: Hex,
     onSent?: () => void,
-  ): Promise<{ txHash: Hex; receipt: OwnerTransactionReceipt }> {
+  ): Promise<{ txHash: Hex; receipt: TransactionOutcomeReceipt }> {
     const { submittedTxHash, rawReceipt } = await sendOwnerTransactionAndAwaitReceipt(eoa, to, data, () =>
       invokeSignedCallbackSafely(onSent),
     );
-    const receipt = readOwnerTransactionReceipt(rawReceipt, submittedTxHash);
+    const receipt = readTransactionOutcomeReceipt(rawReceipt, submittedTxHash);
     if (receipt.status !== "success") throw new Error(`owner transaction ${submittedTxHash} reverted`);
     return { txHash: submittedTxHash, receipt };
   }
@@ -1891,6 +1952,16 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     throw new Error(`Safe ${safe} module list exceeded ${SAFE_MODULE_PAGE_LIMIT} pages`);
   }
 
+  /**
+   * Has the owner sign `tx` for `safe`, relays it through `sponsor_exec`, and
+   * resolves from this client's own view of the chain, never from the relay's
+   * `success` flag. The receipt of the relayed hash must succeed and hold the
+   * Safe's `ExecutionSuccess` over the SafeTx hash of `tx`; else the write
+   * rejects. With no receipt in time, a Safe nonce above `tx.nonce` proves the
+   * write, with `confirmedBlock: null`. That proves only that a SafeTx at
+   * `tx.nonce` succeeded: another device of the owner can have sent it. A
+   * nonce at or below `tx.nonce` rejects.
+   */
   async function sponsorSafeExec(
     safe: Hex,
     tx: SafeTransaction,
@@ -1900,16 +1971,33 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     onStep?.();
     const signature = await cfg.walletClient.signTypedData(safeTxTypedData(safe, cfg.chainId, tx));
     invokeSignedCallbackSafely(onSigned);
-    const relayed = readSafeOwnerExecResult(
+    const txHash = readSponsoredSafeExecTxHash(
       await postJson(`/api/wallets/${safe}/safe/sponsor_exec`, {
         network: cfg.network,
         account: safe,
         execTransactionCalldata: execTransactionCalldata(tx, signature),
       }),
     );
-    // An inner revert still landed and moved the Safe's nonce, so it is waited for too.
-    const confirmedBlock = await waitForRelayedTransaction(cfg.publicClient, relayed.txHash);
-    return { ...relayed, confirmedBlock };
+    const safeTxHash = safeTxSigningHash(safe, cfg.chainId, tx);
+    const rawReceipt = await waitForRelayedTransactionReceipt(cfg.publicClient, txHash);
+    if (rawReceipt === null) {
+      // The relay reads the chain through another provider. With no receipt here, the Safe's nonce
+      // decides: this client builds `tx` with `safeTxGas` and `gasPrice` of 0, so a failed inner call
+      // reverts the whole transaction and the nonce stays.
+      const nonce = await readSafeNonce(safe, await pinReadsAfterOwnWrite(null));
+      if (nonce <= tx.nonce) {
+        throw new Error(
+          `relayed Safe transaction ${txHash} is not proven executed: this client's RPC returned no receipt within ${RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS / 1000} s, and the nonce of Safe ${safe} is ${nonce}, not above ${tx.nonce}`,
+        );
+      }
+      return { txHash, success: true, confirmedBlock: null };
+    }
+    const receipt = readTransactionOutcomeReceipt(rawReceipt, txHash);
+    if (receipt.status !== "success") throw new Error(`relayed Safe transaction ${txHash} reverted`);
+    if (!logsHoldSafeExecutionSuccess(receipt.logs, safe, safeTxHash)) {
+      throw new Error(`relayed transaction ${txHash} did not execute Safe transaction ${safeTxHash} of Safe ${safe}`);
+    }
+    return { txHash, success: true, confirmedBlock: receipt.blockNumber };
   }
 
   /**
@@ -2702,7 +2790,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         continue;
       }
       const { submittedTxHash } = mined;
-      const receipt = readOwnerTransactionReceipt(mined.rawReceipt, submittedTxHash);
+      const receipt = readTransactionOutcomeReceipt(mined.rawReceipt, submittedTxHash);
       if (receipt.status !== "success") return { kind: "step_reverted", step, txHash: submittedTxHash };
       sentStepTxHashes.set(step, submittedTxHash);
       lastReceiptBlock = receipt.blockNumber;
