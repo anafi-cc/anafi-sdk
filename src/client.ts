@@ -374,10 +374,10 @@ export interface SafeOwnerExecResult {
    * in a log scan from the tip read before the relay request. An owner-sent
    * write answers `true` for a successful receipt of its own transaction
    * without the Safe's `ExecutionFailure`, and `false` when the receipt holds
-   * that event, which a transaction this client builds (`safeTxGas` and
-   * `gasPrice` of 0) does not emit. A reverted receipt, a relayed hash whose
-   * receipt does not execute this SafeTx, and a relayed write with no receipt
-   * and no such log reject.
+   * that event. Whether a Safe can emit it depends on the gas fields that
+   * {@link buildSafeCallTransaction} and {@link buildSafeBatchTransaction}
+   * set. A reverted receipt, a relayed hash whose receipt does not execute
+   * this SafeTx, and a relayed write with no receipt and no such log reject.
    */
   success: boolean;
   /** The block of the transaction's receipt or, when a relayed transaction's
@@ -2030,8 +2030,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     const rawReceipt = await waitForRelayedTransactionReceipt(cfg.publicClient, txHash);
     if (rawReceipt === null) {
       // The relay reads the chain through another provider, so this client's RPC can miss the receipt of a
-      // landed transaction. Only the Safe's own log over this SafeTx proves the write: a nonce past
-      // `tx.nonce` shows that some SafeTx at that nonce ran, and another owner transaction can take it.
+      // landed transaction. Only the Safe's own log over this SafeTx proves the write.
       const unconfirmed = `the outcome of relayed transaction ${txHash} for Safe transaction ${safeTxHash} of Safe ${safe} is unconfirmed: this client's RPC returned no receipt within ${RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS / 1000} s`;
       let executionBlock: bigint | null;
       try {

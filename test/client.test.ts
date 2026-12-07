@@ -290,21 +290,15 @@ function buildOwnerSentPublicClient(
   };
 }
 
-/**
- * What this client's RPC answers for the hash that {@link buildFakeSafeRelay}
- * relays: a receipt with the Safe's `ExecutionSuccess` over the relayed SafeTx
- * in its Safe 1.4.1 or its Safe 1.3.0 layout, a reverted receipt, a receipt
- * with no Safe log, one whose `ExecutionSuccess` names another SafeTx, one
- * whose `ExecutionSuccess` comes from another contract, or no receipt.
- */
+/** What this client's RPC answers for the hash that {@link buildFakeSafeRelay} relays. */
 type FakeRelayedSafeExecReceipt =
-  | "execution_success"
-  | "execution_success_1_3_0"
+  | "execution_success" // a receipt with the Safe's `ExecutionSuccess` over the relayed SafeTx, Safe 1.4.1 layout
+  | "execution_success_1_3_0" // the same receipt in the Safe 1.3.0 layout
   | "reverted"
   | "no_safe_log"
-  | "other_safe_tx"
-  | "other_address"
-  | "none";
+  | "other_safe_tx" // a receipt whose `ExecutionSuccess` names another SafeTx
+  | "other_address" // a receipt whose `ExecutionSuccess` comes from another contract
+  | "none"; // no receipt
 
 /** The Safe transaction that `execTransactionCalldata` carries, with the `nonce` the Safe signs it at. */
 function relayedSafeTransaction(execTransactionCalldata: Hex, nonce: bigint): SafeTransaction {
