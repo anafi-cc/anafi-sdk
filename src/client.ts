@@ -368,14 +368,16 @@ export interface StagedSafeDsl {
 export interface SafeOwnerExecResult {
   txHash: Hex;
   /**
-   * Whether the Safe reports that its inner call succeeded: `true` when the
-   * Safe's `ExecutionSuccess` over the signed SafeTx is on chain, in this
-   * client's receipt or, when no relayed receipt arrived, in a log scan from
-   * the tip read before the relay request. `false` only when an owner-sent
-   * receipt holds the Safe's `ExecutionFailure`, which a transaction this
-   * client builds (`safeTxGas` and `gasPrice` of 0) does not emit. A reverted
-   * receipt, a relayed hash whose receipt does not execute this SafeTx, and a
-   * relayed write with no receipt and no such log reject.
+   * Whether the Safe reports that its inner call succeeded. A relayed write
+   * answers `true` only when the Safe's `ExecutionSuccess` over the signed
+   * SafeTx is on chain, in this client's receipt or, when no receipt arrived,
+   * in a log scan from the tip read before the relay request. An owner-sent
+   * write answers `true` for a successful receipt of its own transaction
+   * without the Safe's `ExecutionFailure`, and `false` when the receipt holds
+   * that event, which a transaction this client builds (`safeTxGas` and
+   * `gasPrice` of 0) does not emit. A reverted receipt, a relayed hash whose
+   * receipt does not execute this SafeTx, and a relayed write with no receipt
+   * and no such log reject.
    */
   success: boolean;
   /** The block of the transaction's receipt or, when a relayed transaction's
