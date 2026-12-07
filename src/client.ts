@@ -292,12 +292,9 @@ export interface ProvisionWalletResult {
 /** Result of a DSL commit, including the actual inner execution outcome. */
 export interface DslCommitSubmitResult {
   txHash: Hex;
-  /** `inner_reverted` only for an owner-sent receipt that holds the Safe's
-   * `ExecutionFailure` (see {@link SafeOwnerExecResult.success}). */
+  /** `inner_reverted` exactly when the commit's {@link SafeOwnerExecResult.success} is `false`. */
   kind: "committed" | "inner_reverted";
-  /** The block of the commit's receipt or, when a relayed commit's receipt did
-   * not arrive, the block of the Safe's `ExecutionSuccess` log over the signed
-   * SafeTx (see {@link SafeOwnerExecResult.success}). */
+  /** The commit's {@link SafeOwnerExecResult.confirmedBlock}. */
   confirmedBlock: bigint | null;
 }
 
@@ -368,16 +365,9 @@ export interface StagedSafeDsl {
 export interface SafeOwnerExecResult {
   txHash: Hex;
   /**
-   * Whether the Safe reports that its inner call succeeded. A relayed write
-   * answers `true` only when the Safe's `ExecutionSuccess` over the signed
-   * SafeTx is on chain, in this client's receipt or, when no receipt arrived,
-   * in a log scan from the tip read before the relay request. An owner-sent
-   * write answers `true` for a successful receipt of its own transaction
-   * without the Safe's `ExecutionFailure`, and `false` when the receipt holds
-   * that event. Whether a Safe can emit it depends on the gas fields that
-   * {@link buildSafeCallTransaction} and {@link buildSafeBatchTransaction}
-   * set. A reverted receipt, a relayed hash whose receipt does not execute
-   * this SafeTx, and a relayed write with no receipt and no such log reject.
+   * `true` when the Safe's inner call succeeded, and `false` when the
+   * transaction's receipt holds the Safe's `ExecutionFailure`. A write whose
+   * outcome the chain does not prove rejects instead (see {@link AnafiClient}).
    */
   success: boolean;
   /** The block of the transaction's receipt or, when a relayed transaction's
@@ -397,15 +387,13 @@ export interface OnChainDslAtBlock {
  * Safe deploy, or one owner-authorized Safe transaction — is relayed when the
  * backend pays for it (fees are off, or the account has a sponsor: see
  * {@link AnafiClient.fetchWalletSponsorship}), and the owner's EOA sends it
- * otherwise. A relayed Safe write resolves on this client's own receipt of the
- * relayed hash, which must hold the Safe's `ExecutionSuccess` over the signed
- * SafeTx, or, when no receipt arrives within the bounded wait, on that log in
- * a bounded log scan from the tip read before the relay request; otherwise it
- * rejects. A relayed deploy passes
- * through {@link waitForRelayedTransaction}. An owner-sent write resolves on
- * its own receipt. An owner operation of the ERC20Allow leg is never relayed:
- * the account sends each one as a plain transaction, and no such method reads
- * the sponsorship.
+ * otherwise. A relayed Safe write resolves only when this client's own reads
+ * of the chain show the Safe's `ExecutionSuccess` over the signed SafeTx, and
+ * rejects otherwise. A relayed deploy passes through
+ * {@link waitForRelayedTransaction}. An owner-sent write resolves on its own
+ * receipt. An owner operation of the ERC20Allow leg is never relayed: the
+ * account sends each one as a plain transaction, and no such method reads the
+ * sponsorship.
  *
  * A read that takes {@link BlockReadOptions} reads at its block under the
  * retry rule of {@link readAtBlock}; without them it reads as it always did.
@@ -932,8 +920,8 @@ const SELF_FUNDED_REVOKE_HINT =
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
 /**
  * The topic of Safe's `ExecutionSuccess(bytes32,uint256)`: a Safe emits it from
- * `execTransaction` once its inner call succeeded. From Safe 1.4.1 on the SafeTx
- * hash is indexed (`topics[1]`); Safe 1.3.0 puts it in the first 32-byte word of `data`.
+ * `execTransaction` once its inner call succeeded, over the SafeTx hash that
+ * {@link readSafeExecutionLogTxHash} reads.
  */
 const SAFE_EXECUTION_SUCCESS_TOPIC = toEventSelector("ExecutionSuccess(bytes32,uint256)");
 
@@ -1975,9 +1963,10 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
    * `safeTxHash`, read in one log query from `fromBlock` to the uncached tip,
    * at most {@link RELAYED_SAFE_EXEC_LOG_SCAN_MAX_BLOCKS} blocks; `null` when
    * no such log is in that range. The query filters on the Safe and the event
-   * topic, so a log in the Safe 1.3.0 layout and one in the 1.4.1 layout both
-   * match. A log that the node removed in a reorganization does not count. It
-   * rejects for a public client with no `getLogs`, and when a read fails.
+   * topic only, so it matches each log layout that
+   * {@link readSafeExecutionLogTxHash} reads. A log that the node removed in a
+   * reorganization does not count. It rejects for a public client with no
+   * `getLogs`, and when a read fails.
    */
   async function fetchSafeExecutionSuccessBlock(safe: Hex, safeTxHash: Hex, fromBlock: bigint): Promise<bigint | null> {
     const { publicClient } = cfg;
