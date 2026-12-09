@@ -13,7 +13,7 @@ describe("sealRequest", () => {
     const info = dslSealInfo(NETWORK, AA);
     const body = new TextEncoder().encode("salt‖yaml");
     const findings = JSON.stringify({
-      warnings: [{ check: "self_send", message: "rule 'x': pays this wallet itself" }],
+      warnings: [{ check: "self_send", rule: "x", message: "rule 'x': pays this wallet itself" }],
     });
 
     const { sealed, secret } = await sealRequest(enginePubkey, info, body);

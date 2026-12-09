@@ -808,7 +808,7 @@ describe("Safe sponsored orchestration", () => {
 
 describe("staging before signing", () => {
   /** The engine's sealed findings, byte for byte in the wire form that the engine's own tests freeze. */
-  const SEALED_FINDINGS = `{"warnings":[{"check":"unused_variable","message":"variable 'x' is never used"}]}`;
+  const SEALED_FINDINGS = `{"warnings":[{"check":"unused_variable","rule":null,"message":"variable 'x' is never used"},{"check":"self_send","rule":"pay","message":"rule 'pay': pays this wallet itself"}]}`;
 
   /** A backend whose engine stages every document with `SEALED_FINDINGS` sealed to the pusher, and whose relay lands every Safe call. */
   async function stagingClient(moduleEnabled: boolean) {
@@ -919,7 +919,10 @@ describe("staging before signing", () => {
       write: "arm",
     });
 
-    expect(stagedDocument.warnings).toEqual([{ check: "unused_variable", message: "variable 'x' is never used" }]);
+    expect(stagedDocument.warnings).toEqual([
+      { check: "unused_variable", rule: null, message: "variable 'x' is never used" },
+      { check: "self_send", rule: "pay", message: "rule 'pay': pays this wallet itself" },
+    ]);
     expect(stagedDocument.commitment).toBe(dslCommitment(SALT, EMPTY_RULES_YAML));
     expect(wallet.signTypedData).not.toHaveBeenCalled();
     expect(relayed).toHaveLength(0);

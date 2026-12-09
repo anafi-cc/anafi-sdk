@@ -1164,7 +1164,11 @@ function readStagedDslReply(value: unknown): StagedDslReply {
 function isDslStageWarning(value: unknown): value is DslStageWarning {
   if (typeof value !== "object" || value === null) return false;
   const entry = value as Record<string, unknown>;
-  return typeof entry.check === "string" && typeof entry.message === "string";
+  return (
+    typeof entry.check === "string" &&
+    (typeof entry.rule === "string" || entry.rule === null) &&
+    typeof entry.message === "string"
+  );
 }
 
 /** Reads the provisioning route's reply; the block comes from this client's own receipt wait. */
@@ -1801,7 +1805,9 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       const decoded: unknown = JSON.parse(new TextDecoder().decode(opened));
       const warnings = responseRecord(decoded, "stageDsl warnings").warnings;
       if (!Array.isArray(warnings)) return [];
-      return warnings.every(isDslStageWarning) ? warnings.map(({ check, message }) => ({ check, message })) : [];
+      return warnings.every(isDslStageWarning)
+        ? warnings.map(({ check, rule, message }) => ({ check, rule, message }))
+        : [];
     } catch (error) {
       console.error("anafi-sdk: could not open the engine's DSL sanity findings", error);
       return [];
