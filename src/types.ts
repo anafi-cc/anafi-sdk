@@ -14,6 +14,19 @@ export interface OnChainDsl {
 }
 
 /**
+ * One sanity warning of the engine over a staged document, as
+ * `anafi_common::DslStageWarning` seals it to the pusher.
+ */
+export interface DslStageWarning {
+  /** The stable snake_case name of the engine's check that found it, such as
+   * `fee_token_share_spends_top_ups`: a caller that shows its own text for a
+   * check matches on this name, never on `message`. */
+  check: string;
+  /** The engine's text of the warning, to show verbatim. */
+  message: string;
+}
+
+/**
  * Each chain's EVM chain id, keyed by its canonical token. The Rust
  * implementation of the network table owns both, and `test/network.test.ts` holds
  * this copy equal to `test/vectors.json`'s `networkChainIds` entry.

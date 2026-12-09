@@ -35,7 +35,7 @@ import {
   type OwnerRequestStopReason,
   type TransactionLog,
 } from "./erc20Payment";
-import type { Erc20Token, Hex, OnChainDsl, RoutingToken } from "./types";
+import type { DslStageWarning, Erc20Token, Hex, OnChainDsl, RoutingToken } from "./types";
 
 /** The allowance that the Anafi dapp asks the owner to approve: `approve(adapter, max)`. */
 export const ERC20_ALLOW_UNLIMITED_ALLOWANCE: bigint = maxUint256;
@@ -588,8 +588,8 @@ export interface StagedErc20AllowDsl {
   engineSig: Hex;
   /** The deadline of the engine's attestation, in Unix seconds. */
   attestationValidUntilUnixSeconds: number;
-  /** The engine's sanity findings, verbatim and in its order. */
-  warnings: string[];
+  /** The engine's sanity findings, in its order, each with its check. */
+  warnings: DslStageWarning[];
   /** tokens(D): each send token, each exchange input token and the fee token, in document order, the fee token last when it is new. */
   tokens: Erc20Token[];
   /** The tokens of `tokens` whose allowance was 0 at the stage read. */

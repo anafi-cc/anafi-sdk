@@ -807,9 +807,10 @@ describe("Safe sponsored orchestration", () => {
 });
 
 describe("staging before signing", () => {
-  const WARNING = "rule 'payday': pays this wallet itself";
+  /** The engine's sealed findings, byte for byte as `core/common/tests/unit/dsl.rs` freezes them. */
+  const SEALED_FINDINGS = `{"warnings":[{"check":"unused_variable","message":"variable 'x' is never used"}]}`;
 
-  /** A backend whose engine stages every document with `WARNING` sealed to the pusher, and whose relay lands every Safe call. */
+  /** A backend whose engine stages every document with `SEALED_FINDINGS` sealed to the pusher, and whose relay lands every Safe call. */
   async function stagingClient(moduleEnabled: boolean) {
     const keyPair = await suite.kem.generateKeyPair();
     const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
@@ -818,7 +819,7 @@ describe("staging before signing", () => {
       if (url.endsWith("/sponsorship")) return jsonResponse(FEES_OFF_SPONSORSHIP);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (url.endsWith("/dsl/commit/stage")) {
-        const findings = new TextEncoder().encode(JSON.stringify({ messages: [WARNING] }));
+        const findings = new TextEncoder().encode(SEALED_FINDINGS);
         const exchange = await openRequestAndSealReply(
           keyPair.privateKey,
           body.sealed as SealedEnvelope,
@@ -918,7 +919,7 @@ describe("staging before signing", () => {
       write: "arm",
     });
 
-    expect(stagedDocument.warnings).toEqual([WARNING]);
+    expect(stagedDocument.warnings).toEqual([{ check: "unused_variable", message: "variable 'x' is never used" }]);
     expect(stagedDocument.commitment).toBe(dslCommitment(SALT, EMPTY_RULES_YAML));
     expect(wallet.signTypedData).not.toHaveBeenCalled();
     expect(relayed).toHaveLength(0);

@@ -152,6 +152,7 @@ import {
   NETWORKS,
   type Erc20Token,
   type Hex,
+  type DslStageWarning,
   type Network,
   type OnChainDsl,
   type RoutingToken,
@@ -335,8 +336,8 @@ export interface StagedSafeDsl {
   attestationValidUntilUnixSeconds: number;
   /** Whether the commit enables the adapter in the same Safe transaction. */
   enableAdapter: boolean;
-  /** The engine's sanity findings, verbatim and in its order; empty for a clean document. */
-  warnings: string[];
+  /** The engine's sanity findings, in its order, each with its check; empty for a clean document. */
+  warnings: DslStageWarning[];
   /** The block of the provision the stage made, or `null` when it made none or
    * its receipt did not arrive: the lowest block the commit reads the Safe at. */
   minReadBlock: bigint | null;
@@ -1159,6 +1160,13 @@ function readStagedDslReply(value: unknown): StagedDslReply {
   };
 }
 
+/** Whether one entry of the engine's sealed findings has the shape of a {@link DslStageWarning}. */
+function isDslStageWarning(value: unknown): value is DslStageWarning {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return typeof entry.check === "string" && typeof entry.message === "string";
+}
+
 /** Reads the provisioning route's reply; the block comes from this client's own receipt wait. */
 function readProvisionWalletResult(value: unknown): Omit<ProvisionWalletResult, "confirmedBlock"> {
   const body = responseRecord(value, "provisionWallet");
@@ -1786,13 +1794,14 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   async function openDslWarnings(
     secret: ResponseSecret,
     sealedWarnings: SealedResponse | undefined,
-  ): Promise<string[]> {
+  ): Promise<DslStageWarning[]> {
     if (!sealedWarnings) return [];
     try {
       const opened = await openResponse(secret, sealedWarnings);
       const decoded: unknown = JSON.parse(new TextDecoder().decode(opened));
-      const messages = responseRecord(decoded, "stageDsl warnings").messages;
-      return Array.isArray(messages) && messages.every((message) => typeof message === "string") ? messages : [];
+      const warnings = responseRecord(decoded, "stageDsl warnings").warnings;
+      if (!Array.isArray(warnings)) return [];
+      return warnings.every(isDslStageWarning) ? warnings.map(({ check, message }) => ({ check, message })) : [];
     } catch (error) {
       console.error("anafi-sdk: could not open the engine's DSL sanity findings", error);
       return [];
@@ -1824,7 +1833,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     salt: Hex,
     sealed: SealedEnvelope,
     secret: ResponseSecret,
-  ): Promise<{ reply: StagedDslReply; warnings: string[] }> {
+  ): Promise<{ reply: StagedDslReply; warnings: DslStageWarning[] }> {
     const reply = readStagedDslReply(await postJson(`/api/wallets/${account}/dsl/commit/stage`, { sealed }, secret));
     verifyDslEcho("stageDsl", reply, adapter, salt, yaml);
     return { reply, warnings: await openDslWarnings(secret, reply.sealedWarnings) };
