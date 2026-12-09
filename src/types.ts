@@ -14,8 +14,8 @@ export interface OnChainDsl {
 }
 
 /**
- * One sanity warning of the engine over a staged document, as
- * `anafi_common::DslStageWarning` seals it to the pusher.
+ * One sanity warning of the engine over a staged document, as the engine
+ * seals it to the pusher.
  */
 export interface DslStageWarning {
   /** The stable snake_case name of the engine's check that found it, such as

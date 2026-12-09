@@ -807,7 +807,7 @@ describe("Safe sponsored orchestration", () => {
 });
 
 describe("staging before signing", () => {
-  /** The engine's sealed findings, byte for byte as `core/common/tests/unit/dsl.rs` freezes them. */
+  /** The engine's sealed findings, byte for byte in the wire form that the engine's own tests freeze. */
   const SEALED_FINDINGS = `{"warnings":[{"check":"unused_variable","message":"variable 'x' is never used"}]}`;
 
   /** A backend whose engine stages every document with `SEALED_FINDINGS` sealed to the pusher, and whose relay lands every Safe call. */
