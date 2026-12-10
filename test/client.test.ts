@@ -1,11 +1,13 @@
 import {
   bytesToHex,
+  concatHex,
   ContractFunctionExecutionError,
   ContractFunctionRevertedError,
   createPublicClient,
   custom,
   decodeFunctionData,
   getAddress,
+  hashTypedData,
   hexToBigInt,
   hexToNumber,
   HttpRequestError,
@@ -22,7 +24,13 @@ import {
 } from "viem";
 import { CONFIDENTIAL_CALL_REQUEST_INFO } from "../src/channel";
 import { dslSealInfo, suite, type SealedEnvelope } from "../src/seal";
-import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_TRANSFER_EVENT_ABI, SAFE_ABI, SAFE_PROXY_FACTORY_ABI } from "../src/abi";
+import {
+  ANAFI_ERC20_ALLOW_ADAPTER_ABI,
+  ERC20_TRANSFER_EVENT_ABI,
+  SAFE_ABI,
+  SAFE_EXECUTION_SUCCESS_EVENT_ABI,
+  SAFE_PROXY_FACTORY_ABI,
+} from "../src/abi";
 import { describe, expect, it, vi } from "vitest";
 import { createAnafiClient, waitForRelayedTransaction, type AnafiClient, type AnafiPublicClient } from "../src/client";
 import {
@@ -49,6 +57,7 @@ import {
   buildErc20TransferCalldata,
   ERC20_PAYMENT_TRANSFER_SCAN_MAX_BLOCKS,
   OwnerRequestCancelledError,
+  type TransactionLog,
 } from "../src/erc20Payment";
 import {
   buildSafeEnableModuleLeg,
@@ -56,6 +65,8 @@ import {
   SAFE_OPERATION_CALL,
   safeSaltNonce,
   safeSetupInitializer,
+  safeTxSigningHash,
+  type SafeTransaction,
 } from "../src/safe";
 import { dslCommitment, dslStagePayload, DslStaleParentError } from "../src/dsl";
 import { buildClaimGasCreditCalldata } from "../src/gasCredit";
@@ -107,6 +118,8 @@ const PREDICTED_SAFE = predictSafeAddress({
 });
 /** The topic of Safe's `ExecutionFailure(bytes32 txHash, uint256 payment)`. */
 const SAFE_EXECUTION_FAILURE_TOPIC = toEventSelector("ExecutionFailure(bytes32,uint256)");
+/** The topic of Safe's `ExecutionSuccess(bytes32 txHash, uint256 payment)`. */
+const SAFE_EXECUTION_SUCCESS_TOPIC = toEventSelector("ExecutionSuccess(bytes32,uint256)");
 /** What the sponsorship read answers when a test names no answer: fees off, so the backend pays for every owner operation. */
 const FEES_OFF_SPONSORSHIP = { feesOn: false, sponsored: false };
 /** The sponsorship read of an account with no sponsor while fees are on. */
@@ -217,6 +230,8 @@ interface FakeSafeChainOptions {
   isOwner?: boolean;
   /** The registry's `engineSigKey`, the address a recover reply must be signed by. */
   engineSigKey?: Hex;
+  /** What the Safe's `nonce()` answers, asked again at each read; 3 by default. */
+  nonce?: bigint | (() => bigint);
 }
 
 function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPublicClient {
@@ -230,6 +245,7 @@ function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPub
     threshold = 1n,
     isOwner = true,
     engineSigKey = `0x${"13".repeat(20)}` as Hex,
+    nonce = 3n,
   } = options;
   return {
     readContract: vi.fn(async ({ address, functionName, args }) => {
@@ -242,7 +258,7 @@ function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPub
       if (functionName === "admittedSafeSingletons") return args?.[0] === SINGLETON;
       if (functionName === "getThreshold") return threshold;
       if (functionName === "isOwner") return isOwner;
-      if (functionName === "nonce") return 3n;
+      if (functionName === "nonce") return typeof nonce === "function" ? nonce() : nonce;
       if (functionName === "isModuleEnabled") {
         if (moduleError) throw moduleError;
         return moduleEnabled;
@@ -261,7 +277,7 @@ function buildFakeSafePublicClient(options: FakeSafeChainOptions = {}): AnafiPub
 function buildOwnerSentPublicClient(
   options: FakeSafeChainOptions & {
     receiptStatus?: "success" | "reverted";
-    receiptLogs?: { address: Hex; topics: Hex[] }[];
+    receiptLogs?: TransactionLog[];
   } = {},
 ): AnafiPublicClient {
   return {
@@ -272,6 +288,104 @@ function buildOwnerSentPublicClient(
       blockNumber: RECEIPT_BLOCK,
     }),
   };
+}
+
+/** What this client's RPC answers for the hash that {@link buildFakeSafeRelay} relays. */
+type FakeRelayedSafeExecReceipt =
+  | "execution_success" // a receipt with the Safe's `ExecutionSuccess` over the relayed SafeTx, Safe 1.4.1 layout
+  | "execution_success_1_3_0" // the same receipt in the Safe 1.3.0 layout
+  | "reverted"
+  | "no_safe_log"
+  | "other_safe_tx" // a receipt whose `ExecutionSuccess` names another SafeTx
+  | "other_address" // a receipt whose `ExecutionSuccess` comes from another contract
+  | "none"; // no receipt
+
+/** The Safe transaction that `execTransactionCalldata` carries, with the `nonce` the Safe signs it at. */
+function relayedSafeTransaction(execTransactionCalldata: Hex, nonce: bigint): SafeTransaction {
+  const { args } = decodeFunctionData({ abi: SAFE_ABI, data: execTransactionCalldata });
+  const [to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver] =
+    args as unknown as readonly [Hex, bigint, Hex, number, bigint, bigint, bigint, Hex, Hex];
+  return { to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce };
+}
+
+/**
+ * A backend relay that answers each Safe execution with `txHash` and
+ * `success: true`, and the receipt wait of this client's RPC. `route` records
+ * the SafeTx hash of each relayed body at `nonce` in `safeTxHashes`. The wait
+ * answers the receipt that `receipt` names for `txHash`, over the last
+ * relayed Safe and SafeTx, and a successful receipt with no log for any other
+ * hash, such as a relayed deploy's; each at `receiptBlock`.
+ */
+function buildFakeSafeRelay(
+  options: { txHash?: Hex; nonce?: bigint; receipt?: FakeRelayedSafeExecReceipt; receiptBlock?: bigint } = {},
+) {
+  const txHash = options.txHash ?? ("0xabc" as Hex);
+  const nonce = options.nonce ?? 3n;
+  const receipt = options.receipt ?? "execution_success";
+  const blockNumber = options.receiptBlock ?? RECEIPT_BLOCK;
+  const relayedSafes: Hex[] = [];
+  const safeTxHashes: Hex[] = [];
+  const route = (body: Record<string, unknown>) => {
+    const safe = body.account as Hex;
+    relayedSafes.push(safe);
+    safeTxHashes.push(
+      safeTxSigningHash(safe, 31337, relayedSafeTransaction(body.execTransactionCalldata as Hex, nonce)),
+    );
+    return { txHash, success: true };
+  };
+  const waitForTransactionReceipt = vi.fn(async ({ hash }: { hash: Hex }) => {
+    if (hash !== txHash) return { status: "success", logs: [], blockNumber };
+    if (receipt === "none") throw new Error("receipt wait timed out");
+    const safe = relayedSafes[relayedSafes.length - 1];
+    const safeTxHash = safeTxHashes[safeTxHashes.length - 1];
+    if (safe === undefined || safeTxHash === undefined) throw new Error(`no Safe execution was relayed as ${txHash}`);
+    const payment = pad("0x00", { size: 32 });
+    const executionSuccessLog = { address: safe, topics: [SAFE_EXECUTION_SUCCESS_TOPIC, safeTxHash], data: payment };
+    switch (receipt) {
+      case "execution_success":
+        return { status: "success", logs: [executionSuccessLog], blockNumber };
+      case "execution_success_1_3_0":
+        return {
+          status: "success",
+          logs: [{ address: safe, topics: [SAFE_EXECUTION_SUCCESS_TOPIC], data: concatHex([safeTxHash, payment]) }],
+          blockNumber,
+        };
+      case "reverted":
+        return { status: "reverted", logs: [], blockNumber };
+      case "no_safe_log":
+        return { status: "success", logs: [], blockNumber };
+      case "other_safe_tx":
+        return {
+          status: "success",
+          logs: [{ ...executionSuccessLog, topics: [SAFE_EXECUTION_SUCCESS_TOPIC, `0x${"99".repeat(32)}`] }],
+          blockNumber,
+        };
+      case "other_address":
+        return { status: "success", logs: [{ ...executionSuccessLog, address: OTHER_ADAPTER }], blockNumber };
+    }
+  });
+  return { route, waitForTransactionReceipt, safeTxHashes };
+}
+
+/**
+ * A client whose backend relays each Safe execution through
+ * {@link buildFakeSafeRelay} with `relayOptions`, and answers `routes`, over
+ * `chain`: a fake Safe chain built from these options, or a given public
+ * client. The relay's receipt wait replaces the public client's.
+ */
+function makeRelayedClient(
+  chain: FakeSafeChainOptions | AnafiPublicClient = {},
+  routes: Record<string, unknown> = {},
+  relayOptions: Parameters<typeof buildFakeSafeRelay>[0] = {},
+) {
+  const relay = buildFakeSafeRelay(relayOptions);
+  const chainClient = "readContract" in chain ? chain : buildFakeSafePublicClient(chain);
+  const publicClient: AnafiPublicClient = {
+    ...chainClient,
+    waitForTransactionReceipt: relay.waitForTransactionReceipt,
+  };
+  const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": relay.route, ...routes });
+  return { ...makeClient(publicClient, fetchImpl), publicClient, fetchImpl, relay };
 }
 
 function makeClient(
@@ -344,12 +458,12 @@ describe("Safe sponsored orchestration", () => {
     expect(fetchImpl).not.toHaveBeenCalledWith(expect.stringMatching(/\/safe\/sponsor_exec$/), expect.anything());
   });
 
-  it("does not report committed when the relayed Safe execution failed internally", async () => {
-    const fetchImpl = makeSpyRoutedFetch({
-      "/dsl/commit/stage": makeStagedDslReply(),
-      "/safe/sponsor_exec": { txHash: "0xdead", success: false },
-    });
-    const { client } = makeClient(buildFakeSafePublicClient(), fetchImpl);
+  it("rejects a relayed commit whose receipt reports a revert, whatever the relay answered", async () => {
+    const { client } = makeRelayedClient(
+      {},
+      { "/dsl/commit/stage": makeStagedDslReply() },
+      { txHash: "0xdead", receipt: "reverted" },
+    );
     await expect(
       client.commitDslFromSafe({
         safe: SAFE,
@@ -359,11 +473,7 @@ describe("Safe sponsored orchestration", () => {
         salt: SALT,
         parent: null,
       }),
-    ).resolves.toEqual({
-      txHash: "0xdead",
-      kind: "inner_reverted",
-      confirmedBlock: RECEIPT_BLOCK,
-    });
+    ).rejects.toThrow("relayed Safe transaction 0xdead reverted");
   });
 
   it("propagates a module-state RPC failure rather than treating it as disabled", async () => {
@@ -386,8 +496,7 @@ describe("Safe sponsored orchestration", () => {
   });
 
   it("sends standalone enable and disable as one plain Safe call each, on the Safe's own module list", async () => {
-    const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
-    const { client } = makeClient(buildFakeSafePublicClient({ moduleEnabled: false }), fetchImpl);
+    const { client, fetchImpl } = makeRelayedClient({ moduleEnabled: false });
     await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
       txHash: "0xabc",
       success: true,
@@ -496,8 +605,7 @@ describe("Safe sponsored orchestration", () => {
   it.each(["1.3.0", "1.4.1+"] as const)(
     "disables an adapter on the second module page of a %s Safe",
     async (release) => {
-      const fetchImpl = makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } });
-      const { client } = makeClient(buildFakePagedModulesPublicClient(PAGED_MODULES, release), fetchImpl);
+      const { client, fetchImpl } = makeRelayedClient(buildFakePagedModulesPublicClient(PAGED_MODULES, release));
       await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
         txHash: "0xabc",
         success: true,
@@ -625,30 +733,29 @@ describe("Safe sponsored orchestration", () => {
 
   /**
    * A receipt wait held until `release`, logging into `events` when it is asked
-   * and when it returns, so a test can pin that a write resolved after it.
+   * and when it returns, so a test can pin that a write resolved after it. Once
+   * released it answers `answer({ hash })`.
    */
-  function buildHeldReceiptWait() {
+  function buildHeldReceiptWait(answer: (args: { hash: Hex }) => Promise<unknown>) {
     const receipt = buildPromiseBarrier<void>();
     const events: string[] = [];
     const waitForTransactionReceipt = vi.fn(async ({ hash }: { hash: Hex }) => {
       events.push(`receipt of ${hash} asked`);
       await receipt.promise;
       events.push("receipt returned");
-      return { status: "success", blockNumber: RECEIPT_BLOCK };
+      return answer({ hash });
     });
     return { waitForTransactionReceipt, events, release: () => receipt.release() };
   }
 
   it("resolves a relayed Safe write only after this client's RPC returns its receipt", async () => {
-    const held = buildHeldReceiptWait();
+    const relay = buildFakeSafeRelay();
+    const held = buildHeldReceiptWait(relay.waitForTransactionReceipt);
     const publicClient = {
       ...buildFakeSafePublicClient({ moduleEnabled: false }),
       waitForTransactionReceipt: held.waitForTransactionReceipt,
     };
-    const { client } = makeClient(
-      publicClient,
-      makeSpyRoutedFetch({ "/safe/sponsor_exec": { txHash: "0xabc", success: true } }),
-    );
+    const { client } = makeClient(publicClient, makeSpyRoutedFetch({ "/safe/sponsor_exec": relay.route }));
     const enabling = client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER }).then((result) => {
       held.events.push("write resolved");
       return result;
@@ -660,34 +767,191 @@ describe("Safe sponsored orchestration", () => {
     expect(held.events).toEqual(["receipt of 0xabc asked", "receipt returned", "write resolved"]);
   });
 
-  it("keeps the relay's outcome, with no confirmed block, when this client's RPC never returns the receipt", async () => {
-    const publicClient = {
-      ...buildFakeSafePublicClient(),
-      waitForTransactionReceipt: vi.fn().mockRejectedValue(new Error("receipt wait timed out")),
+  it("rejects a relayed Safe write whose receipt reports a revert", async () => {
+    const { client } = makeRelayedClient({ moduleEnabled: false }, {}, { receipt: "reverted" });
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      "relayed Safe transaction 0xabc reverted",
+    );
+  });
+
+  it("rejects a relayed hash whose receipt holds no ExecutionSuccess of the Safe", async () => {
+    const { client } = makeRelayedClient({ moduleEnabled: false }, {}, { receipt: "no_safe_log" });
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /did not execute Safe transaction/,
+    );
+  });
+
+  it("rejects an ExecutionSuccess of the Safe over another SafeTx", async () => {
+    const { client } = makeRelayedClient({ moduleEnabled: false }, {}, { receipt: "other_safe_tx" });
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /did not execute Safe transaction/,
+    );
+  });
+
+  it("rejects an ExecutionSuccess over the right SafeTx from another contract", async () => {
+    const { client } = makeRelayedClient({ moduleEnabled: false }, {}, { receipt: "other_address" });
+    await expect(client.enableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+      /did not execute Safe transaction/,
+    );
+  });
+
+  it.each(["execution_success", "execution_success_1_3_0"] as const)(
+    "reads the SafeTx hash of a %s ExecutionSuccess",
+    async (receipt) => {
+      const { client, wallet, relay } = makeRelayedClient({}, {}, { receipt });
+      await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
+        txHash: "0xabc",
+        success: true,
+        confirmedBlock: RECEIPT_BLOCK,
+      });
+      // The log names the SafeTx of the posted calldata, and the owner signed that same SafeTx.
+      expect(wallet.signTypedData).toHaveBeenCalledOnce();
+      expect(relay.safeTxHashes).toEqual([hashTypedData(wallet.signTypedData.mock.calls[0][0])]);
+    },
+  );
+
+  /**
+   * A log of `safe`'s `ExecutionSuccess` over `safeTxHash` at `blockNumber`, in
+   * viem's `getLogs` form, in the Safe 1.4.1 layout (the hash in `topics[1]`)
+   * or the Safe 1.3.0 layout (the hash in the first word of `data`).
+   */
+  function buildScannedExecutionSuccessLog(safe: Hex, safeTxHash: Hex, layout: "1.4.1" | "1.3.0", blockNumber: bigint) {
+    const payment = pad("0x00", { size: 32 });
+    const placement =
+      layout === "1.4.1"
+        ? { topics: [SAFE_EXECUTION_SUCCESS_TOPIC, safeTxHash], data: payment }
+        : { topics: [SAFE_EXECUTION_SUCCESS_TOPIC], data: concatHex([safeTxHash, payment]) };
+    const transactionHash = `0x${"5e".repeat(32)}`;
+    return { address: safe, ...placement, transactionHash, blockNumber, logIndex: 0, removed: false };
+  }
+
+  /**
+   * A client whose relay answers each Safe execution as `0xdead`, a hash for
+   * which this client's RPC returns no receipt. The uncached tip is 10 until
+   * the relay request and 14 after it, and the request runs `onRelayRequest`.
+   * `getLogs` answers `scanLogs` over the last relayed SafeTx hash; with
+   * `scanLogs` of `null` the public client has no `getLogs`.
+   */
+  function makeNoReceiptRelayedClient(options: {
+    scanLogs: ((safeTxHash: Hex) => Promise<unknown[]>) | null;
+    chain?: FakeSafeChainOptions;
+    routes?: Record<string, unknown>;
+    onRelayRequest?: () => void;
+  }) {
+    const relay = buildFakeSafeRelay({ txHash: "0xdead", receipt: "none" });
+    let tip = 10n;
+    const { scanLogs } = options;
+    const getLogs = vi.fn(async (_args: unknown) => {
+      const safeTxHash = relay.safeTxHashes[relay.safeTxHashes.length - 1];
+      if (scanLogs === null || safeTxHash === undefined) throw new Error("no Safe execution was relayed");
+      return scanLogs(safeTxHash);
+    });
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient(options.chain),
+      getBlockNumber: vi.fn(async () => tip),
+      waitForTransactionReceipt: relay.waitForTransactionReceipt,
+      ...(scanLogs === null ? {} : { getLogs }),
     };
     const fetchImpl = makeSpyRoutedFetch({
-      "/dsl/commit/stage": makeStagedDslReply(),
-      "/safe/sponsor_exec": { txHash: "0xdead", success: true },
+      "/safe/sponsor_exec": (body: Record<string, unknown>) => {
+        tip = 14n;
+        options.onRelayRequest?.();
+        return relay.route(body);
+      },
+      ...options.routes,
     });
-    const { client } = makeClient(publicClient, fetchImpl);
-    // Silences the expected warning; the contract is the resolved outcome below.
+    return { ...makeClient(publicClient, fetchImpl), publicClient, getLogs, relay };
+  }
+
+  /** Runs `body` with the expected warning of a missing receipt silenced. */
+  async function withReceiptWarningSilenced(body: () => Promise<void>): Promise<void> {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await expect(
-      client.commitDslFromSafe({
-        safe: SAFE,
-        eoa: EOA,
-        adapter: SAFE_ADAPTER,
-        yaml: EMPTY_RULES_YAML,
-        salt: SALT,
-        parent: null,
-      }),
-    ).resolves.toEqual({
-      txHash: "0xdead",
-      kind: "committed",
-      confirmedBlock: null,
+    try {
+      await body();
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it.each(["1.4.1", "1.3.0"] as const)(
+    "proves a relayed commit with no receipt by the Safe's %s ExecutionSuccess log over its SafeTx",
+    async (layout) => {
+      const { client, publicClient, getLogs } = makeNoReceiptRelayedClient({
+        scanLogs: async (safeTxHash) => [
+          buildScannedExecutionSuccessLog(SAFE, `0x${"99".repeat(32)}`, layout, 11n),
+          buildScannedExecutionSuccessLog(SAFE, safeTxHash, layout, 12n),
+        ],
+        routes: { "/dsl/commit/stage": makeStagedDslReply() },
+      });
+      await withReceiptWarningSilenced(async () => {
+        await expect(
+          client.commitDslFromSafe({
+            safe: SAFE,
+            eoa: EOA,
+            adapter: SAFE_ADAPTER,
+            yaml: EMPTY_RULES_YAML,
+            salt: SALT,
+            parent: null,
+          }),
+        ).resolves.toEqual({ txHash: "0xdead", kind: "committed", confirmedBlock: 12n });
+      });
+      // The scan starts at the tip read before the relay request, 10, and ends at the uncached tip after the wait.
+      expect(getLogs.mock.calls).toEqual([
+        [{ address: SAFE, event: SAFE_EXECUTION_SUCCESS_EVENT_ABI, fromBlock: 10n, toBlock: 14n }],
+      ]);
+      expect(publicClient.getBlockNumber).toHaveBeenLastCalledWith({ cacheTime: 0 });
+    },
+  );
+
+  it("rejects a relayed write with no receipt when another SafeTx moved the Safe's nonce", async () => {
+    let nonce = 3n;
+    const { client, relay } = makeNoReceiptRelayedClient({
+      scanLogs: async () => [buildScannedExecutionSuccessLog(SAFE, `0x${"99".repeat(32)}`, "1.4.1", 12n)],
+      chain: { nonce: () => nonce },
+      onRelayRequest: () => {
+        nonce = 4n;
+      },
     });
-    warn.mockRestore();
+    await withReceiptWarningSilenced(async () => {
+      const disabling = client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER });
+      await expect(disabling).rejects.toThrow(/no ExecutionSuccess log of it was found from block 10 on/);
+      await expect(disabling).rejects.toThrow(
+        `the outcome of relayed transaction 0xdead for Safe transaction ${relay.safeTxHashes[0]} of Safe ${SAFE} is unconfirmed`,
+      );
+    });
   });
+
+  it("rejects a relayed write with no receipt when the Safe has not executed it", async () => {
+    const { client } = makeNoReceiptRelayedClient({ scanLogs: async () => [] });
+    await withReceiptWarningSilenced(async () => {
+      await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).rejects.toThrow(
+        /is unconfirmed: .* no ExecutionSuccess log of it was found from block 10 on/,
+      );
+    });
+  });
+
+  it.each([
+    ["has no log query", null, /the read of its ExecutionSuccess log failed: this public client cannot read logs/],
+    [
+      "fails the log query",
+      async () => {
+        throw new Error("eth_getLogs refused");
+      },
+      /the read of its ExecutionSuccess log failed: eth_getLogs refused/,
+    ],
+  ] as const)(
+    "rejects a relayed write with no receipt as unconfirmed when the public client %s",
+    async (_, scanLogs, error) => {
+      const { client } = makeNoReceiptRelayedClient({ scanLogs });
+      await withReceiptWarningSilenced(async () => {
+        const disabling = client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER });
+        await expect(disabling).rejects.toThrow(
+          /relayed transaction 0xdead for Safe transaction 0x[0-9a-f]{64} .* is unconfirmed/,
+        );
+        await expect(disabling).rejects.toThrow(error);
+      });
+    },
+  );
 
   it("waits out an RPC whose nodes know the mined relayed transaction before they serve its receipt", async () => {
     // A load-balanced RPC: one node already has the transaction in block
@@ -770,7 +1034,7 @@ describe("Safe sponsored orchestration", () => {
 
   it("resolves a deployment only after this client's RPC returns its receipt, and waits for no Safe that already existed", async () => {
     const deployHash = `0x${"d0".repeat(32)}` as Hex;
-    const held = buildHeldReceiptWait();
+    const held = buildHeldReceiptWait(async () => ({ status: "success", blockNumber: RECEIPT_BLOCK }));
     const deploying = makeClient(
       { ...buildFakeSafePublicClient(), waitForTransactionReceipt: held.waitForTransactionReceipt },
       makeSpyRoutedFetch({
@@ -815,6 +1079,7 @@ describe("staging before signing", () => {
     const keyPair = await suite.kem.generateKeyPair();
     const engineEncKey = bytesToHex(new Uint8Array(await suite.kem.serializePublicKey(keyPair.publicKey))) as Hex;
     const relayed: Record<string, unknown>[] = [];
+    const relay = buildFakeSafeRelay();
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/sponsorship")) return jsonResponse(FEES_OFF_SPONSORSHIP);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -830,11 +1095,15 @@ describe("staging before signing", () => {
       }
       if (url.endsWith("/safe/sponsor_exec")) {
         relayed.push(body);
-        return jsonResponse({ txHash: "0xabc", success: true });
+        return jsonResponse(relay.route(body));
       }
       throw new Error(`unrouted fetch ${url}`);
     }) as unknown as typeof fetch;
-    return { ...makeClient(buildFakeSafePublicClient({ moduleEnabled, engineEncKey }), fetchImpl), relayed };
+    const publicClient: AnafiPublicClient = {
+      ...buildFakeSafePublicClient({ moduleEnabled, engineEncKey }),
+      waitForTransactionReceipt: relay.waitForTransactionReceipt,
+    };
+    return { ...makeClient(publicClient, fetchImpl), relayed };
   }
 
   /** The `to` of the one Safe transaction `relayed` carries. */
@@ -1005,6 +1274,7 @@ describe("staging before signing", () => {
 
   it("after provisioning the Safe, checks it and reads its nonce at the provision's block, above a lagging tip", async () => {
     const provisionBlock = 15n;
+    const relay = buildFakeSafeRelay({ receiptBlock: provisionBlock });
     let deployed = false;
     const reads: { read: string; blockNumber: bigint | undefined }[] = [];
     const base = buildFakeSafePublicClient();
@@ -1020,7 +1290,7 @@ describe("staging before signing", () => {
         reads.push({ read: request.functionName, blockNumber: request.blockNumber });
         return base.readContract(request);
       }) as unknown as AnafiPublicClient["readContract"],
-      waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: "success", blockNumber: provisionBlock }),
+      waitForTransactionReceipt: relay.waitForTransactionReceipt,
     };
     const fetchImpl = makeSpyRoutedFetch({
       "/api/wallets/provision": () => {
@@ -1028,7 +1298,7 @@ describe("staging before signing", () => {
         return { aa: PREDICTED_SAFE, accountKind: "safe_module", kind: "deployed", txHash: `0x${"d0".repeat(32)}` };
       },
       "/dsl/commit/stage": makeStagedDslReply(),
-      "/safe/sponsor_exec": { txHash: "0xabc", success: true },
+      "/safe/sponsor_exec": relay.route,
     });
     const { client } = makeClient(publicClient, fetchImpl);
 
@@ -1445,11 +1715,7 @@ function ownerSentExecTransaction(wallet: { sendTransaction: ReturnType<typeof v
 
 describe("who pays for an owner operation", () => {
   it("relays a sponsored account's operation while fees are on", async () => {
-    const fetchImpl = makeSpyRoutedFetch({
-      "/sponsorship": { feesOn: true, sponsored: true },
-      "/safe/sponsor_exec": { txHash: "0xabc", success: true },
-    });
-    const { client, wallet } = makeClient(buildFakeSafePublicClient(), fetchImpl);
+    const { client, wallet, fetchImpl } = makeRelayedClient({}, { "/sponsorship": { feesOn: true, sponsored: true } });
     await expect(client.disableSafeModule({ safe: SAFE, eoa: EOA, adapter: SAFE_ADAPTER })).resolves.toEqual({
       txHash: "0xabc",
       success: true,
@@ -1504,7 +1770,9 @@ describe("who pays for an owner operation", () => {
   it("reads an ExecutionFailure of the Safe in the owner's receipt as an inner revert", async () => {
     const fetchImpl = makeSpyRoutedFetch({ ...UNSPONSORED_WITH_FEES_ON, "/dsl/commit/stage": makeStagedDslReply() });
     const { client } = makeClient(
-      buildOwnerSentPublicClient({ receiptLogs: [{ address: SAFE, topics: [SAFE_EXECUTION_FAILURE_TOPIC] }] }),
+      buildOwnerSentPublicClient({
+        receiptLogs: [{ address: SAFE, topics: [SAFE_EXECUTION_FAILURE_TOPIC], data: "0x" }],
+      }),
       fetchImpl,
     );
     await expect(
@@ -2874,13 +3142,13 @@ rules:
     expect(new Set(publicClient.readBlocks)).toEqual(new Set([10n]));
   });
 
-  /** An owner operation reads only the status, the block and the address and topics of each log, so other receipt fields do not stop it. */
-  it("approveErc20AllowTokens ignores the log data and the transaction hash of its receipt", async () => {
+  /** An owner operation reports the submitted hash, so a malformed mined hash in its receipt does not stop it. */
+  it("approveErc20AllowTokens ignores the transaction hash of its receipt", async () => {
     const { client, publicClient } = makeErc20AllowClient();
     vi.mocked(publicClient.waitForTransactionReceipt).mockResolvedValue({
       status: "success",
       transactionHash: "0x1234",
-      logs: [{ address: USDC, topics: [], data: null }],
+      logs: [{ address: USDC, topics: [], data: "0x" }],
       blockNumber: RECEIPT_BLOCK,
     });
 
