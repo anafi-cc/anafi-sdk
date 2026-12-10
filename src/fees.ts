@@ -47,6 +47,22 @@ export interface FeeGasTerms {
   swapCostBoundWei: bigint;
   maxSendBatchRecipients: number;
   rates: TokenGasRate[];
+  /** The gas deposits that the adapter collects before the legs, or `null` when the answer has no `deposit` field. */
+  deposit: FeeGasDeposit | null;
+}
+
+/**
+ * The gas deposits of `GET /api/fees`, in wei: the estimate of the network fee
+ * that the adapter collects before the legs. A dearer run takes the
+ * difference after the legs, and a cheaper run returns the rest. The deposit of
+ * a transfer with `n` legs is `transferDepositBaseWei + n * transferDepositPerLegWei`.
+ */
+export interface FeeGasDeposit {
+  transferDepositBaseWei: bigint;
+  transferDepositPerLegWei: bigint;
+  swapDepositWei: bigint;
+  /** The gas price that each deposit assumes, in wei. */
+  depositGasPriceWei: bigint;
 }
 
 /** The gas rate of one fee token: the price of 1 native coin in its smallest unit. */
@@ -60,6 +76,12 @@ export interface TokenGasRate {
 export function transferCostBoundWei(gas: FeeGasTerms, legs: number): bigint {
   if (!Number.isSafeInteger(legs) || legs < 0) throw new RangeError("transfer legs must be a nonnegative integer");
   return gas.transferCostBoundBaseWei + gas.transferCostBoundPerLegWei * BigInt(legs);
+}
+
+/** Returns the native-coin deposit of a transfer with `legs` adapter legs. */
+export function transferDepositWei(deposit: FeeGasDeposit, legs: number): bigint {
+  if (!Number.isSafeInteger(legs) || legs < 0) throw new RangeError("transfer legs must be a nonnegative integer");
+  return deposit.transferDepositBaseWei + deposit.transferDepositPerLegWei * BigInt(legs);
 }
 
 /** Converts a wei cost to token base units and rounds every remainder up. */
@@ -185,7 +207,28 @@ function readTokenGasRates(value: unknown): TokenGasRate[] {
   return rates;
 }
 
-/** Reads the complete `gas` object of `GET /api/fees`. A missing or malformed field refuses the answer. */
+/** Reads the `deposit` object of the gas terms. A missing or malformed field refuses the answer. */
+function readFeeGasDeposit(value: unknown): FeeGasDeposit {
+  const body = responseRecord(value, "fee terms gas.deposit");
+  return {
+    transferDepositBaseWei: readFeeDecimalBigInt(
+      body.transferDepositBaseWei,
+      "fee terms gas.deposit.transferDepositBaseWei",
+    ),
+    transferDepositPerLegWei: readFeeDecimalBigInt(
+      body.transferDepositPerLegWei,
+      "fee terms gas.deposit.transferDepositPerLegWei",
+    ),
+    swapDepositWei: readFeeDecimalBigInt(body.swapDepositWei, "fee terms gas.deposit.swapDepositWei"),
+    depositGasPriceWei: readFeeDecimalBigInt(body.depositGasPriceWei, "fee terms gas.deposit.depositGasPriceWei"),
+  };
+}
+
+/**
+ * Reads the complete `gas` object of `GET /api/fees`. A missing or malformed
+ * field refuses the answer. A `gas` object with no `deposit` field gives
+ * `deposit: null`; an explicit `deposit: null` is malformed.
+ */
 function readFeeGasTerms(value: unknown): FeeGasTerms {
   const body = responseRecord(value, "fee terms gas");
   return {
@@ -204,6 +247,7 @@ function readFeeGasTerms(value: unknown): FeeGasTerms {
       Number.MAX_SAFE_INTEGER,
     ),
     rates: readTokenGasRates(body.rates),
+    deposit: body.deposit === undefined ? null : readFeeGasDeposit(body.deposit),
   };
 }
 

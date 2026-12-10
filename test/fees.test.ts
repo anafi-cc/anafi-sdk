@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendRequestError } from "../src/backendErrors";
 import {
+  type FeeGasDeposit,
   type FeeGasTerms,
   fetchFeeTerms,
   fetchTestingRoutesEnabled,
@@ -8,6 +9,7 @@ import {
   setTestingSponsorship,
   tokenAmountOfWei,
   transferCostBoundWei,
+  transferDepositWei,
 } from "../src/fees";
 import type { Hex } from "../src/types";
 
@@ -35,6 +37,13 @@ const GAS_WIRE = {
     { token: "ETH", tokenAddress: "0x0000000000000000000000000000000000000000", tokenUnitsPerNativeCoin: "0" },
     { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: "1700000000" },
   ],
+};
+/** The `deposit` object of the gas terms as the backend sends it: 1 gwei, a 1-payee send at 306,000 gas. */
+const DEPOSIT_WIRE = {
+  transferDepositBaseWei: "220000000000000",
+  transferDepositPerLegWei: "43000000000000",
+  swapDepositWei: "850000000000000",
+  depositGasPriceWei: "1000000000",
 };
 
 function answering(body: unknown, status = 200) {
@@ -68,8 +77,40 @@ describe("fetchFeeTerms", () => {
           { token: "ETH", tokenAddress: "0x0000000000000000000000000000000000000000", tokenUnitsPerNativeCoin: 0n },
           { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: 1700000000n },
         ],
+        deposit: null,
       },
     });
+  });
+
+  it("parses gas with a deposit", async () => {
+    const terms = await fetchFeeTerms(
+      BACKEND,
+      answering({ ...FEES_ON, gas: { ...GAS_WIRE, deposit: DEPOSIT_WIRE } }) as unknown as typeof fetch,
+    );
+    expect(terms.gas?.deposit).toEqual({
+      transferDepositBaseWei: 220000000000000n,
+      transferDepositPerLegWei: 43000000000000n,
+      swapDepositWei: 850000000000000n,
+      depositGasPriceWei: 1000000000n,
+    });
+  });
+
+  it("parses gas without a deposit as null", async () => {
+    const terms = await fetchFeeTerms(BACKEND, answering({ ...FEES_ON, gas: GAS_WIRE }) as unknown as typeof fetch);
+    expect(terms.gas?.deposit).toBeNull();
+  });
+
+  it.each([
+    null,
+    {},
+    { ...DEPOSIT_WIRE, transferDepositBaseWei: 220000000000000 },
+    { ...DEPOSIT_WIRE, transferDepositPerLegWei: "-1" },
+    { ...DEPOSIT_WIRE, swapDepositWei: "8.5" },
+    { ...DEPOSIT_WIRE, depositGasPriceWei: undefined },
+  ])("refuses a malformed deposit", async (deposit) => {
+    await expect(
+      fetchFeeTerms(BACKEND, answering({ ...FEES_ON, gas: { ...GAS_WIRE, deposit } }) as unknown as typeof fetch),
+    ).rejects.toThrow(/fee terms gas.deposit/);
   });
 
   it.each([
@@ -94,15 +135,23 @@ describe("fetchFeeTerms", () => {
     );
   });
 
-  it("computes a transfer bound and rounds the token amount up", () => {
+  it("computes a transfer bound and a transfer deposit, and rounds the token amount up", () => {
+    const deposit: FeeGasDeposit = {
+      transferDepositBaseWei: 40n,
+      transferDepositPerLegWei: 10n,
+      swapDepositWei: 90n,
+      depositGasPriceWei: 1n,
+    };
     const gas: FeeGasTerms = {
       transferCostBoundBaseWei: 100n,
       transferCostBoundPerLegWei: 25n,
       swapCostBoundWei: 400n,
       maxSendBatchRecipients: 32,
       rates: [],
+      deposit,
     };
     expect(transferCostBoundWei(gas, 3)).toBe(175n);
+    expect(transferDepositWei(deposit, 3)).toBe(70n);
     expect(tokenAmountOfWei(1n, 1n)).toBe(1n);
     expect(tokenAmountOfWei(10n ** 18n, 1_700_000_000n)).toBe(1_700_000_000n);
   });
