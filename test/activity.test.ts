@@ -30,13 +30,15 @@ describe("getActivity", () => {
       { ...LANDED_ROW, redemptionId: `0x${"04".repeat(32)}` },
     ];
     await expect(getActivity(BACKEND, AA, answering(rows))).resolves.toEqual(
-      rows.map((row) => ({ ...row, gasCharge: null })),
+      rows.map((row) => ({ ...row, gasCharge: null, skippable: false, withdrawalCause: null })),
     );
   });
 
   it("keeps the task kind and refuses an unknown kind", async () => {
     const feeTask = { ...LANDED_ROW, kind: "off_ramp_fee" as const };
-    await expect(getActivity(BACKEND, AA, answering([feeTask]))).resolves.toEqual([{ ...feeTask, gasCharge: null }]);
+    await expect(getActivity(BACKEND, AA, answering([feeTask]))).resolves.toEqual([
+      { ...feeTask, gasCharge: null, skippable: false, withdrawalCause: null },
+    ]);
     await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, kind: "rebate" }]))).rejects.toThrow(
       "activity[0].kind: expected payment or off_ramp_fee",
     );
@@ -55,7 +57,7 @@ describe("getActivity", () => {
     ];
     for (const fee of malformedFees) {
       await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, fee }])), JSON.stringify(fee)).resolves.toEqual(
-        [{ ...LANDED_ROW, fee: null, gasCharge: null }],
+        [{ ...LANDED_ROW, fee: null, gasCharge: null, skippable: false, withdrawalCause: null }],
       );
     }
   });
@@ -66,8 +68,8 @@ describe("getActivity", () => {
       gasCharge: { tokenAddress: USDC, amountRaw: "123456" },
     };
     await expect(getActivity(BACKEND, AA, answering([charged, LANDED_ROW]))).resolves.toEqual([
-      { ...charged, gasCharge: { tokenAddress: USDC, amountRaw: 123456n } },
-      { ...LANDED_ROW, gasCharge: null },
+      { ...charged, gasCharge: { tokenAddress: USDC, amountRaw: 123456n }, skippable: false, withdrawalCause: null },
+      { ...LANDED_ROW, gasCharge: null, skippable: false, withdrawalCause: null },
     ]);
   });
 
@@ -77,7 +79,35 @@ describe("getActivity", () => {
     { tokenAddress: USDC, amountRaw: 1 },
   ])("keeps a row but drops a malformed gas charge", async (gasCharge) => {
     await expect(getActivity(BACKEND, AA, answering([{ ...LANDED_ROW, gasCharge }]))).resolves.toEqual([
-      { ...LANDED_ROW, gasCharge: null },
+      { ...LANDED_ROW, gasCharge: null, skippable: false, withdrawalCause: null },
     ]);
+  });
+});
+
+describe("getActivity skip fields", () => {
+  it("an activity row without the skip fields reads as not skippable", async () => {
+    await expect(getActivity(BACKEND, AA, answering([LANDED_ROW]))).resolves.toEqual([
+      { ...LANDED_ROW, gasCharge: null, skippable: false, withdrawalCause: null },
+    ]);
+    const skippable = { ...LANDED_ROW, status: "queued", skippable: true };
+    const skipped = { ...LANDED_ROW, status: "withdrawn", skippable: false, withdrawalCause: "owner_skip" };
+    await expect(getActivity(BACKEND, AA, answering([skippable, skipped]))).resolves.toEqual([
+      { ...skippable, gasCharge: null, withdrawalCause: null },
+      { ...skipped, gasCharge: null },
+    ]);
+  });
+
+  it("an unknown withdrawal cause reads as null", async () => {
+    for (const withdrawalCause of ["owner_cancel", 7, null]) {
+      await expect(
+        getActivity(
+          BACKEND,
+          AA,
+          answering([{ ...LANDED_ROW, status: "withdrawn", skippable: "yes", withdrawalCause }]),
+        ),
+      ).resolves.toEqual([
+        { ...LANDED_ROW, status: "withdrawn", gasCharge: null, skippable: false, withdrawalCause: null },
+      ]);
+    }
   });
 });

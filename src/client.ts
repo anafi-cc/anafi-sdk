@@ -24,8 +24,14 @@ import {
   type AccountKind,
   type DiscoverAccountsResponse,
 } from "./accounts";
-import { getActivity, type ActivityItem } from "./activity";
-import { BackendRequestError, DslStageRefusedError } from "./backendErrors";
+import { getActivity, isOutboxTaskStatus, isOutboxTaskWithdrawalCause, type ActivityItem } from "./activity";
+import {
+  BackendRequestError,
+  BackendResponseUnreadableError,
+  DslStageRefusedError,
+  RedemptionSkipOutcomeUnknownError,
+  RedemptionSkipRefusedError,
+} from "./backendErrors";
 import {
   CONFIDENTIAL_CALL_REQUEST_INFO,
   openResponse,
@@ -122,6 +128,12 @@ import {
   type WalletSponsorship,
 } from "./fees";
 import { renderSiweMessage } from "./siwe";
+import {
+  readRedemptionSkipRefusal,
+  REDEMPTION_SKIP_REQUEST_TIMEOUT_MS,
+  redemptionSkipSiweResourceUri,
+  type RedemptionSkipResult,
+} from "./redemptionSkip";
 import {
   assertRecoveredTenantValid,
   assertRecoverResponseSignedByEngine,
@@ -420,6 +432,22 @@ export interface AnafiClient {
    * Verifies the engine signature and recovered state before return.
    */
   recover(params: { aa: Hex; eoa: Hex }): Promise<RecoveredUserState>;
+  /**
+   * Skips one payment of the wallet: the engine withdraws the task of
+   * `redemptionId`, and the rule stays on. One prompt: a SIWE sign-in by
+   * `eoa` whose resource is {@link redemptionSkipSiweResourceUri} of `aa`
+   * and `redemptionId`. The request goes sealed to the engine through
+   * `POST /api/wallets/:aa/redemptions/:redemptionId/skip`, and the opened
+   * reply is the task status and its withdrawal cause.
+   *
+   * A wallet that refuses to sign throws its own error, before any request.
+   * A 404 or 409 refusal throws {@link RedemptionSkipRefusedError}. No
+   * answer, a 5xx other than 503, or a reply that does not read, decode or
+   * open throws {@link RedemptionSkipOutcomeUnknownError}: the engine can
+   * have applied the skip. Each other failure, such as a 422 for a refused
+   * sign-in or a 503, throws {@link BackendRequestError}.
+   */
+  skipRedemption(params: { aa: Hex; eoa: Hex; redemptionId: Hex }): Promise<RedemptionSkipResult>;
   /** Requests a one-time code for the canonical form of `email`. */
   requestNotificationEmailCode(params: {
     aa: Hex;
@@ -1325,15 +1353,22 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * POSTs `body` and returns the parsed reply. A request that gets no answer,
-   * or a non-success answer, is a {@link BackendRequestError} with the status.
-   * No answer has a `null` status. A sealed `stale_parent` refusal throws
-   * {@link DslStaleParentError}. The notification-email reason throws its
-   * {@link NotificationEmailNotVerifiedError} subclass. Other opened refusals
-   * throw {@link DslStageRefusedError}. A failure to read a non-success body,
-   * or to parse a success body as JSON, throws as it was raised.
+   * POSTs `body` and returns the success answer, its body unread. A request
+   * that gets no answer, or a non-success answer, is a {@link BackendRequestError}
+   * with the status. No answer has a `null` status. A sealed `stale_parent`
+   * refusal throws {@link DslStaleParentError}. The notification-email reason
+   * throws its {@link NotificationEmailNotVerifiedError} subclass. Other opened
+   * refusals throw {@link DslStageRefusedError}. A non-success answer whose body
+   * does not read is a {@link BackendResponseUnreadableError} with the status, an
+   * empty `responseText`, and the read failure as its `cause`. The request
+   * waits `timeoutMs` for the answer.
    */
-  async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
+  async function postJsonForOkResponse(
+    path: string,
+    body: unknown,
+    responseSecret?: ResponseSecret,
+    timeoutMs: number = REQUEST_TIMEOUT_MS,
+  ): Promise<Response> {
     const url = `${cfg.backendUrl}${path}`;
     const route = `POST ${url}`;
     let response: Response;
@@ -1342,7 +1377,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new BackendRequestError({
@@ -1354,7 +1389,12 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       });
     }
     if (!response.ok) {
-      const text = await response.text();
+      let text: string;
+      try {
+        text = await response.text();
+      } catch (error) {
+        throw new BackendResponseUnreadableError({ route, status: response.status, cause: error });
+      }
       const refusal = responseSecret ? await openDslStageRefusal(responseSecret, text, url) : null;
       if (refusal) {
         if (response.status === 409 && refusal.reason === "stale_parent") {
@@ -1370,7 +1410,15 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
       }
       throw new BackendRequestError({ route, status: response.status, responseText: text });
     }
-    return response.json();
+    return response;
+  }
+
+  /**
+   * POSTs `body` as {@link postJsonForOkResponse} does and returns the success
+   * body parsed as JSON. A failure to parse it throws as it was raised.
+   */
+  async function postJson(path: string, body: unknown, responseSecret?: ResponseSecret): Promise<unknown> {
+    return (await postJsonForOkResponse(path, body, responseSecret)).json();
   }
 
   async function readEngineEncKey(): Promise<Uint8Array> {
@@ -1567,6 +1615,59 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     });
     assertRecoveredTenantValid(payload.state);
     return payload.state;
+  }
+
+  async function skipRedemption(params: { aa: Hex; eoa: Hex; redemptionId: Hex }): Promise<RedemptionSkipResult> {
+    const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16))).slice(2);
+    const issuedAt = new Date().toISOString();
+    const domain = cfg.siweDomain ?? window.location.host;
+    const siweMessage = renderSiweMessage({
+      domain,
+      address: params.eoa,
+      statement: "Sign in to Anafi to skip one payment.",
+      uri: `https://${domain}`,
+      chainId: cfg.chainId,
+      nonce,
+      issuedAt,
+      resources: [redemptionSkipSiweResourceUri(params.aa, params.redemptionId)],
+    });
+    const signature = await cfg.walletClient.signMessage({ account: params.eoa, message: siweMessage });
+    const plaintext = new TextEncoder().encode(JSON.stringify({ aa: params.aa, siwe_message: siweMessage, signature }));
+    const { sealed, secret } = await sealRequest(await readEngineEncKey(), CONFIDENTIAL_CALL_REQUEST_INFO, plaintext);
+    const path = `/api/wallets/${params.aa}/redemptions/${params.redemptionId}/skip`;
+    const route = `POST ${cfg.backendUrl}${path}`;
+    let response: Response;
+    try {
+      response = await postJsonForOkResponse(path, { sealed }, undefined, REDEMPTION_SKIP_REQUEST_TIMEOUT_MS);
+    } catch (error) {
+      if (!(error instanceof BackendRequestError)) throw error;
+      // The backend can have forwarded the skip: an answer that does not read
+      // or decode, and a server failure other than 503, leave its result open.
+      const { status, responseText } = error;
+      const outcomeUnknown = () =>
+        new RedemptionSkipOutcomeUnknownError({ route, status, responseText, cause: error.cause ?? error });
+      if (status === null || error instanceof BackendResponseUnreadableError) throw outcomeUnknown();
+      if (status >= 500 && status !== 503) throw outcomeUnknown();
+      if (status === 404 || status === 409) {
+        const refusal = readRedemptionSkipRefusal(responseText);
+        if (!refusal) throw outcomeUnknown();
+        throw new RedemptionSkipRefusedError({ route, status, responseText, ...refusal });
+      }
+      throw error;
+    }
+    try {
+      const reply: unknown = await response.json();
+      const opened = await openResponse(secret, readSealedResponse(responseRecord(reply, route).sealed, route));
+      const payload = responseRecord(JSON.parse(new TextDecoder().decode(opened)) as unknown, `${route} opened reply`);
+      if (!isOutboxTaskStatus(payload.status)) throw new Error(`${route} opened reply: unknown task status`);
+      const cause = payload.withdrawal_cause ?? null;
+      if (cause !== null && !isOutboxTaskWithdrawalCause(cause)) {
+        throw new Error(`${route} opened reply: unknown withdrawal cause`);
+      }
+      return { status: payload.status, withdrawalCause: cause };
+    } catch (error) {
+      throw new RedemptionSkipOutcomeUnknownError({ route, status: response.status, responseText: "", cause: error });
+    }
   }
 
   async function requestNotificationEmailCode(params: {
@@ -3049,6 +3150,7 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
     readDslCommitmentAtBlock,
     readEngineSyncedHeight,
     recover,
+    skipRedemption,
     requestNotificationEmailCode,
     verifyNotificationEmailCode,
     sendPayReceiptEmail,

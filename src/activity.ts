@@ -14,6 +14,45 @@ export type OutboxTaskStatus =
   | "withdrawn"
   | "superseded";
 
+/** Each {@link OutboxTaskStatus}, in the order of its declaration. */
+export const OUTBOX_TASK_STATUSES: readonly OutboxTaskStatus[] = [
+  "queued",
+  "in_progress",
+  "delivered",
+  "landed",
+  "failed",
+  "withdrawn",
+  "superseded",
+];
+
+/** True when `value` is one of the {@link OUTBOX_TASK_STATUSES}. */
+export function isOutboxTaskStatus(value: unknown): value is OutboxTaskStatus {
+  return (OUTBOX_TASK_STATUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Why the engine withdrew a task, in the wire spellings of the engine's Rust
+ * type of the same name. `parked`: the wallet's tenant was parked.
+ * `swap_replaced`: a new commit replaced the document that the signed swap
+ * fired under. `maintenance`: a boot sweep withdrew the task, for example for
+ * absent gas terms or a changed fee model. `owner_skip`: the wallet's owner
+ * skipped the payment with `AnafiClient.skipRedemption`.
+ */
+export type OutboxTaskWithdrawalCause = "parked" | "swap_replaced" | "maintenance" | "owner_skip";
+
+/** Each {@link OutboxTaskWithdrawalCause}, in the order of its declaration. */
+export const OUTBOX_TASK_WITHDRAWAL_CAUSES: readonly OutboxTaskWithdrawalCause[] = [
+  "parked",
+  "swap_replaced",
+  "maintenance",
+  "owner_skip",
+];
+
+/** True when `value` is one of the {@link OUTBOX_TASK_WITHDRAWAL_CAUSES}. */
+export function isOutboxTaskWithdrawalCause(value: unknown): value is OutboxTaskWithdrawalCause {
+  return (OUTBOX_TASK_WITHDRAWAL_CAUSES as readonly unknown[]).includes(value);
+}
+
 /**
  * The wire spellings of the engine's Rust type of the same name.
  */
@@ -63,10 +102,10 @@ export interface ActivityItem {
   kind: "payment" | "off_ramp_fee";
   /**
    * An opaque 32-byte id of the task, as `0x`-prefixed lowercase hex: the
-   * identity of the row. It stays the same for as long as the engine retains
-   * the task and the backend keeps its key. It is unique per task within a
-   * wallet, and it carries nothing about any other wallet or the platform.
-   * The backend computes it.
+   * identity of the row. The engine issues it. It stays the same for as long
+   * as the engine retains the task, also across a change of the engine's
+   * signer. It is unique per task within a wallet, and it carries nothing
+   * about any other wallet or the platform.
    */
   redemptionId: Hex;
   /** The task status that the engine holds. */
@@ -98,6 +137,18 @@ export interface ActivityItem {
   fee?: ActivityFeeLeg[] | null;
   /** The real network fee, or null for an uncharged item and an old response. */
   gasCharge: ActivityGasCharge | null;
+  /**
+   * True when the owner can skip the payment now with
+   * `AnafiClient.skipRedemption`. A missing or non-boolean wire value
+   * reads as `false`, so a backend that predates the field offers no skip.
+   */
+  skippable: boolean;
+  /**
+   * Why the engine withdrew the task, or `null` when the task is not
+   * withdrawn, when the backend sends no cause, or when the wire value is
+   * outside {@link OutboxTaskWithdrawalCause}.
+   */
+  withdrawalCause: OutboxTaskWithdrawalCause | null;
 }
 
 /** The network fee charged by the adapter for one activity item. */
@@ -153,6 +204,8 @@ export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
  * The reader rejects an unknown task `kind`. It checks each `fee` list, sets
  * a malformed one to `null`, and keeps the row. It reads each `gasCharge` as
  * an {@link ActivityGasCharge}, and sets a missing or malformed one to `null`.
+ * It reads a missing or non-boolean `skippable` as `false`, and a missing or
+ * unknown `withdrawalCause` as `null`.
  */
 export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof fetch): Promise<ActivityItem[]> {
   const res = await fetchImpl(`${backendUrl}/api/wallets/${aa}/activity`, {
@@ -162,7 +215,19 @@ export async function getActivity(backendUrl: string, aa: Hex, fetchImpl: typeof
     throw new Error(`getActivity(${aa}) failed: ${res.status} ${await res.text()}`);
   }
   const items = (await res.json()) as ActivityItem[];
-  return items.map((item, index) => readActivityGasCharge(dropMalformedActivityFee(readActivityKind(item, index))));
+  return items.map((item, index) =>
+    readActivitySkipFields(readActivityGasCharge(dropMalformedActivityFee(readActivityKind(item, index)))),
+  );
+}
+
+/** `item`, with `skippable` read as a boolean and `withdrawalCause` read as a known cause, each with its default. */
+function readActivitySkipFields(item: ActivityItem): ActivityItem {
+  const wireItem = item as unknown as Record<string, unknown>;
+  return {
+    ...item,
+    skippable: wireItem.skippable === true,
+    withdrawalCause: isOutboxTaskWithdrawalCause(wireItem.withdrawalCause) ? wireItem.withdrawalCause : null,
+  };
 }
 
 /** Keeps a known activity kind and refuses an unknown wire value. */
