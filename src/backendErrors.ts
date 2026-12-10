@@ -1,3 +1,6 @@
+import type { OutboxTaskStatus } from "./activity";
+import type { RedemptionSkipRefusalCode } from "./redemptionSkip";
+
 /**
  * The failures a request to the Anafi backend raises, as values a caller can
  * branch on: the HTTP status the backend answered with, or none when no
@@ -37,6 +40,17 @@ export class BackendRequestError extends Error {
 }
 
 /**
+ * The backend answered a status that is not a success, and its body did not
+ * read. `responseText` is empty; the read failure is the error's `cause`.
+ */
+export class BackendResponseUnreadableError extends BackendRequestError {
+  constructor(params: { route: string; status: number; cause: unknown }) {
+    super({ ...params, responseText: "" });
+    this.name = "BackendResponseUnreadableError";
+  }
+}
+
+/**
  * The engine refused to stage a document: the backend relayed the engine's
  * `422`, and the refusal sealed to this client inside it opened.
  *
@@ -51,5 +65,54 @@ export class DslStageRefusedError extends BackendRequestError {
     super({ ...params, message: `the engine refused the document: ${params.refusal}` });
     this.name = "DslStageRefusedError";
     this.refusal = params.refusal;
+  }
+}
+
+/**
+ * The engine refused to skip a payment: the backend answered 404 or 409 with
+ * a refusal body. The engine did not change the task.
+ *
+ * `code` is the reason. `currentStatus` is the task status at the refusal, or
+ * `null` when the engine holds no task for the redemption id.
+ */
+export class RedemptionSkipRefusedError extends BackendRequestError {
+  readonly code: RedemptionSkipRefusalCode;
+  readonly currentStatus: OutboxTaskStatus | null;
+
+  constructor(params: {
+    route: string;
+    status: number;
+    responseText: string;
+    code: RedemptionSkipRefusalCode;
+    currentStatus: OutboxTaskStatus | null;
+  }) {
+    super({
+      route: params.route,
+      status: params.status,
+      responseText: params.responseText,
+      message: `the engine refused to skip the payment: ${params.code}`,
+    });
+    this.name = "RedemptionSkipRefusedError";
+    this.code = params.code;
+    this.currentStatus = params.currentStatus;
+  }
+}
+
+/**
+ * The client does not know whether the engine skipped the payment. The
+ * request got no answer, the backend answered a 5xx other than 503, or an
+ * answer of any status did not read, decode or open. The engine can have applied the skip, so
+ * read the activity of the wallet again to learn the task state.
+ *
+ * `status` is the HTTP status, or `null` when no answer arrived. The failure
+ * behind it is the error's `cause`.
+ */
+export class RedemptionSkipOutcomeUnknownError extends BackendRequestError {
+  constructor(params: { route: string; status: number | null; responseText: string; cause?: unknown }) {
+    super({
+      ...params,
+      message: `the outcome of the skip is not known: ${params.status ?? "no answer"} ${params.responseText}`.trimEnd(),
+    });
+    this.name = "RedemptionSkipOutcomeUnknownError";
   }
 }

@@ -21,6 +21,7 @@ export * from "./priceTriggerDsl";
 export * from "./seal";
 export * from "./channel";
 export * from "./recover";
+export * from "./redemptionSkip";
 export * from "./adapters";
 export * from "./blockRead";
 export * from "./accounts";
