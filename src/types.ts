@@ -59,30 +59,28 @@ export type Network = keyof typeof NETWORK_CHAIN_IDS;
 export const NETWORKS: readonly Network[] = Object.keys(NETWORK_CHAIN_IDS) as Network[];
 
 /**
- * The incoming-amount filter the Routing form exposes.
- *
- * - `anyTx` emits **no** `trigger.value` at all, and an `incoming_tx` names its
- *   token inside that range — so dropping the range drops the token filter
- *   along with the amount filter. Such a rule watches *every* token the chain
- *   carries: its native coin plus every token the engine has an address for,
- *   narrowed by `global.token_allowlist` where a document sets one
- *   (the engine's watch set of a transfer trigger). That is what
- *   makes it the one condition firing on a plain wallet-to-wallet send of
- *   anything, and it is what {@link ANY_WATCHED_TOKEN} answers for.
- * - `any` is the open-upper range `0.. <TOKEN>` — any
- *   amount, but of a *named* token.
- * - `above` is the open-upper range `<min>.. <TOKEN>` with a positive `min`,
- *   also an open-upper range.
- * - `below` is the open-lower range, `between` is the bounded range.
- *
- * The DSL also has an exact-value shape, which this form doesn't
- * surface.
+ * The incoming-amount filter the Routing form exposes. The DSL also has an
+ * exact-value shape, which this form does not surface.
  */
 export type RoutingCondition =
+  /**
+   * Emits **no** `trigger.value` at all. An `incoming_tx` names its token
+   * inside that range, so dropping the range drops the token filter along with
+   * the amount filter: such a rule watches *every* token the chain carries —
+   * its native coin plus every token the engine has an address for, narrowed
+   * by `global.token_allowlist` where a document sets one (the engine's watch
+   * set of a transfer trigger). That makes it the one condition that fires on
+   * a plain wallet-to-wallet send of anything, and it is what
+   * {@link ANY_WATCHED_TOKEN} answers for.
+   */
   | { kind: "anyTx" }
+  /** The open-upper range `0.. <TOKEN>`: any amount, but of a *named* token. */
   | { kind: "any" }
+  /** The open-upper range `<min>.. <TOKEN>` with a positive `min`. */
   | { kind: "above"; min: string }
+  /** The open-lower range. */
   | { kind: "below"; max: string }
+  /** The bounded range. */
   | { kind: "between"; min: string; max: string };
 
 /**

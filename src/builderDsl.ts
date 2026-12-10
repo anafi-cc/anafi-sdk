@@ -1,3 +1,28 @@
+/**
+ * The Builder rule as DSL YAML: one trigger, then any number of action
+ * blocks in order, then the optional email.
+ *
+ * Every part comes from the builder that another form uses for the same
+ * part, and the whole rule prints through `printRuleDocument`, so a Builder
+ * rule and the matching Routing, Swap or DCA rule are the same bytes. The
+ * reader follows the contract of `dsl.ts`: a line reader over normal text
+ * that accepts a document only when the builder reproduces it byte for byte.
+ *
+ * The trigger of each source:
+ *
+ * - A transfer emits `incoming_tx` or `outgoing_tx` by its direction, then
+ *   `account` unless the account is this account, then a `value` range from
+ *   `valueRangeText`, or none under `anyTx`. The other party, when the form
+ *   names one, is a `to` before the range or a `from` after it, as the normal
+ *   layout orders them. An incoming transfer on this account is the
+ *   `incoming_tx` trigger that Routing emits.
+ * - A schedule emits `dcaScheduleRuleFields`.
+ * - A price source emits the `price_crossed` trigger of
+ *   `priceCrossedTriggerMap`, then the rule's `expiry:` where the price part
+ *   has an end. Without the email, a price source and one Swap block of a
+ *   literal amount are a Limit order rule.
+ */
+
 import {
   actionLinesWithoutNotify,
   emailNotifyAction,
@@ -30,17 +55,6 @@ import {
   type RoutingToken,
   type SwapForm,
 } from "./types";
-
-/**
- * The Builder rule as DSL YAML: one trigger, then any number of action
- * blocks in order, then the optional email.
- *
- * Every part comes from the builder that another form uses for the same
- * part, and the whole rule prints through `printRuleDocument`, so a Builder
- * rule and the matching Routing, Swap or DCA rule are the same bytes. The
- * reader follows the contract of `dsl.ts`: a line reader over normal text
- * that accepts a document only when the builder reproduces it byte for byte.
- */
 
 /** What fires a Builder rule: a transfer into or out of an account, a
  * schedule, or a token's price crossing a level. */
@@ -168,18 +182,8 @@ function builderActionMaps(action: BuilderAction): DslMap[] {
 }
 
 /**
- * Builds the Builder rule as DSL YAML.
- *
- * A transfer trigger emits `incoming_tx` or `outgoing_tx` by its direction,
- * then `account` unless the account is this account, then a `value` range
- * from {@link valueRangeText}, or none under `anyTx`. The other party, when
- * the form names one, is a `to` before the range or a `from` after it, as
- * the normal layout orders them. An incoming transfer on
- * this account is the `incoming_tx` trigger that Routing emits. A schedule
- * emits {@link dcaScheduleRuleFields}, and a price source emits
- * `priceCrossedTriggerMap`'s `price_crossed` trigger, then the rule's
- * `expiry:` where the price part has an end. Without the email, a price
- * source and one Swap block of a literal amount are a Limit order rule.
+ * Builds the Builder rule as DSL YAML. The trigger has the layout of its
+ * source that the module doc gives.
  *
  * Each block emits its actions in block order. A Send block emits
  * {@link payeeActions}, and a Swap block emits one `exchange`. Under

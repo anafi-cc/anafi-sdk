@@ -1,3 +1,21 @@
+/**
+ * The activity feed of the backend's API: one wallet's redemption rows, in the
+ * wire shapes of the engine's and the backend's Rust types.
+ *
+ * The feed is the one request in this package that a caller polls, so its read
+ * fails rather than hangs. `fetch` has no timeout of its own. A poll that
+ * guards itself with an in-flight flag waits on this request, so a request that
+ * never settles leaves the flag raised forever: every later tick returns early,
+ * no `catch` fires, no error renders, and the panel freezes on stale rows while
+ * it still reports itself live.
+ *
+ * The bound is a few poll ticks: long enough that ordinary slowness never trips
+ * it, and short enough that a stuck feed says so. It is separate from the bound
+ * of a `.../submit` request in `client.ts`, which waits on a real receipt and
+ * can take minutes; this request reads rows the backend already holds, with no
+ * chain wait behind it.
+ */
+
 import { isAddress } from "viem";
 import { DECIMAL_INTEGER } from "./decimalInteger";
 import type { Hex, RoutingToken } from "./types";
@@ -174,27 +192,11 @@ export interface ActivityFeeLeg {
 }
 
 /**
- * How long this request gets before it is abandoned.
+ * How long the activity request gets before it is abandoned: a few poll
+ * ticks, so a stuck feed fails rather than hangs (see the module doc).
  *
- * `fetch` has no timeout of its own, and this is the one request in the
- * package that a caller polls: both activity feeds guard their poll with an
- * `inFlight` flag whose `finally` waits on this very await, so a request that
- * never settles leaves the flag raised forever. Every later tick then returns
- * early, no `catch` fires, no error renders, and the panel freezes on stale
- * rows while still reporting itself live. A read that cannot answer must
- * therefore fail rather than hang.
- *
- * Seconds, and deliberately **not** `client.ts`'s `REQUEST_TIMEOUT_MS`. That
- * one is sized for `.../submit`, which waits on a real receipt and may
- * legitimately take minutes; this reads a handful of rows the backend already
- * holds, with no chain wait behind it. Borrowing the submit-path bound left
- * the guard nearly inert — at a poll every couple of seconds a wedged request
- * showed stale rows and no error for the better part of a hundred ticks, which
- * is the hang the bound exists to end. A few ticks' worth is long enough that
- * ordinary slowness never trips it and short enough that a stuck feed says so.
- *
- * Exported so a caller's poll interval and this can be compared rather than
- * guessed at, and so the "small multiple of a tick" claim above is testable.
+ * Exported so a caller can compare its poll interval with this bound, and so
+ * a test can check that the bound is a small multiple of a tick.
  */
 export const ACTIVITY_REQUEST_TIMEOUT_MS = 10_000;
 

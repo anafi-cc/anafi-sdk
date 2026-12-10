@@ -1,6 +1,3 @@
-import { isAddress } from "viem";
-import type { Hex } from "./types";
-
 /**
  * The account surface of the backend's API: which accounts an EOA might use.
  *
@@ -9,7 +6,27 @@ import type { Hex } from "./types";
  * of the addresses it names is authorized by that account's own signers — which
  * is the whole reason it can aggregate a vendor index beside its own
  * derivations.
+ *
+ * Every field of a discovery body that a consumer acts on is read here rather
+ * than taken on trust. A reducer that runs in render walks, renders and
+ * branches on each suggestion, so a row of the wrong shape is not a bad
+ * suggestion but a throw inside somebody's render; the reader drops the row
+ * instead.
+ *
+ * Completeness separates "this is all of them" from "this is as far as one
+ * response got", and a surface that renders the second as the first tells the
+ * user an account does not exist. A consumer therefore never gets `null` or an
+ * absent completeness: a reducer reads either as "no answer yet", which
+ * suppresses the notice a truncated list earns. A list this package shortened,
+ * by a row dropped as malformed or by the cut at {@link MAX_SUGGESTION_ROWS},
+ * is reported as {@link UNRECOGNIZED_COMPLETENESS} whatever the response
+ * claimed, because a picker that stopped short is proof to its reader that the
+ * account they cannot find does not exist. The stop reason of the response is
+ * dropped with it: it describes the backend's own pass, not this one.
  */
+
+import { isAddress } from "viem";
+import type { Hex } from "./types";
 
 /** Which delegation leg an account serves — the Rust type of the same name. */
 export type AccountKind = "safe_module" | "erc20_allow";
@@ -171,32 +188,12 @@ function readAccountSuggestion(row: unknown): AccountSuggestion | null {
  * `GET /api/accounts/discover?eoa=` — the accounts this EOA might want to use,
  * from every source the deployment has.
  *
- * The whole response is returned rather than the list alone, because
- * `completeness` is what separates "this is all of them" from "this is as far
- * as one response got", and a surface that renders the second as the first
- * tells the user an account does not exist.
- *
- * **Every field a consumer acts on is read here rather than taken on trust**,
- * which is the whole body: a suggestion is walked, rendered and branched on by
- * a reducer that runs in render, so a row of the wrong shape is not a bad
- * suggestion but a throw inside somebody's render — see
- * {@link readAccountSuggestions}, which drops the row instead. `completeness`
- * is read for a second reason on top: the two values it must never hand a
- * consumer — `null` and absent — are exactly the ones a reducer reaches for to
- * mean "no answer yet", so either arrives looking like an answer nobody has
- * given yet and suppresses the notice a truncated list earns. Anything outside
- * the serialised set becomes {@link UNRECOGNIZED_COMPLETENESS}, which every
- * consumer can only read as "not exhaustive, reason unknown".
- *
- * **A list this package shortened is reported the same way**, whatever the
- * response claimed: a row dropped as malformed and a list cut at
- * {@link MAX_SUGGESTION_ROWS} both leave a list that is not what the backend
- * answered, and a shortened list read as exhaustive is the very failure
- * `completeness` exists to prevent — a picker that stopped short is proof to
- * its reader that the account they cannot find does not exist. The stop
- * reason the response gave is dropped with it, because it describes the
- * backend's own pass and not this one.
- *
+ * Returns the whole response, not the list alone, because `completeness` is
+ * part of the answer (see the module doc). {@link readAccountSuggestions}
+ * drops each row of the wrong shape. A completeness outside the serialised
+ * set, and the completeness of a list this package shortened, become
+ * {@link UNRECOGNIZED_COMPLETENESS}, which every consumer can only read as
+ * "not exhaustive, reason unknown".
  */
 export async function discoverAccounts(
   backendUrl: string,

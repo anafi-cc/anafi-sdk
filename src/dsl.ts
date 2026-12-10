@@ -1,3 +1,22 @@
+/**
+ * The Routing rule as DSL YAML, the parts that other forms share with it
+ * (payee actions, value ranges, the email notify), and the payload and the
+ * commitment of a document upload.
+ *
+ * Every form's builder and reader keep one contract, stated here once. Each
+ * builder prints its rule in the normal layout of `normalLayout.ts`. Each
+ * reader is a line reader over normal text only; a caller that holds text in
+ * another layout normalizes it first. A reader accepts a document only if its
+ * builder reproduces every byte, so a field the reader does not look at
+ * (`enabled:`, `expiry:`, a `from:` filter) cannot hide in a document that then
+ * reads back as though the field were absent. The readers' regexes follow the
+ * normal layout, so a change to that layout changes them with it.
+ *
+ * Under `notifyByEmail`, each builder ends the actions with
+ * {@link emailNotifyAction} and the message of its form from
+ * {@link FORM_NOTIFY_MESSAGES}, and each reader reads it back.
+ */
+
 import { concat, hexToBytes, isAddress, keccak256, toHex } from "viem";
 import { readFeesMethod, singleRuleDocument, splitDocument, type FeesMethod } from "./document";
 import { printRuleDocument, type DslMap } from "./normalLayout";
@@ -63,22 +82,16 @@ export function actionLinesWithoutNotify(actionLines: readonly string[]): { line
 /**
  * Builds the Routing rule as DSL YAML.
  *
- * Incoming-transfer conditions emit an `incoming_tx` trigger. On-chain payees
- * emit 1 `send_one` or `send_batch` action. A form with only bank payees emits
- * no send. Each payee names a literal `<N> <TOKEN>` amount or a
- * `trigger.value * <N>%` share.
+ * Incoming-transfer conditions emit an `incoming_tx` trigger. Each one except
+ * `anyTx` emits a `value` filter; the "any amount" condition uses the
+ * open-upper range `"0.. <TOKEN>"`. An `anyTx` condition emits no value
+ * filter, so it watches each token that the chain carries, and a percentage
+ * payee uses the token that fired the rule. An `atTime` condition emits a
+ * one-shot `at_fixed_time` trigger with no value filter.
  *
- * Each incoming-transfer condition except `anyTx` emits a `value` filter.
- * The "any amount" condition uses the open-upper range `"0.. <TOKEN>"`.
- * An `anyTx` condition emits no value filter, so it watches each token that
- * the chain carries. A percentage payee uses the token that fired the rule.
- *
- * An `atTime` condition emits a one-shot `at_fixed_time` trigger with no
- * value filter.
- *
- * The payees emit {@link payeeActions}. Under `notifyByEmail`, the actions
- * end with {@link emailNotifyAction} and the Routing message from
- * {@link FORM_NOTIFY_MESSAGES}.
+ * On-chain payees emit {@link payeeActions}: 1 `send_one` or `send_batch`
+ * action, each payee a literal `<N> <TOKEN>` amount or a `trigger.value * <N>%`
+ * share. A form with only bank payees emits no send.
  */
 export function buildRoutingDsl(form: RoutingForm, feesMethod?: FeesMethod): string {
   const trigger: DslMap =
@@ -174,20 +187,16 @@ export function parseTokenAmountOrShareText(text: string): Pick<RoutingRecipient
 }
 
 /**
- * Parses a Routing rule from its YAML.
+ * Parses a Routing rule from its normal text, under the reader contract of
+ * the module doc; {@link buildRoutingDsl} must reproduce every byte.
  *
  * Returns `null` when the document has no complete Routing form
- * representation. The parser accepts normal text from `normalLayout.ts`.
- * A caller must normalize another layout before this call.
+ * representation. The returned form can differ from the source form: both
+ * `anyTx` and `atTime` use `native` as the token placeholder, and on-chain
+ * recipients precede bank recipients.
  *
- * The parser accepts a document only if {@link buildRoutingDsl} reproduces
- * every byte. The returned form can differ from the source form. Both `anyTx`
- * and `atTime` use `native` as the token placeholder. On-chain recipients
- * precede bank recipients.
- *
- * Nativeness depends on the token and network. The caller supplies the
- * executing chain's native token. ETH is native on Anvil and Ethereum
- * networks. OKB is native on X Layer.
+ * `native` is the executing chain's native token, which depends on the token
+ * and the network: ETH on Anvil and the Ethereum networks, OKB on X Layer.
  */
 export function parseRoutingDsl(yaml: string, native: RoutingToken): RoutingForm | null {
   const feesMethod = readFeesMethod(yaml);

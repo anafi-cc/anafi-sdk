@@ -20,7 +20,18 @@
  * {@link buildErc20AllowSubscriptionCalls} builds from the chain facts, and
  * the classifier of the calls status of its batch,
  * {@link classifyErc20AllowSubscriptionBatchStatus}.
+ *
+ * The tokens of a document, tokens(D), are the tokens that the engine pulls
+ * for it ({@link erc20AllowDocumentTokenSymbols}). A purchase alone needs no
+ * approval of the bought token; the token needs one when it is also a spent
+ * token or the fee token. The sold token is the one that the wallet approves,
+ * so the refusals weigh the sold side of a swap before the bought side.
+ *
+ * Some tokens, such as USDT, refuse a change from one nonzero allowance to
+ * another, so a finite nonzero allowance goes to `approve(adapter, 0)` before
+ * `approve(adapter, max)`.
  */
+
 import { encodeFunctionData, isAddress, isAddressEqual, isHex, maxUint256, zeroAddress } from "viem";
 import { ANAFI_ERC20_ALLOW_ADAPTER_ABI, ERC20_APPROVAL_ABI } from "./abi";
 import type { AdapterPublicClient } from "./adapters";
@@ -436,33 +447,25 @@ function findErc20AllowTokenRefusal(
   const boughtNotConfigured = actionTokens.swaps.find((swap) => !erc20s.some((erc20) => erc20.symbol === swap.bought));
   if (boughtNotConfigured !== undefined)
     return { kind: "bought_token_not_configured", rule: boughtNotConfigured.rule, token: boughtNotConfigured.bought };
+  // No swap sells the native coin by now, so a native coin among the spent tokens is a send's.
   if (actionTokens.spentTokens.includes(native)) return { kind: "native_send_token", token: native };
   return null;
 }
 
 /**
  * Finds why the tokens or the swaps of `yaml` stop it on the ERC20Allow leg
- * of a chain with `chain`'s facts, or `null`. It throws nothing. The causes
- * are weighed in this order, and the first that holds answers:
+ * of a chain with `chain`'s facts, or `null`; it throws nothing. The first
+ * cause that holds answers, for the first action in document order:
  *
  * 1. `unreadable`: a text that `documentActionTokens` cannot read.
- * 2. `unnamed_send_token` or `unnamed_sold_token`: the first send value or
- *    swap input, in document order, that names no token.
- * 3. `native_sold_token`: the first swap, in document order, that sells the
- *    native coin.
- * 4. `native_bought_token`: the first swap that buys the native coin.
- * 5. `bought_token_not_configured`: the first swap whose bought token has no
- *    row in `chain.erc20s`.
- * 6. `native_send_token`: a send of the native coin. No swap sells it by now,
- *    so a native coin among the spent tokens is a send's.
- * 7. `swaps_not_served` or `swap_support_unread`: the first swap, while
- *    `chain.swapSupport` is `not_served` or `null`. A document with no swap
- *    does not weigh `swapSupport`.
- *
- * The sold side comes before the bought side, because the sold token is the
- * one that the wallet approves. A purchase alone needs no approval of the
- * bought token; the token needs one when it is also a spent token or the fee
- * token.
+ * 2. `unnamed_send_token` or `unnamed_sold_token`: a send value or a swap
+ *    input that names no token.
+ * 3. `native_sold_token`: a swap that sells the native coin.
+ * 4. `native_bought_token`: a swap that buys the native coin.
+ * 5. `bought_token_not_configured`: a bought token with no row in `chain.erc20s`.
+ * 6. `native_send_token`: a send of the native coin.
+ * 7. `swaps_not_served` or `swap_support_unread`: a swap, while `swapSupport`
+ *    is `not_served` or `null`. A document with no swap does not weigh it.
  */
 export function findErc20AllowDocumentRefusal(
   yaml: string,
@@ -661,16 +664,14 @@ export function isExpectedErc20AllowSubscriptionCommitment(plan: Erc20AllowSubsc
  *
  * - the `transfer` of the payment to the token, unless `paymentConfirmed`;
  * - `approve(adapter, 0)` to the token, when the allowance is finite and not
- *   zero, because some tokens, such as USDT, refuse a change from one
- *   nonzero allowance to another;
+ *   zero (see the module doc);
  * - `approve(adapter, max)` to the token, unless the allowance is unlimited
  *   ({@link isUnlimitedErc20Allowance});
  * - `setCaps([plan.cap])` to the adapter, unless the cap gives at least the
  *   room of `plan.cap` ({@link isErc20AllowCapAtLeast});
  * - the commit of `plan.staged` to `dslRegistry`, unless the chain
  *   commitment is one that the plan expects
- *   ({@link isExpectedErc20AllowSubscriptionCommitment}). Any other chain
- *   commitment keeps the commit in the list.
+ *   ({@link isExpectedErc20AllowSubscriptionCommitment}).
  */
 export function buildErc20AllowSubscriptionCalls(params: {
   plan: Erc20AllowSubscriptionPlan;
@@ -754,42 +755,42 @@ export interface SetUpErc20AllowSubscriptionParams {
   onStepConfirmed?: (confirmed: Erc20AllowSubscriptionConfirmedStep) => void;
 }
 
-/**
- * What became of a subscription setup. The steps that landed before the end
- * stay on chain in each case.
- *
- * - `completed`: a read at `block` shows each step complete.
- * - `stopped_before_request`: the wallet was not asked for `step`.
- * - `payment_not_made`: the payment transaction `txHash` was mined with no
- *   `Transfer` event of the payment, for `reason` as {@link Erc20PaymentOutcome}
- *   names it. The setup asked for no later step.
- * - `payment_receipt_below_lowest_block`: the receipt of the payment
- *   transaction `txHash` is in a block below the lowest payment block, so it
- *   proves nothing about this payment. The setup asked for no later step.
- *   This never means that the payment was not made.
- * - `step_reverted`: the transaction `txHash` of `step` reverted. The setup
- *   asked for no later step.
- * - `step_without_effect`: the transaction `txHash` of `step` succeeded in
- *   this setup, and a later read does not show the state of `step`. The
- *   setup does not ask for that step again.
- * - `attestation_lapsed`: the attestation of the staged document lapsed
- *   before the commit request. Stage the document again, and run the setup
- *   with the new staged document.
- * - `unexpected_commitment`: the chain holds `commitment`, which the plan
- *   does not expect. The setup asked for no later step.
- */
+/** What became of a subscription setup. The steps that landed before the end stay on chain in each case. */
 export type Erc20AllowSubscriptionOutcome =
+  /** A read at `block` shows each step complete. */
   | { kind: "completed"; block: bigint }
+  /** The wallet was not asked for `step`. */
   | { kind: "stopped_before_request"; step: Erc20AllowSubscriptionStep; reason: OwnerRequestStopReason }
+  /**
+   * The payment transaction `txHash` was mined with no `Transfer` event of the
+   * payment, for `reason` as {@link Erc20PaymentOutcome} names it. The setup
+   * asked for no later step.
+   */
   | {
       kind: "payment_not_made";
       reason: Exclude<Erc20PaymentOutcome["kind"], "paid" | "receipt_below_lowest_block" | "stopped_before_request">;
       txHash: Hex;
     }
+  /**
+   * The receipt of the payment transaction `txHash` is in a block below the
+   * lowest payment block, so it proves nothing about this payment. The setup
+   * asked for no later step. This never means that the payment was not made.
+   */
   | { kind: "payment_receipt_below_lowest_block"; txHash: Hex }
+  /** The transaction `txHash` of `step` reverted. The setup asked for no later step. */
   | { kind: "step_reverted"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
+  /**
+   * The transaction `txHash` of `step` succeeded in this setup, and a later
+   * read does not show the state of `step`. The setup does not ask for that
+   * step again.
+   */
   | { kind: "step_without_effect"; step: Exclude<Erc20AllowSubscriptionStep, "payment">; txHash: Hex }
+  /**
+   * The attestation of the staged document lapsed before the commit request.
+   * Stage the document again, and run the setup with the new staged document.
+   */
   | { kind: "attestation_lapsed" }
+  /** The chain holds `commitment`, which the plan does not expect. The setup asked for no later step. */
   | { kind: "unexpected_commitment"; commitment: OnChainDsl };
 
 /** One receipt of a batch, as the calls status names it. */
@@ -871,20 +872,18 @@ export type Erc20AllowSubscriptionBatchStatusClass =
 
 /**
  * Classifies `callsStatus`, a calls status in the form of viem's
- * `getCallsStatus`, of a batch that holds the payment `transfer`, or no
- * payment when `transfer` is `null`. The first rule that fits decides:
+ * `getCallsStatus`, of a batch that holds the payment `transfer` (`null` for
+ * none). A status with a missing or malformed field that decides its class is
+ * `unknown`; otherwise the first rule that fits decides:
  *
  * 1. A status code from 100 to 199 is `pending`.
- * 2. A successful receipt that holds the `Transfer` event of `transfer`
+ * 2. With no payment, a final status code (200 to 299, or 400 to 699) is
+ *    `final_without_payment`, and each other status is `unknown`.
+ * 3. A successful receipt that holds the `Transfer` event of `transfer`
  *    ({@link logsHoldErc20Transfer}) is `payment_proven`, whatever the status
  *    code and the atomic flag say.
- * 3. The status code 400 or 500 of an atomic batch is `nothing_landed`: a
- *    complete failure. Each other failure code gives no such guarantee.
- * 4. Each other status is `unknown`.
- *
- * For a batch with no payment, a final status code (200 to 299, or 400 to
- * 699) is `final_without_payment` in place of rules 2 to 4. A status with a
- * field that decides its class missing or malformed is `unknown`.
+ * 4. The code 400 or 500 of an atomic batch is `nothing_landed`, a complete
+ *    failure; each other status is `unknown`.
  */
 export function classifyErc20AllowSubscriptionBatchStatus(
   callsStatus: unknown,
@@ -975,41 +974,46 @@ export interface ReadErc20AllowSubscriptionBatchResultParams {
  * accepted. `payment` is the payment that the node's own receipt of a
  * transaction of the batch proves, and `null` when the batch holds no
  * payment.
- *
- * - `completed`: a read at `block` shows each step complete.
- * - `steps_absent`: a read at `block` shows `absentSteps` still absent. The
- *   payment is confirmed.
- * - `setup_state_unread`: the node's receipt proves `payment`, and the read
- *   of the setup state after it failed. The state of the other steps is not
- *   known.
- * - `pending`: the batch `batchId` is not final yet, or the node does not
- *   know yet the receipt that the status of the wallet names as the proof.
- * - `nothing_landed`: the atomic batch `batchId` failed completely, and no
- *   receipt proves the payment. The chain is as it was before the batch.
- * - `unknown`: no rule gives a definite result for the batch `batchId`, also
- *   when the node's receipt does not hold the transfer that the status of
- *   the wallet claims, and when that receipt is in a block below the lowest
- *   payment block of the read. This never means that the payment was not
- *   made.
- * - `unknown_to_wallet`: the wallet answered that it does not know the
- *   identifier `batchId` (EIP-5792 code 5730). A wallet can lose a batch that
- *   it accepted, so this also never means that the payment was not made.
- * - `unexpected_commitment`: after a final batch the chain holds
- *   `commitment`, which the plan does not expect.
  */
 export type Erc20AllowSubscriptionBatchResult =
+  /** A read at `block` shows each step complete. */
   | { kind: "completed"; block: bigint; payment: Erc20AllowSubscriptionConfirmedStep | null }
+  /** A read at `block` shows `absentSteps` still absent. The payment is confirmed. */
   | {
       kind: "steps_absent";
       block: bigint;
       payment: Erc20AllowSubscriptionConfirmedStep | null;
       absentSteps: Exclude<Erc20AllowSubscriptionStep, "payment">[];
     }
+  /**
+   * The node's receipt proves `payment`, and the read of the setup state after
+   * it failed. The state of the other steps is not known.
+   */
   | { kind: "setup_state_unread"; payment: Erc20AllowSubscriptionConfirmedStep }
+  /**
+   * The batch `batchId` is not final yet, or the node does not know yet the
+   * receipt that the status of the wallet names as the proof.
+   */
   | { kind: "pending"; batchId: string }
+  /**
+   * The atomic batch `batchId` failed completely, and no receipt proves the
+   * payment. The chain is as it was before the batch.
+   */
   | { kind: "nothing_landed"; batchId: string }
+  /**
+   * No rule gives a definite result for the batch `batchId`, also when the
+   * node's receipt does not hold the transfer that the status of the wallet
+   * claims, and when that receipt is in a block below the lowest payment block
+   * of the read. This never means that the payment was not made.
+   */
   | { kind: "unknown"; batchId: string }
+  /**
+   * The wallet answered that it does not know the identifier `batchId`
+   * (EIP-5792 code 5730). A wallet can lose a batch that it accepted, so this
+   * also never means that the payment was not made.
+   */
   | { kind: "unknown_to_wallet"; batchId: string }
+  /** After a final batch the chain holds `commitment`, which the plan does not expect. */
   | { kind: "unexpected_commitment"; commitment: OnChainDsl; payment: Erc20AllowSubscriptionConfirmedStep | null };
 
 /**
@@ -1017,10 +1021,9 @@ export type Erc20AllowSubscriptionBatchResult =
  * {@link Erc20AllowSubscriptionBatchResult}, or an end before the wallet
  * accepted any batch.
  *
- * - `batch_refused`: the wallet refused the batch before it accepted it, for
- *   a reason other than the payer's rejection, with the error `code` of the
- *   wallet; `null` when the wallet client has no batch methods. Nothing was
- *   sent.
+ * - `batch_refused`: the wallet refused the batch before it accepted it, for a
+ *   reason other than the payer's rejection, with the wallet's error `code`, or
+ *   `null` when the wallet client has no batch methods. Nothing was sent.
  * - `stopped_before_request`: the wallet was not asked.
  * - `attestation_lapsed`: the attestation of the staged document lapsed
  *   before the request of a batch that holds the commit. Stage the document

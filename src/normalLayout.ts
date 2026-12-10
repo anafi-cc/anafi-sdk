@@ -1,18 +1,3 @@
-import {
-  Document,
-  isAlias,
-  isMap,
-  isScalar,
-  isSeq,
-  Pair,
-  parseDocument,
-  Scalar,
-  YAMLMap,
-  YAMLSeq,
-  type ScalarTag,
-  type ToStringOptions,
-} from "yaml";
-
 /**
  * The normal layout of a DSL document: the one text this package writes for a
  * document, whatever layout its author typed.
@@ -33,7 +18,34 @@ import {
  * library parsed. A null prints as `null` and a boolean as `true` or `false`:
  * `serde_yaml` reads every spelling of each to one value, so one spelling is
  * the normal one.
+ *
+ * The engine also refuses each input that {@link normalizeDocument} refuses,
+ * except a tagged value at a field that the engine reads as a text, a natural
+ * number, a boolean or a sequence (such as `!!int "5"` or `!!seq [1]`), and
+ * each input that the two parsers read differently, among them:
+ *
+ * - a `%YAML 1.1` directive, and a float rule key;
+ * - a raw U+000D, U+0085, U+2028 or U+2029, which the engine reads as a line
+ *   break, and a raw U+FEFF at the start of a line, which it skips;
+ * - the empty lines after an escaped line break;
+ * - a block scalar that ends the text with no final line break;
+ * - the lines of only spaces under a block scalar's indentation digit.
  */
+
+import {
+  Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  Pair,
+  parseDocument,
+  Scalar,
+  YAMLMap,
+  YAMLSeq,
+  type ScalarTag,
+  type ToStringOptions,
+} from "yaml";
 
 /** {@link normalizeDocument}'s answer: the normal text, or why there is none. */
 export type DocumentNormalization = { ok: true; text: string } | { ok: false; reason: string };
@@ -488,25 +500,15 @@ const RECENT_ANSWERS_KEPT = 8;
  *
  * Refused: YAML the parser reports any error or warning for (a duplicate key,
  * a tab in an indent, an unknown tag, two documents in one text); a raw
- * U+000D that no U+000A follows, or a raw U+0085, U+2028 or U+2029, anywhere
- * in the text; a raw U+FEFF anywhere but as the text's first character; a
- * `%YAML` version other than 1.2 or a `%TAG` directive; an anchor or an
- * alias; any tag but `!!str` on a scalar; a double-quoted scalar that escapes
- * a line break; a `|` or `>` block scalar without `-` in its header whose
- * last line ends the text with no line break; a `|` or `>` block scalar
- * with an indentation digit in its header; a top level that is not a map;
+ * U+000D that no U+000A follows, or a raw U+0085, U+2028 or U+2029, anywhere;
+ * a raw U+FEFF anywhere but as the first character; a `%YAML` version other
+ * than 1.2 or a `%TAG` directive; an anchor or an alias; any tag but `!!str`
+ * on a scalar; a double-quoted scalar that escapes a line break; a `|` or `>`
+ * block scalar with an indentation digit in its header, or without `-` in its
+ * header and whose last line ends the text with no line break; a top level or
  * a `rules` value that is not a map; a rule key that is not a string or a
- * 64-bit integer; two rules with one name. The engine refuses these inputs
- * too, except tagged values at fields that the engine reads as a text, a
- * natural number, a boolean or a sequence, and the parser differences below. Accepted tagged examples
- * include `!!int "5"` and `!!seq [1]`.
- *
- * The parser differences include a `%YAML 1.1` directive and a float rule key.
- * The engine reads a raw U+000D, U+0085, U+2028, or U+2029 as a line break. It
- * skips a raw U+FEFF at the start of a line. For an escaped line break, it
- * reads the next empty lines differently from the `yaml` library. It reads the
- * block scalar with no final line break. For an indentation digit, it reads
- * lines that contain only spaces differently from the `yaml` library.
+ * 64-bit integer; two rules with one name. The module doc says which of these
+ * inputs the engine reads.
  */
 export function normalizeDocument(text: string): DocumentNormalization {
   const known = recentAnswers.get(text);

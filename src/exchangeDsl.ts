@@ -1,3 +1,24 @@
+/**
+ * The Swap, DCA and Limit order rules as DSL YAML — the forms built around
+ * the DSL's `exchange` action, which the engine prices through the chain's
+ * DEX aggregator and signs as one atomic redeem (an exact-amount `approve`,
+ * the aggregator's router call, and the approval's reset).
+ *
+ * The builders and the readers keep the contract that the module doc of
+ * `dsl.ts` states: the normal layout, line readers over normal text only, the
+ * byte-for-byte re-emission check at the end of each parse, and the email
+ * notify with the message of each form.
+ *
+ * A DCA schedule other than `once` is a `calendar` trigger, anchored on the
+ * first execution's wall clock in the schedule's timezone. Its day filter
+ * separates the cadences: weekly names the weekday in `day_of_week`, monthly
+ * the day in `day_of_month`, and hourly and daily the whole week
+ * ({@link DCA_EVERY_DAY}); a reader takes any other `day_of_week` list as
+ * weekly. `time_of_day` separates hourly, a wildcard hour (`"*:MM"`), from
+ * daily, a plain `"HH:MM"`. A `once` schedule is a one-shot `at_fixed_time`
+ * trigger at its instant.
+ */
+
 import {
   actionLinesWithoutNotify,
   emailNotifyAction,
@@ -20,28 +41,6 @@ import {
   type SwapForm,
   type SwapTrigger,
 } from "./types";
-
-/**
- * The Swap, DCA and Limit order rules as DSL YAML — the forms built around
- * the DSL's `exchange` action, which
- * the engine prices through the chain's DEX aggregator and signs as one
- * atomic redeem (an exact-amount `approve`,
- * the aggregator's router call, and the approval's reset).
- *
- * Same contract as `dsl.ts`'s Routing pair, stated once there and honoured
- * here: each builder prints its rule in the normal layout (`normalLayout.ts`),
- * each reader is a line reader over normal text only — a caller holding text
- * in another layout normalizes it first — and a document is only read at all
- * if its builder reproduces it byte for byte —
- * the re-emission check at the end of each parse, which is what keeps a field
- * these readers never thought to look at (`enabled:`, `expiry:`, a `from:`
- * filter) from hiding in a document that then reads back as though the field
- * were absent. The same compatibility note carries over too: the readers'
- * regexes follow the normal layout, so a change to that layout changes them
- * with it. And the same email notify: under `notifyByEmail` each builder ends
- * the actions with `dsl.ts`'s `emailNotifyAction` and its form's message, and
- * each reader reads it back.
- */
 
 /** The one exchange action. `in` carries a space, so it prints in double
  * quotes; `out` is a token symbol, which prints plain unless it carries
@@ -312,28 +311,18 @@ const DCA_ONCE_READ_TIMEZONE = "UTC";
 
 /**
  * Reads the schedule that {@link dcaScheduleRuleFields} emits back from a
- * rule's trigger lines and the lines after `actions:`, or returns `null`.
+ * rule's trigger lines and the lines after `actions:`, or returns `null`. The
+ * cadence follows the calendar encoding of the module doc; a dayless calendar
+ * is not read, since the DSL refuses one and no builder emits it. `startAt` is
+ * `start:`, `expiresAt` is `expiry:` (absent means no end), and the timezone
+ * rides back verbatim. One `at_fixed_time` timestamp reads as `once` at that
+ * instant, with no end and the timezone {@link DCA_ONCE_READ_TIMEZONE}, which
+ * a caller may replace without moving the instant.
  *
- * The cadence is the `calendar` trigger's own shape. The day filter separates
- * the cadences: any other `day_of_week` list is weekly, a `day_of_month`
- * list is monthly, the list of every day ({@link DCA_EVERY_DAY_LINE}) is
- * hourly or daily. `time_of_day` then separates hourly from daily — a
- * wildcard hour (`"*:MM"`) is hourly, a plain `"HH:MM"` daily. A dayless
- * calendar is not read: the DSL itself refuses one, so no builder emits it.
- *
- * `startAt` is the `start:` bound, `expiresAt` the `expiry:` one (absent means
- * no end), and the timezone rides back verbatim. It does not check that
- * `time_of_day` agrees with `start:`, and it reads the stepped wildcard hour
- * the DSL also accepts (a `*` with an `N`-hour step) as daily; see
- * {@link parseDcaDsl} for what declines both.
- *
- * An `at_fixed_time` trigger with exactly one timestamp reads as `once`, with
- * that instant as `startAt`, no end, and the timezone
- * {@link DCA_ONCE_READ_TIMEZONE}, which a caller may replace without moving
- * the instant.
- *
- * Declined: any `periodic` rule, any `at_fixed_time` list of more than one
- * instant, and a calendar rule carrying both day filters.
+ * Declined: a `periodic` rule, an `at_fixed_time` list of more than one
+ * instant, and a calendar rule with both day filters. It does not check that
+ * `time_of_day` agrees with `start:`, and reads the stepped wildcard hour (a
+ * `*` with an `N`-hour step) as daily; {@link parseDcaDsl} declines both.
  */
 export function parseDcaSchedule(triggerLines: readonly string[], tailLines: readonly string[]): DcaSchedule | null {
   if (triggerLines.some((l) => /^\s*type:\s*at_fixed_time\s*$/.test(l))) {

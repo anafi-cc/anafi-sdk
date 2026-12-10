@@ -1,3 +1,21 @@
+/**
+ * The HPKE seal of a DSL document for the engine, and the cipher suite that
+ * also opens the engine's responses.
+ *
+ * A DSL seal's HPKE `info` binds the account, which makes a sealed document
+ * openable under one account only: the engine derives the same `info` from the
+ * `aa` a request names, which travels outside the envelope, so a document
+ * re-posted under someone else's account does not decrypt at all. The network
+ * is bound for the same reason one step out — the same 20 bytes are a
+ * different account on a different chain, so a push meant for one deployment
+ * must not open at another. A wrong pair produces a ciphertext the engine
+ * refuses rather than one it files elsewhere.
+ *
+ * The `info` derivation mirrors the engine's Rust derivation of this tag, and
+ * the two are pinned against each other by `test/vectors.json`'s `dslSealInfo`
+ * entry, which carries one tag per network.
+ */
+
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 import { getAddress, hexToBytes } from "viem";
@@ -30,18 +48,8 @@ const DSL_SEAL_INFO_PREFIX = "anafi/dsl-seal/";
 /**
  * The HPKE `info` a DSL sealed for `aa` on `network` is sealed under: the prefix
  * above, the network's token, a `/`, and the account's 20 raw address bytes.
- * Mirrors the engine's Rust derivation of this tag, and the two are pinned
- * against each other by `test/vectors.json`'s `dslSealInfo` entry, which carries
- * one tag per network.
- *
- * Binding the account into the tag is what makes a sealed document openable
- * under one account only: the engine derives the same `info` from the `aa` a
- * request names, which travels outside the envelope, so a document re-posted
- * under someone else's account does not decrypt at all. The network is bound for
- * the same reason one step out — the same 20 bytes are a different account on a
- * different chain, so a push meant for one deployment must not open at another.
- * Pass the pair the document is being staged or committed for; a wrong one
- * produces a ciphertext the engine refuses rather than one it files elsewhere.
+ * Pass the pair the document is being staged or committed for; the module doc
+ * says why both are bound.
  *
  * Both arguments get a pre-decode guard, the counterpart of `dsl.ts`'s
  * `assertBytes32Hex`: `getAddress` rejects anything that is not 40 hex

@@ -115,11 +115,9 @@ export interface SendErc20PaymentParams {
  *
  * - `paid`: the mined transaction succeeded and its logs hold the payment's
  *   `Transfer` event, also when the wallet reported a cancel replacement.
- * - `cancelled_in_wallet`: the wallet replaced the transfer by a cancel
- *   whose receipt holds no such event.
+ * - `cancelled_in_wallet`: the wallet replaced it by a cancel without the event.
  * - `reverted`: the mined transaction reverted.
- * - `mined_without_transfer`: the mined transaction succeeded and holds no
- *   such event.
+ * - `mined_without_transfer`: the mined transaction succeeded without the event.
  * - `receipt_below_lowest_block`: the receipt is in `blockNumber`, below the
  *   lowest payment block, so it proves nothing about this request. This
  *   never means that the payment was not made.

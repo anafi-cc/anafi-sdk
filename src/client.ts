@@ -1,3 +1,61 @@
+/**
+ * The Anafi client: the object that {@link createAnafiClient} makes over one
+ * chain's framework deployments, a public client, a wallet client and the
+ * backend.
+ *
+ * The ERC20Allow document writes — the stage, the commit and both forms of
+ * the subscription setup — share these rules, and each method says which
+ * refusals it applies:
+ *
+ * - A write reads its `params` one time, when it is called: a later change to
+ *   the caller's object, also from a callback, changes no check and no
+ *   request. A thrown callback does not stop the write.
+ * - The staged-value check refuses a staged value whose `commitment` is not
+ *   `dslCommitment(salt, yaml)` of its own text, or whose `tokens` are not
+ *   tokens(D) of that text in order ({@link Erc20AllowStagedDocumentMismatchError}).
+ * - The document refusals, before any request and any prompt: each token
+ *   cause of `findErc20AllowDocumentRefusal`, in its order and with the errors
+ *   of `readErc20AllowDocumentTokens`, then a document with no
+ *   `global.fees_method` and a token of tokens(D) with no row in `erc20s`. A
+ *   document with a swap then reads the adapter's `swapExecutor()`: the zero
+ *   address or a revert refuses it ({@link Erc20AllowSwapsNotServedError}),
+ *   and each other failed read stops it ({@link Erc20AllowSwapSupportUnreadError}).
+ * - The liveness refusals, at one block: an adapter that the registry does
+ *   not list, an account that the leg does not serve, and a blocked owner
+ *   ({@link Erc20AllowNotLiveError}).
+ *
+ * A write from the payer's own wallet — `sendErc20Payment` and both forms of
+ * the subscription setup — checks before each wallet request that `signal` is
+ * not aborted, that the wallet is on this client's chain and that its
+ * connected account is `payer`; each failure answers `stopped_before_request`.
+ * It rejects for a wallet client with no `getAddresses` or no `getChainId`, and
+ * with the wallet's own error for a rejection by the payer. A write of plain
+ * transactions also rejects before `onSubmitted` for a wallet answer that is
+ * not a 32-byte hex hash, and for a receipt that does not arrive in time.
+ *
+ * The subscription setup reads the payer's facts at one block — the allowance
+ * and the cap of the plan's token, the block switch, the committed document
+ * and the account class — at the tip, or at the block of the last receipt when
+ * the tip is below it. Before any read it refuses an adapter that is not this
+ * chain's `erc20_allow` row, a staged document of another account than
+ * `payer`, a staged document that pulls a token other than the plan's token, a
+ * cap on another token, and a cap window under
+ * {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}. Then it applies the staged-value
+ * check and the document refusals, and the liveness refusals at each read. The
+ * staged attestation counts as lapsed when no more than
+ * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
+ * deadline. A receipt proves the payment when it holds the token's
+ * `Transfer(payer, payee, amount)` event, in a block at or above
+ * `params.lowestPaymentBlock`; the batch form reads that receipt through this
+ * client's public client, independent of the wallet. A batch wallet error that
+ * proves a refusal before acceptance (an unsupported method or capability, an
+ * unsupported chain, atomicity not supported, a rejected account upgrade,
+ * invalid parameters, an unauthorized request) answers `batch_refused`, and so
+ * does a wallet client with no `sendCalls` or no `getCallsStatus`. Any other
+ * wallet error can hide an accepted batch, so the setup reads the status of
+ * its identifier.
+ */
+
 import {
   bytesToHex,
   encodeFunctionData,
@@ -409,8 +467,7 @@ export interface OnChainDslAtBlock {
  * account sends each one as a plain transaction, and no such method reads the
  * sponsorship.
  *
- * A read that takes {@link BlockReadOptions} reads at its block under the
- * retry rule of {@link readAtBlock}; without them it reads as it always did.
+ * A read given {@link BlockReadOptions} retries at its block ({@link readAtBlock}).
  */
 export interface AnafiClient {
   readEngineEncKey(): Promise<Uint8Array>;
@@ -603,53 +660,33 @@ export interface AnafiClient {
   }): Promise<DslCommitSubmitResult>;
   /**
    * Stages `yaml` for the ERC20Allow account `account` and opens the engine's
-   * sanity findings. Nothing prompts the wallet. The tokens of the document,
-   * tokens(D), are each send token, the sold token of each swap and the fee
-   * token. A purchase alone needs no approval of the bought token; the token
-   * needs one when it is also a spent token or the fee token. Before the
-   * stage request it refuses an adapter that is not this chain's
-   * `erc20_allow` row, then each token cause of
-   * `findErc20AllowDocumentRefusal`, in its order: a send or a swap whose
-   * spent token it cannot read ({@link Erc20AllowSpentTokenUnnamedError}), a
-   * swap that sells or buys `native` ({@link Erc20AllowNativeSwapTokenError}),
-   * a swap that buys a token with no row in `erc20s` and a send of `native`.
-   * It also refuses a document with no `global.fees_method` and a token of
-   * tokens(D) with no row in `erc20s`. A document with a swap then reads the
-   * adapter's `swapExecutor()`: the zero address or a revert refuses it
-   * ({@link Erc20AllowSwapsNotServedError}), and each other failed read stops
-   * it ({@link Erc20AllowSwapSupportUnreadError}). Then, at one tip block, it
-   * refuses an adapter that the registry does not list, an account that the
-   * leg does not serve, a blocked owner and a full cap on a token of
-   * tokens(D) ({@link Erc20AllowNotLiveError}). With `plannedCap`, the cap of
-   * its token counts as that cap after its `setCaps`. A token with allowance
-   * 0 goes to `approvals`. It reads `params` one time, when it is called: a
-   * later change to the caller's object changes no check and no request.
+   * sanity findings. Nothing prompts the wallet.
+   *
+   * Before the stage request it refuses an adapter that is not this chain's
+   * `erc20_allow` row, then applies the document refusals of the module doc,
+   * whose token causes throw {@link Erc20AllowSpentTokenUnnamedError},
+   * {@link Erc20AllowNativeSwapTokenError} and the others of
+   * `readErc20AllowDocumentTokens`.
+   * Then, at one tip block, it applies the liveness refusals and also refuses a
+   * full cap on a token of tokens(D) ({@link Erc20AllowNotLiveError}). With
+   * `plannedCap`, the cap of its token counts as that cap after its `setCaps`.
+   * A token with allowance 0 goes to `approvals`.
    */
   stageErc20AllowDsl(params: StageErc20AllowDslParams): Promise<StagedErc20AllowDsl>;
   /**
    * Commits `staged` from its account with plain transactions: it reads the
-   * allowance of each token of `staged.tokens` again, all at one tip block,
-   * sends `approve(adapter, max)` for each token with allowance 0 in that
-   * order, then the `commitDsl`. A token can need an approval that
-   * `staged.approvals` does not list, when the owner revoked it after the
-   * stage. Each transaction waits for its receipt before the next prompt.
+   * allowance of each token of `staged.tokens` again at one tip block, sends
+   * `approve(adapter, max)` for each token with allowance 0 in that order, then
+   * the `commitDsl`. A token can need an approval that `staged.approvals` does
+   * not list, when the owner revoked it after the stage. Each transaction waits
+   * for its receipt before the next prompt.
+   *
    * `onStep` runs before each prompt, `onSigned` after the wallet sends the
    * commit and before its receipt wait, and `onConfirmed` with the block of
-   * each successful receipt, an approval that lands before a later failure
-   * included; a thrown callback does not stop the write. It refuses a staged
-   * document whose attestation has lapsed, before the first prompt and again
-   * before the commit prompt, and rejects on a reverted receipt. Before the
-   * first read and the first prompt it refuses a staged value whose
-   * `commitment` is not `dslCommitment(salt, yaml)` of its own text, or whose
-   * `tokens` are not tokens(D) of that text in order
-   * ({@link Erc20AllowStagedDocumentMismatchError}), and it applies to
-   * `staged.yaml` the same refusals as `stageErc20AllowDsl`, with the same
-   * errors: each token cause of `findErc20AllowDocumentRefusal`, a missing fee
-   * token, and for a document with a swap a fresh read of the adapter's
-   * `swapExecutor()` ({@link Erc20AllowSwapsNotServedError},
-   * {@link Erc20AllowSwapSupportUnreadError}). It reads `staged` one time,
-   * when it is called: a later change to the caller's object, also from a
-   * callback, changes no check and no request.
+   * each successful receipt, an approval before a later failure included.
+   * Before the first read it applies the staged-value check and the document
+   * refusals of the module doc. It refuses a lapsed attestation before the
+   * first and before the commit prompt, and rejects on a reverted receipt.
    */
   commitStagedErc20AllowDsl(params: {
     staged: StagedErc20AllowDsl;
@@ -724,102 +761,46 @@ export interface AnafiClient {
    * Sends one ERC-20 `transfer` of `amount` base units of `token` from
    * `payer` to `payee`, and answers what became of it. It is a plain
    * transaction of the payer's own wallet: no adapter, no registry and no
-   * backend is in it.
-   *
-   * Before the wallet is asked, it checks that `signal` is not aborted, that
-   * the wallet is on this client's chain, and that its connected account is
-   * `payer`; each of these answers `stopped_before_request`. It rejects for a
-   * wallet client with no `getAddresses` or no `getChainId`.
+   * backend is in it. It keeps the payer-wallet rules of the module doc.
    *
    * It answers {@link Erc20PaymentOutcome}. A receipt in a block below
-   * `params.lowestPaymentBlock` is never `paid`: it answers
-   * `receipt_below_lowest_block`. The receipt must name the mined
-   * transaction; one that names none rejects. A rejection by the payer
-   * rejects with the wallet's own error, and a wallet client that throws
-   * `OwnerRequestCancelledError` answers `stopped_before_request`. A wallet
-   * answer that is not a 32-byte hex hash rejects before `onSubmitted`, and
-   * the transfer can have been sent all the same. A receipt that does not
-   * arrive in time rejects too; the caller then holds the submitted hash
-   * from `onSubmitted`.
+   * `params.lowestPaymentBlock` is never `paid`. A receipt that names no mined
+   * transaction rejects. A wallet client that throws
+   * `OwnerRequestCancelledError` answers `stopped_before_request`. After a
+   * rejection for a wallet answer that is not a hash, the transfer can have
+   * been sent all the same; after a receipt timeout, the caller holds the
+   * submitted hash from `onSubmitted`.
    */
   sendErc20Payment(params: SendErc20PaymentParams): Promise<Erc20PaymentOutcome>;
   /**
    * Sets up the monthly payment of `params.plan` from the payer's own wallet,
    * one plain transaction at a time, and answers what became of it. It sends
-   * the payment at most once, and only when `paymentConfirmed` is false.
+   * the payment at most once, and only when `paymentConfirmed` is false. It
+   * reads, refuses and checks as the module doc says.
    *
-   * Before each wallet request it reads the payer's allowance and cap of the
-   * plan's token, its block switch, its committed document and its account
-   * class, all at one block: the tip, or the block of the last receipt when
-   * the tip is below it. From these facts it builds the remaining calls again
-   * ({@link buildErc20AllowSubscriptionCalls}) and asks for the first one. So
-   * a step that the chain state already satisfies is skipped, and a step is
-   * complete by the chain state that it makes. The payment is complete when
-   * its receipt holds the token's `Transfer(payer, payee, amount)` event, in a
-   * block at or above `params.lowestPaymentBlock`.
-   *
-   * Before each request it also checks that `signal` is not aborted, that the
-   * wallet is on this client's chain and that its connected account is
-   * `payer`. After these checks, as the last check before the commit request,
-   * it counts the staged attestation as lapsed when no more than
-   * {@link ERC20_ALLOW_SUBSCRIPTION_ATTESTATION_MARGIN_SECONDS} remain to its
-   * deadline. A step whose transaction succeeds and whose state a later read
-   * does not show ends the setup; the setup never asks for a step twice.
-   *
-   * Before any read it refuses an adapter that is not this chain's
-   * `erc20_allow` row, a staged document of another account than `payer`, a
-   * staged document that pulls a token other than the plan's token, a cap on
-   * another token and a cap window under
-   * {@link ERC20_ALLOW_MIN_CAP_PERIOD_SECONDS}. Then, before any other read
-   * and any request, it refuses a staged value whose commitment or tokens are
-   * not the ones of its own text, as `commitStagedErc20AllowDsl` does, and it
-   * applies to `plan.staged.yaml` the same refusals as `stageErc20AllowDsl`,
-   * with the same errors: each token cause of
-   * `findErc20AllowDocumentRefusal`, a missing fee token, and for a document
-   * with a swap a fresh read of the adapter's `swapExecutor()`
-   * ({@link Erc20AllowSwapsNotServedError}, {@link Erc20AllowSwapSupportUnreadError}).
-   * It also refuses a wallet client with no `getAddresses` or no
-   * `getChainId`. At each read it refuses an adapter that the registry does
-   * not list, an account that the leg does not serve and a blocked owner
-   * ({@link Erc20AllowNotLiveError}). A rejection by the payer rejects with
-   * the wallet's own error, a wallet answer that is not a 32-byte hex hash
-   * rejects before `onSubmitted`, and a receipt that does not arrive in time
-   * rejects too. It reads the values of `params` one time, when it is
-   * called: a later change to the caller's plan, also from a callback,
-   * changes no check and no request.
+   * Before each wallet request it reads the payer's facts again, builds the
+   * remaining calls ({@link buildErc20AllowSubscriptionCalls}) and asks for the
+   * first one. So a step that the chain state already satisfies is skipped, and
+   * a step is complete by the chain state that it makes. The attestation check
+   * is the last check before the commit request. A step whose transaction
+   * succeeds and whose state a later read does not show ends the setup; the
+   * setup never asks for a step twice.
    */
   setUpErc20AllowSubscription(params: SetUpErc20AllowSubscriptionParams): Promise<Erc20AllowSubscriptionOutcome>;
   /**
    * Sets up the monthly payment of `params.plan` with one atomic EIP-5792
-   * batch of the remaining calls, and answers what became of it.
+   * batch of the remaining calls ({@link buildErc20AllowSubscriptionCalls}),
+   * and answers what became of it. It reads and refuses as the module doc says,
+   * sends the calls in one `sendCalls` request under a new identifier that goes
+   * to `onRequested` first, and checks the attestation last for a commit batch.
    *
-   * It reads the facts of the payer as `setUpErc20AllowSubscription` does,
-   * builds the same call list ({@link buildErc20AllowSubscriptionCalls}) and
-   * puts it in one `sendCalls` request under a new identifier. The identifier
-   * goes to `onRequested` before the request. It runs the stop checks of
-   * `setUpErc20AllowSubscription` before the request and, for a batch with the
-   * commit, the deadline of the attestation with the same margin as the last
-   * check. After the wallet accepted the batch, it reads the calls status
-   * until it is final or until a bounded wait ends (a read still open then is
-   * `unknown`), classifies it
-   * ({@link classifyErc20AllowSubscriptionBatchStatus}), and checks a payment
-   * that the status claims against the receipt that this client's public
-   * client reads, independent of the wallet: that receipt must hold the
-   * transfer in a block at or above `params.lowestPaymentBlock`. With the
-   * proof of the payment, or with a final batch that holds no payment, it
-   * reads the chain for the other steps. After the request, a failed node
-   * read never rejects: a failed read there after the proof answers
-   * `setup_state_unread` with the payment, and each other one `unknown`.
-   *
-   * A wallet error that proves a refusal before acceptance (an unsupported
-   * method or capability, an unsupported chain, atomicity not supported, a
-   * rejected account upgrade, invalid parameters, an unauthorized request)
-   * answers `batch_refused`. A wallet client with no `sendCalls` or no
-   * `getCallsStatus` answers it too. Any other wallet error can hide an
-   * accepted batch, so the setup reads the status of its identifier. A
-   * rejection by the payer rejects with the wallet's own error. It reads
-   * `params` and refuses a plan, its staged text, a wallet client and an
-   * account as `setUpErc20AllowSubscription` does.
+   * After acceptance it reads the calls status until it is final or a bounded
+   * wait ends (a read still open then is `unknown`), classifies it
+   * ({@link classifyErc20AllowSubscriptionBatchStatus}), and checks a claimed
+   * payment against its own receipt read. With the proof, or with a final
+   * batch that holds no payment, it reads the chain for the other steps. A
+   * failed node read after the request never rejects: after the proof it
+   * answers `setup_state_unread` with the payment, and each other one `unknown`.
    */
   setUpErc20AllowSubscriptionInBatch(
     params: SetUpErc20AllowSubscriptionInBatchParams,
@@ -1159,11 +1140,10 @@ async function waitForRelayedTransactionReceipt(publicClient: AnafiPublicClient,
  * Waits up to {@link RELAYED_TRANSACTION_RECEIPT_TIMEOUT_MS} for
  * `publicClient`'s own RPC to return the receipt of `txHash`, a transaction
  * the backend's relay reported landed. Resolves with the receipt's block, or
- * with `null` when the receipt did not arrive or carried no valid block.
- *
- * The relay reads the chain through another provider, which can be ahead of
- * this client's, so a read made the moment the relay answers can miss the
- * write. It never rejects.
+ * with `null` when the receipt did not arrive or carried no valid block; it
+ * never rejects. The relay reads the chain through another provider, which can
+ * be ahead of this client's, so a read made the moment the relay answers can
+ * miss the write.
  *
  * The wait skips viem's replacement check. The relay answers only after the
  * transaction is mined, and `txHash` is the mined transaction, so there is no
@@ -2402,26 +2382,19 @@ export function createAnafiClient(cfg: AnafiClientConfig): AnafiClient {
   }
 
   /**
-   * Applies the whole decision of `findErc20AllowDocumentRefusal` to the text
-   * of `document` for this chain and its adapter, and answers tokens(D) with
-   * their contracts. For a staged value it first recomputes
-   * `dslCommitment(salt, yaml)`, the function of the stage's echo check, and
-   * throws {@link Erc20AllowStagedDocumentMismatchError} when the staged
-   * `commitment` differs. It reads the actions of the text one time, and
-   * first reads the tokens with `readErc20AllowDocumentTokensFromActions`,
-   * which throws each token cause ({@link Erc20AllowSpentTokenUnnamedError}
-   * for an unreadable document or an unnamed send or swap input, also an
-   * arithmetic one that the engine accepts, {@link Erc20AllowNativeSwapTokenError},
-   * and an `Error` for a bought token that is not configured or a native
-   * send), a document with no fee token and a token with no contract. A staged
-   * value whose `tokens` are not these tokens, in order, throws
-   * {@link Erc20AllowStagedDocumentMismatchError}. Past it the reader names
-   * each action, so each `exchange` is among its swaps; only then does a
-   * document with a swap read `swapExecutor()`. The zero executor or a revert
-   * throws {@link Erc20AllowSwapsNotServedError}, and each other failed read
-   * throws {@link Erc20AllowSwapSupportUnreadError}. The stage, the commit and
-   * both forms of the subscription setup call it before any request and any
-   * prompt.
+   * Applies the staged-value check and the document refusals of the module doc
+   * to `document` for this chain and its adapter, and answers tokens(D) with
+   * their contracts. The stage, the commit and both forms of the subscription
+   * setup call it before any request and any prompt.
+   *
+   * It reads the actions of the text one time. A staged `commitment` is
+   * checked first, with `dslCommitment(salt, yaml)`, the function of the
+   * stage's echo check. `readErc20AllowDocumentTokensFromActions` then throws
+   * each token cause (an unnamed send or swap input includes an arithmetic one
+   * that the engine accepts), a missing fee token and a token with no contract.
+   * Then the staged `tokens` are checked. Past it the reader names each action,
+   * so each `exchange` is among its swaps; only then does a document with a
+   * swap read `swapExecutor()`.
    */
   async function readAcceptedErc20AllowDocumentTokens(document: Erc20AllowDecisionDocument): Promise<Erc20Token[]> {
     const { yaml, adapter } = document.kind === "staged" ? document.staged : document;

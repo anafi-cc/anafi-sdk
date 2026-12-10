@@ -159,15 +159,13 @@ function byCodePoint(a: string, b: string): number {
  * `JSON.stringify` already agrees with serde for strings, integers, booleans
  * and `null`: both emit compact output, escape only `"`, `\` and the control
  * characters (with the same `\b\t\n\f\r` short forms), leave `/` and `U+007F`
- * alone, and pass non-ASCII through as raw UTF-8. The two places it does not
- * agree are handled here — object key order, which serde sorts and
- * `JSON.stringify` leaves in insertion order, and non-integer numbers, whose
- * digits serde renders differently (`1.0`, not `1`).
+ * alone, and pass non-ASCII through as raw UTF-8. This function handles the
+ * two differences: serde sorts object keys, which `JSON.stringify` leaves in
+ * insertion order, and renders non-integer digits differently (`1.0`, not `1`).
  *
- * A non-integer number is refused rather than guessed at: the reply carries no
- * non-integer number, so a float here means the wire shape changed and a
- * silently-wrong digest would surface only as "the engine's signature does not
- * verify".
+ * A non-integer number is refused rather than guessed at: the reply carries
+ * none, so a float means the wire shape changed, and a silently-wrong digest
+ * would surface only as "the engine's signature does not verify".
  */
 function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
