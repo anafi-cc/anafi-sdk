@@ -19,13 +19,10 @@ export interface OnChainDsl {
  */
 export interface DslStageWarning {
   /** The stable snake_case name of the engine's check that found it, such as
-   * `fee_token_share_spends_top_ups`: a caller that shows its own text for a
-   * check matches on this name, never on `message`. */
+   * `fee_token_share_spends_top_ups`. */
   check: string;
   /** The authored name of the one rule the warning is about, or `null` for a
-   * warning about the whole document or about several rules. A caller that
-   * shows its own text for the warning of one rule matches on `check` and
-   * this name, never on `message`. */
+   * warning about the whole document or about several rules. */
   rule: string | null;
   /** The engine's text of the warning, to show verbatim. */
   message: string;
