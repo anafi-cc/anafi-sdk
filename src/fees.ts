@@ -52,17 +52,26 @@ export interface FeeGasTerms {
 }
 
 /**
- * The gas deposits of `GET /api/fees`, in wei: the estimate of the network fee
- * that the adapter collects before the legs. A dearer run takes the
- * difference after the legs, and a cheaper run returns the rest. The deposit of
- * a transfer with `n` legs is `transferDepositBaseWei + n * transferDepositPerLegWei`.
+ * The gas deposits of `GET /api/fees`, in wei, at the display gas price of the
+ * network: the estimate of the network fee that the adapter collects before
+ * the legs. The adapter collects the deposit at the gas price of the
+ * transaction, so the real amount follows the gas price. A run that uses more
+ * gas than the estimate takes the difference after the legs, and a run that
+ * uses less returns the rest. The deposit of a transfer with `n` legs is
+ * `transferDepositBaseWei + n * transferDepositPerLegWei`.
  */
 export interface FeeGasDeposit {
   transferDepositBaseWei: bigint;
   transferDepositPerLegWei: bigint;
   swapDepositWei: bigint;
-  /** The gas price that each deposit assumes, in wei. */
+  /** The display gas price of the network, at which each deposit of this object is computed, in wei. */
   depositGasPriceWei: bigint;
+  /**
+   * The largest gas price that the network accepts for a redeem, in wei, or
+   * `null` when the answer has no `maxGasPriceWei` field. A
+   * `depositGasPriceWei` equal to it is the price limit of the network.
+   */
+  maxGasPriceWei: bigint | null;
 }
 
 /** The gas rate of one fee token: the price of 1 native coin in its smallest unit. */
@@ -207,7 +216,11 @@ function readTokenGasRates(value: unknown): TokenGasRate[] {
   return rates;
 }
 
-/** Reads the `deposit` object of the gas terms. A missing or malformed field refuses the answer. */
+/**
+ * Reads the `deposit` object of the gas terms. A missing or malformed field
+ * refuses the answer, except that a missing `maxGasPriceWei` gives `null`; an
+ * explicit `maxGasPriceWei: null` is malformed.
+ */
 function readFeeGasDeposit(value: unknown): FeeGasDeposit {
   const body = responseRecord(value, "fee terms gas.deposit");
   return {
@@ -221,6 +234,10 @@ function readFeeGasDeposit(value: unknown): FeeGasDeposit {
     ),
     swapDepositWei: readFeeDecimalBigInt(body.swapDepositWei, "fee terms gas.deposit.swapDepositWei"),
     depositGasPriceWei: readFeeDecimalBigInt(body.depositGasPriceWei, "fee terms gas.deposit.depositGasPriceWei"),
+    maxGasPriceWei:
+      body.maxGasPriceWei === undefined
+        ? null
+        : readFeeDecimalBigInt(body.maxGasPriceWei, "fee terms gas.deposit.maxGasPriceWei"),
   };
 }
 

@@ -38,12 +38,13 @@ const GAS_WIRE = {
     { token: "USDC", tokenAddress: USDC, tokenUnitsPerNativeCoin: "1700000000" },
   ],
 };
-/** The `deposit` object of the gas terms as the backend sends it: 1 gwei, a 1-payee send at 306,000 gas. */
+/** The `deposit` object of the gas terms as the backend sends it: 1 gwei, a 1-payee send at 306,000 gas, a 6.2 gwei price limit. */
 const DEPOSIT_WIRE = {
   transferDepositBaseWei: "220000000000000",
   transferDepositPerLegWei: "43000000000000",
   swapDepositWei: "850000000000000",
   depositGasPriceWei: "1000000000",
+  maxGasPriceWei: "6200000000",
 };
 
 function answering(body: unknown, status = 200) {
@@ -92,7 +93,18 @@ describe("fetchFeeTerms", () => {
       transferDepositPerLegWei: 43000000000000n,
       swapDepositWei: 850000000000000n,
       depositGasPriceWei: 1000000000n,
+      maxGasPriceWei: 6200000000n,
     });
+  });
+
+  it("parses a deposit without a price limit, from an engine that does not give it, as maxGasPriceWei null", async () => {
+    const { maxGasPriceWei: _omitted, ...depositWithoutLimit } = DEPOSIT_WIRE;
+    const terms = await fetchFeeTerms(
+      BACKEND,
+      answering({ ...FEES_ON, gas: { ...GAS_WIRE, deposit: depositWithoutLimit } }) as unknown as typeof fetch,
+    );
+    expect(terms.gas?.deposit?.maxGasPriceWei).toBeNull();
+    expect(terms.gas?.deposit?.depositGasPriceWei).toBe(1000000000n);
   });
 
   it("parses gas without a deposit as null", async () => {
@@ -107,6 +119,8 @@ describe("fetchFeeTerms", () => {
     { ...DEPOSIT_WIRE, transferDepositPerLegWei: "-1" },
     { ...DEPOSIT_WIRE, swapDepositWei: "8.5" },
     { ...DEPOSIT_WIRE, depositGasPriceWei: undefined },
+    { ...DEPOSIT_WIRE, maxGasPriceWei: null },
+    { ...DEPOSIT_WIRE, maxGasPriceWei: "6.2" },
   ])("refuses a malformed deposit", async (deposit) => {
     await expect(
       fetchFeeTerms(BACKEND, answering({ ...FEES_ON, gas: { ...GAS_WIRE, deposit } }) as unknown as typeof fetch),
@@ -141,6 +155,7 @@ describe("fetchFeeTerms", () => {
       transferDepositPerLegWei: 10n,
       swapDepositWei: 90n,
       depositGasPriceWei: 1n,
+      maxGasPriceWei: 2n,
     };
     const gas: FeeGasTerms = {
       transferCostBoundBaseWei: 100n,
