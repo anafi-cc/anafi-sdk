@@ -563,7 +563,7 @@ export interface AnafiClient {
   fetchFeeTerms(): Promise<FeeTerms>;
   /** `GET /api/wallets/:aa/sponsorship`: whether fees are on, and whether `aa` has a sponsor. */
   fetchWalletSponsorship(aa: Hex): Promise<WalletSponsorship>;
-  /** `GET /api/testing/enabled`: whether the backend serves the testing routes, `false` on its `404`. */
+  /** `GET /api/testing/enabled`: whether the backend serves the testing routes; an older backend's `404` is `false`. */
   testingRoutesEnabled(): Promise<boolean>;
   /**
    * `POST /api/testing/wallets/:aa/sponsorship`, testing routes only: gives

@@ -332,8 +332,9 @@ export async function setTestingSponsorship(
 
 /**
  * `GET /api/testing/enabled`: whether the backend serves the testing routes.
- * Its `404` is `false`. Any other failure, or an answer other than
- * `{ enabled: true }`, throws.
+ * A backend without them answers `{ enabled: false }`; an older backend
+ * answers `404`, which is also `false`. Any other failure, or an answer
+ * without a boolean `enabled`, throws.
  */
 export async function fetchTestingRoutesEnabled(backendUrl: string, fetchImpl: typeof fetch): Promise<boolean> {
   let answer: unknown;
@@ -343,7 +344,7 @@ export async function fetchTestingRoutesEnabled(backendUrl: string, fetchImpl: t
     if (error instanceof BackendRequestError && error.status === 404) return false;
     throw error;
   }
-  if (responseRecord(answer, "testing routes").enabled !== true)
-    throw new Error("testing routes: expected enabled true");
-  return true;
+  const { enabled } = responseRecord(answer, "testing routes");
+  if (typeof enabled !== "boolean") throw new Error("testing routes: expected a boolean enabled");
+  return enabled;
 }

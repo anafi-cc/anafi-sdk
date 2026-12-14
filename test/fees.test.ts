@@ -308,7 +308,7 @@ describe("setTestingSponsorship", () => {
 });
 
 describe("fetchTestingRoutesEnabled", () => {
-  it("reads GET /api/testing/enabled, and its 404 as routes that are off", async () => {
+  it("reads GET /api/testing/enabled, and an older backend's 404 as routes that are off", async () => {
     const fetchImpl = answering({ enabled: true });
     await expect(fetchTestingRoutesEnabled(BACKEND, fetchImpl as unknown as typeof fetch)).resolves.toBe(true);
     expect(fetchImpl).toHaveBeenCalledWith(`${BACKEND}/api/testing/enabled`, {
@@ -316,12 +316,15 @@ describe("fetchTestingRoutesEnabled", () => {
       signal: expect.any(AbortSignal),
     });
     await expect(
+      fetchTestingRoutesEnabled(BACKEND, answering({ enabled: false }) as unknown as typeof fetch),
+    ).resolves.toBe(false);
+    await expect(
       fetchTestingRoutesEnabled(BACKEND, answering("not found", 404) as unknown as typeof fetch),
     ).resolves.toBe(false);
   });
 
-  it("refuses an answer that does not say enabled, and reports any other failure", async () => {
-    for (const body of [{}, { enabled: false }, { enabled: "true" }]) {
+  it("refuses an answer without a boolean enabled, and reports any other failure", async () => {
+    for (const body of [{}, { enabled: "true" }, { enabled: null }]) {
       await expect(
         fetchTestingRoutesEnabled(BACKEND, answering(body) as unknown as typeof fetch),
         JSON.stringify(body),
